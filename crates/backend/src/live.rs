@@ -254,20 +254,16 @@ async fn load_visible_repos(person: &SignedIn) -> ApiResult<HashSet<u64>> {
     struct Repos {
         repositories: Vec<WithId>,
     }
-    const PAGE: usize = 100;
-
     let mut ids = HashSet::new();
     // The app is private, so there is only the organization's own installation.
     let Installations { installations } = person.get("/user/installations").await?;
     for WithId { id } in installations {
-        for page in 1.. {
-            let path = format!("/user/installations/{id}/repositories?per_page={PAGE}&page={page}");
-            let Repos { repositories } = person.get(&path).await?;
-            let is_last = repositories.len() < PAGE;
+        let mut next = Some("per_page=100".to_owned());
+        while let Some(query) = next {
+            let path = format!("/user/installations/{id}/repositories?{query}");
+            let (Repos { repositories }, more) = person.get_page(&path).await?;
             ids.extend(repositories.into_iter().map(|repo| repo.id));
-            if is_last {
-                break;
-            }
+            next = more;
         }
     }
     Ok(ids)

@@ -57,6 +57,14 @@ impl Simulator {
         });
     }
 
+    /// Deletes the logs of the latest attempt, like GitHub does with old ones.
+    pub fn delete_logs(&self, run: u64) {
+        self.with(|state| {
+            let jobs = &mut state.run_mut(run).latest_mut().jobs;
+            jobs.iter_mut().for_each(|job| job.log_deleted = true);
+        });
+    }
+
     pub fn add_artifact(&self, run: u64, name: &str, size: u64) {
         self.with(|state| {
             let artifact = Artifact {
@@ -146,6 +154,7 @@ impl State {
             created_at: now,
             started_at: now,
             completed_at: None,
+            log_deleted: false,
             steps: ["Set up job".to_owned()]
                 .into_iter()
                 .chain(steps)

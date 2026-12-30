@@ -60,6 +60,7 @@ fn backend(database: &PgPool, github: &Url, webhook_url: &str) -> AppState {
         encryption_key: [1; 32],
         github: GitHubUrls::simulated(github, github),
         frontend: None,
+        disabled_actions: Vec::new(),
     };
     AppState::new(database.clone(), settings)
 }

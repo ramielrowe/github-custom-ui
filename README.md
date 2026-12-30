@@ -73,6 +73,9 @@ only need this list when you host it yourself.
   `packages/shell/dist`. Only people who are signed in can load the files in it.
   If you leave this out, the server shows no web page. The commands above leave it out, because they start
   the web page on its own.
+- `DISABLED_ACTIONS` is optional. It switches off things that people can do here. For example,
+  `run.cancel,workflow.disable` means that nobody can cancel a run or disable a workflow. The other names
+  are `run.rerun`, `workflow.dispatch` and `workflow.enable`.
 - `PORT` is the port that the server listens on. It is 4000 if you leave it out.
 
 Only members of your organization can sign in. If you set `GITHUB_TEAM`, only members of that team can.
@@ -88,6 +91,10 @@ no such address during the setup, you have to do the setup again.
 Open pages update by themselves when something changes on GitHub. For this, GitHub has to be able to reach
 your server. If it can't, everything else still works. You then see changes when you load the page again.
 That is also how it works when you try it with the real GitHub on your own computer.
+
+The server keeps a record of every change that people make with it. You find it in the database, in the
+table `audit_log`. It says who did what, when, and how it ended. It does not keep the values that people
+type into the form for a workflow, only the names of the fields.
 
 If you lose the key, you have to do the setup again. Delete the app on GitHub, set a new key, and run the
 server once with the word `forget-app`. In the setup for the real GitHub, the command is:

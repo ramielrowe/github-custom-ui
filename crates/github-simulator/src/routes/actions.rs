@@ -356,7 +356,7 @@ async fn get_log(
         let repo = caller.read(state, (&owner, &name), "actions")?;
         let (_, _, job) = find_job(state, repo, id)?;
         // Developers report this for a job that is still running. The live test has not confirmed it.
-        if job.status != Status::Completed {
+        if job.status != Status::Completed || job.log_deleted {
             return Err(Failure::not_found());
         }
         let expires = (state.now() + TimeDelta::minutes(1)).timestamp();

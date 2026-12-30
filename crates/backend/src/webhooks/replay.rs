@@ -6,7 +6,7 @@
 
 use crate::{
     AppState,
-    github::{Auth, GitHubError},
+    github::{Auth, GitHubError, next_page},
     github_app::GitHubApp,
 };
 use anyhow::Context;
@@ -129,10 +129,11 @@ async fn failures(
     since: DateTime<Utc>,
 ) -> Result<Vec<Delivery>, GitHubError> {
     let mut failures: Vec<Delivery> = Vec::new();
-    let mut path = Some("/app/hook/deliveries?status=failure&per_page=100".to_owned());
-    while let Some(this) = path {
-        let response = state.github.send(Auth::Bearer(token), Method::GET, &this, None).await?;
-        path = state.github.next_page(&response);
+    let mut next = Some("status=failure&per_page=100".to_owned());
+    while let Some(query) = next {
+        let path = format!("/app/hook/deliveries?{query}");
+        let response = state.github.send(Auth::Bearer(token), Method::GET, &path, None).await?;
+        next = next_page(response.headers());
         failures.extend(response.json::<Vec<Delivery>>().await?);
         // GitHub gives the newest first.
         if failures.last().is_some_and(|oldest| oldest.delivered_at < since) {

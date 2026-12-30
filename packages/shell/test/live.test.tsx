@@ -173,7 +173,7 @@ test("loading more and an update do not cancel each other", async () => {
   await pass(4_000);
   version = 5;
   streams[0]?.send(RUN);
-  await pass(2_500);
+  await pass(1_500);
   expect(asked.filter((path) => path.endsWith("/runs"))).toHaveLength(2);
   await pass(8_000);
   expect(container.querySelector("output")?.textContent).toBe("5");

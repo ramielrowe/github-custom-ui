@@ -6,6 +6,7 @@
 use crate::{
     AppState,
     access::{self, Access},
+    answers::Answer,
     api::{
         PERSON_HEADER,
         common::{Link, Person},
@@ -13,14 +14,14 @@ use crate::{
     auth::cookies,
     error::{ApiError, ApiResult, ErrorCode},
     flights::Flights,
-    github::{Auth, GitHubError, TokenError, Tokens},
-    github_app::GitHubApp,
+    github::{Auth, GitHubError, TokenError, Tokens, next_page},
+    github_app::{GitHubApp, Owner},
 };
-use axum::{extract::FromRequestParts, http::request::Parts};
+use axum::{body::Bytes, extract::FromRequestParts, http::request::Parts};
 use axum_extra::extract::CookieJar;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, TimeDelta, Utc};
-use reqwest::{Method, Response};
+use reqwest::{Method, Response, StatusCode, header::ETAG};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -52,6 +53,9 @@ const BAD_REFRESH_TOKEN: &str = "bad_refresh_token";
 /// Each running refresh holds a database connection while it waits for GitHub. This leaves most of
 /// the connections for everything else.
 const MOST_REFRESHES: usize = 4;
+
+/// In bytes. Lists of a hundred large items stay below it.
+const LARGEST_ANSWER: usize = 10 * 1024 * 1024;
 
 /// The hash of a session's cookie.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -129,10 +133,11 @@ impl Saved {
 
 /// The person who sent a request. As a handler's argument, it refuses requests without a session, and
 /// from a page that shows someone else.
+#[derive(Clone)]
 pub struct SignedIn {
     pub person: Person,
     id: SessionId,
-    state: AppState,
+    pub(crate) state: AppState,
 }
 
 impl FromRequestParts<AppState> for SignedIn {
@@ -209,16 +214,26 @@ impl SignedIn {
         path: &str,
         body: Option<&Value>,
     ) -> ApiResult<Response> {
+        self.send_unless(method, path, body, None).await
+    }
+
+    async fn send_unless(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+        etag: Option<&str>,
+    ) -> ApiResult<Response> {
         let github = &self.state.github;
         let token = token(&self.state, &self.id).await?;
-        match github.send(Auth::Bearer(&token), method.clone(), path, body).await {
+        match github.send_unless(Auth::Bearer(&token), method.clone(), path, body, etag).await {
             Err(GitHubError::Unauthorized) => {}
             result => return Ok(result?),
         }
         // Another request may have refreshed the token while this one was on its way. GitHub did
         // nothing with a request that it did not authorize, so sending it again is safe.
         let token = replace(&self.state, &self.id, token).await?;
-        match github.send(Auth::Bearer(&token), method, path, body).await {
+        match github.send_unless(Auth::Bearer(&token), method, path, body, etag).await {
             Err(GitHubError::Unauthorized) => {
                 delete(&self.state, &self.id).await?;
                 Err(ApiError::not_signed_in())
@@ -229,17 +244,83 @@ impl SignedIn {
 
     /// Reads JSON, and follows GitHub when something has moved, such as a renamed repo.
     pub async fn get<T: DeserializeOwned>(&self, path: &str) -> ApiResult<T> {
-        let mut response = self.send(Method::GET, path, None).await?;
-        for _ in 0..3 {
-            let Some(path) = self.state.github.moved_to(&response) else { break };
-            response = self.send(Method::GET, &path, None).await?;
-        }
-        if !response.status().is_success() {
-            let status = response.status();
-            return Err(ApiError::internal(format!("GitHub answered {status} instead of data")));
-        }
-        Ok(response.json().await.map_err(GitHubError::from)?)
+        Ok(self.get_page(path).await?.0)
     }
+
+    /// Like `get`, for lists. Also gives the query of the next page, if there is one.
+    pub async fn get_page<T: DeserializeOwned>(
+        &self,
+        path: &str,
+    ) -> ApiResult<(T, Option<String>)> {
+        let answer = self.fetch(path.to_owned()).await?;
+        let data = serde_json::from_slice(&answer.body)
+            .map_err(|error| GitHubError::Unexpected(error.to_string()))?;
+        Ok((data, answer.next.clone()))
+    }
+
+    /// The path to try instead, when something has moved within the API. A repo that now belongs to
+    /// someone else counts as not found, because this deployment serves one organization.
+    pub async fn moved_to(&self, response: &Response) -> ApiResult<Option<String>> {
+        #[derive(Deserialize)]
+        struct Repo {
+            owner: Owner,
+        }
+        let Some(path) = self.state.github.moved_to(response) else { return Ok(None) };
+        // GitHub names a repo that moved by its ID.
+        if let Some(rest) = path.strip_prefix("/repositories/") {
+            let id = rest.split(['/', '?']).next().unwrap_or_default();
+            let repo = self.send(Method::GET, &format!("/repositories/{id}"), None).await?;
+            let repo: Repo = repo.json().await.map_err(GitHubError::from)?;
+            if !repo.owner.login.eq_ignore_ascii_case(&self.state.settings.organization) {
+                let message = "This repo belongs to someone else now";
+                return Err(ApiError::new(ErrorCode::NotFound, message));
+            }
+        }
+        Ok(Some(path))
+    }
+
+    /// Asks GitHub every time, and uses our copy only when GitHub says that it is still right for
+    /// this person.
+    async fn fetch(&self, mut path: String) -> ApiResult<Arc<Answer>> {
+        let _permit = self.state.limits.request(self.person.id).await;
+        for _ in 0..4 {
+            let key = (self.id.clone(), path);
+            let known = self.state.answers.get(&key);
+            let etag = known.as_ref().and_then(|known| known.etag.as_deref());
+            let response = self.send_unless(Method::GET, &key.1, None, etag).await?;
+            if let Some(known) = known.filter(|_| response.status() == StatusCode::NOT_MODIFIED) {
+                return Ok(known);
+            }
+            if let Some(new_path) = self.moved_to(&response).await? {
+                path = new_path;
+                continue;
+            }
+            if !response.status().is_success() {
+                let status = response.status();
+                return Err(ApiError::internal(format!("GitHub answered {status} without data")));
+            }
+            let etag = response.headers().get(ETAG).and_then(|etag| etag.to_str().ok());
+            let etag = etag.map(str::to_owned);
+            let next = next_page(response.headers());
+            let body = read_all(response).await?;
+            let answer = Arc::new(Answer { etag, next, body });
+            self.state.answers.keep(key, &answer);
+            return Ok(answer);
+        }
+        Err(ApiError::internal("GitHub redirected too many times"))
+    }
+}
+
+async fn read_all(mut response: Response) -> ApiResult<Bytes> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(GitHubError::from)? {
+        if body.len() + chunk.len() > LARGEST_ANSWER {
+            let message = "GitHub's answer is too large. Ask for less at once";
+            return Err(ApiError::new(ErrorCode::InvalidRequest, message));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body.into())
 }
 
 /// Gives the person's access token, refreshed if it is about to expire.

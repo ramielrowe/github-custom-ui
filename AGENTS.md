@@ -90,6 +90,18 @@ It keeps apps and sign-ins in `STATE_FILE`, because the backend's database remem
   a replayed webhook has a good signature.
 - `GET /signals` never ends by itself, so in tests don't wait for its whole body. `Live::stop` ends all streams.
 
+## Data and actions
+
+- Handlers about a repo go through `RepoApi`, which refuses repos outside the organization.
+- Every change goes through `audit::change`. It checks `DISABLED_ACTIONS` and writes to `audit_log`, also when
+  GitHub refuses. Its details must not hold the values of inputs, because someone could type a secret there.
+- `SignedIn::get` always asks GitHub, with an ETag. An answer that did not change is free of the person's rate
+  limit. The copies in `answers.rs` belong to one session. `limits.rs` says how much one person can ask for at
+  the same time.
+- `/github` reads only the paths in `ALLOWED` in `api/github.rs`. Add none that answer with a file, a redirect
+  or a token.
+- Cursors are GitHub's page numbers.
+
 ## Database
 
 Migrations in `crates/backend/migrations` run when the backend starts. Never change one that is on `main`.
