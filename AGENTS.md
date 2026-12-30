@@ -25,8 +25,8 @@ of date.
 - When a plugin needs something from those libraries, add a small hook or option of our own to the SDK, like
   `useLoad` and `useFilters`. Shared libraries are listed under `dedupe` in `packages/shell/custom-ui.ts`, so
   that the page has one copy of each.
-- `refresh` in `packages/sdk/src/keys.ts` turns a `ChangeSignal` into the queries to load again. Most actions
-  use it now, and live updates should too.
+- `refresh` in `packages/sdk/src/keys.ts` turns `ChangeSignal`s into the queries to load again, for actions
+  and for live updates. Data that plugins load themselves is not part of that.
 - The content security policy is in `packages/shell/custom-ui.ts` and also holds in development. The part
   that only works as a header is in `crates/backend/src/frontend.rs`.
 - Nobody may get any part of the built frontend without a session, or learn what is in it. `frontend.rs`
@@ -79,6 +79,21 @@ It keeps apps and sign-ins in `STATE_FILE`, because the backend's database remem
 - The backend serves the pages under `/auth` itself. `/auth/sign-in?returnTo=/path` starts a sign-in.
 - Without a registered app, the backend logs the setup link when it starts. The code in it comes from
   `ENCRYPTION_KEY`.
+
+## Live updates
+
+- A webhook becomes a `Change` in `webhooks/mod.rs`. `live::publish` sends it through the database to every copy
+  of the backend, and `live.rs` passes it to the open pages. `packages/sdk/src/live.ts` receives it there.
+- A `Change` about a repo needs the repo's ID, because only people who can see that repo may hear of it.
+- Signals are hints. They never carry data, some get lost, and some come twice. A page that connects again loads
+  everything again. So never rely on a webhook for anything that has to happen.
+- GitHub sends nothing when a step of a job starts or ends. A page that shows steps has to ask regularly.
+- A new kind of event also goes into `EVENTS` in `auth/setup.rs`. Apps that exist already don't get it until an
+  owner adds it in the app's settings on GitHub.
+- Not tried on the real GitHub yet: that `status=failure` in `webhooks/replay.rs` also finds webhooks that got no
+  answer at all, that `/user/installations/{id}/repositories` leaves out what a person can't see, and that
+  a replayed webhook has a good signature.
+- `GET /signals` never ends by itself, so in tests don't wait for its whole body. `Live::stop` ends all streams.
 
 ## Data and actions
 

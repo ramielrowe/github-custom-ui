@@ -111,8 +111,8 @@ async fn change_hook(
     simulator.with(|state| {
         let hook = &mut state.apps.get_mut(&app).expect("the app exists").webhook;
         if let Some(url) = change.url {
+            // GitHub has no way to switch on a webhook here.
             hook.url = url;
-            hook.active = true;
         }
         hook.secret = change.secret.unwrap_or_else(|| hook.secret.clone());
         hook_json(state, app)
@@ -124,6 +124,7 @@ struct DeliveryQuery {
     per_page: Option<usize>,
     /// The ID of the first delivery to give.
     cursor: Option<u64>,
+    status: Option<String>,
 }
 
 async fn list_deliveries(
@@ -132,7 +133,13 @@ async fn list_deliveries(
     OriginalUri(uri): OriginalUri,
     Query(query): Query<DeliveryQuery>,
 ) -> Answer<Response> {
-    only(&uri, &["cursor"])?;
+    only(&uri, &["cursor", "status"])?;
+    let statuses = match query.status.as_deref() {
+        None => 0..=599,
+        Some("success") => 200..=399,
+        Some("failure") => 400..=599,
+        Some(_) => return Err(Failure::unprocessable("The status is not supported")),
+    };
     simulator.with(|state| {
         let size = query.per_page.unwrap_or(30).clamp(1, 100);
         let start = query.cursor.unwrap_or(u64::MAX);
@@ -141,7 +148,10 @@ async fn list_deliveries(
             .iter()
             .rev()
             .filter(|delivery| {
-                delivery.app == app && delivery.id <= start && state.is_listed(delivery)
+                delivery.app == app
+                    && delivery.id <= start
+                    && state.is_listed(delivery)
+                    && statuses.contains(&delivery.status_code)
             })
             .take(size + 1)
             .collect();
@@ -149,7 +159,9 @@ async fn list_deliveries(
         if found.len() > size {
             let next = found.pop().expect("there is one more").id;
             let url = format!("{}{}", state.urls.api, api_path(&uri));
-            let link = format!("<{url}?per_page={size}&cursor={next}>; rel=\"next\"");
+            let status = query.status.map(|status| format!("&status={status}"));
+            let status = status.unwrap_or_default();
+            let link = format!("<{url}?per_page={size}&cursor={next}{status}>; rel=\"next\"");
             headers.insert(LINK, link.parse().expect("links are plain text"));
         }
         let items: Vec<_> =

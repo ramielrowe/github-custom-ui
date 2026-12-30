@@ -60,8 +60,8 @@ async fn strangers_get_nothing() {
     let description: Value = serde_json::from_str(&backend::api::openapi_json()).unwrap();
     let mut checked = 0;
     for (path, operations) in description["paths"].as_object().unwrap() {
-        // Everyone can ask who is signed in. The signals are not built yet.
-        if ["/session", "/signals"].contains(&path.as_str()) {
+        // Everyone can ask who is signed in.
+        if path == "/session" {
             continue;
         }
         for method in operations.as_object().unwrap().keys() {

@@ -1,5 +1,7 @@
 use anyhow::Context;
-use backend::{AppState, MIGRATIONS, api, app, config::Config, github_app::GitHubApp};
+use backend::{
+    AppState, MIGRATIONS, api, app, config::Config, github_app::GitHubApp, webhooks::replay,
+};
 use sqlx::postgres::PgPoolOptions;
 use std::time::Duration;
 use tokio::{net::TcpListener, signal};
@@ -55,7 +57,14 @@ async fn main() -> anyhow::Result<()> {
         .with_context(|| format!("cannot listen on port {}", config.port))?;
     info!("listening on {}", listener.local_addr()?);
 
-    axum::serve(listener, app(state.clone())).with_graceful_shutdown(shutdown_requested()).await?;
+    tokio::spawn(state.live.clone().listen(state.database.clone()));
+    tokio::spawn(replay::keep_replaying(state.clone()));
+    let live = state.live.clone();
+    let stop = async move {
+        shutdown_requested().await;
+        live.stop();
+    };
+    axum::serve(listener, app(state.clone())).with_graceful_shutdown(stop).await?;
     state.refreshes.finish().await;
     Ok(())
 }

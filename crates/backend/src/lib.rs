@@ -14,16 +14,23 @@ pub mod github;
 pub mod github_app;
 mod health;
 mod limits;
+pub mod live;
 pub mod sessions;
 mod vault;
+pub mod webhooks;
 mod workflow_file;
 
 use answers::Answers;
 use auth::SignInLimit;
-use axum::{Router, extract::Request, routing::get};
+use axum::{
+    Router,
+    extract::Request,
+    routing::{get, post},
+};
 use config::Settings;
 use github::GitHub;
 use limits::Limits;
+use live::Live;
 use sessions::{AccessChecks, Refreshes};
 use sqlx::{PgPool, migrate::Migrator};
 use std::sync::Arc;
@@ -42,6 +49,7 @@ pub struct AppState {
     pub github: GitHub,
     vault: Vault,
     pub refreshes: Refreshes,
+    pub live: Live,
     access_checks: AccessChecks,
     sign_ins: SignInLimit,
     answers: Answers,
@@ -56,6 +64,7 @@ impl AppState {
             vault: Vault::new(&settings.encryption_key),
             settings: Arc::new(settings),
             refreshes: Refreshes::default(),
+            live: Live::default(),
             access_checks: AccessChecks::default(),
             sign_ins: SignInLimit::default(),
             answers: Answers::default(),
@@ -73,6 +82,7 @@ impl AppState {
 pub fn app(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health::health))
+        .route("/webhooks/github", post(webhooks::receive))
         .nest(API_BASE_PATH, api::router())
         .nest("/auth", auth::router(&state))
         .fallback(frontend::serve)

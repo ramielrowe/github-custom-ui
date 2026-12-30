@@ -258,7 +258,7 @@ export function useRerun(): Action<RunTarget & RerunBody, void> {
           body,
         }),
       ),
-    (queries, { repo, runId }) => refresh(queries, { type: "run", repo, runId }),
+    (queries, { repo, runId }) => refresh(queries, [{ type: "run", repo, runId }]),
   );
 }
 
@@ -273,6 +273,6 @@ export function useCancelRun(): Action<RunTarget & { force?: boolean | undefined
           body: { force },
         }),
       ),
-    (queries, { repo, runId }) => refresh(queries, { type: "run", repo, runId }),
+    (queries, { repo, runId }) => refresh(queries, [{ type: "run", repo, runId }]),
   );
 }
