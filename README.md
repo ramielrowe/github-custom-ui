@@ -1,14 +1,15 @@
 # GitHub Custom UI
 
-GitHub Custom UI is a web page for your GitHub Actions, deployments and environments. You host it
-yourself, and you can shape it to fit your team. People sign in with their own GitHub account. Teams can
-add their own pages.
+GitHub Custom UI will be a web page for your GitHub Actions, deployments and environments. You will host
+it yourself, and shape it to fit your team. People will sign in with their own GitHub account. Teams will
+be able to add their own pages.
 
-The project is still young. Today you can start it and look around, but you can't sign in yet.
+The project is still young. Today you can start it, but the page is nearly empty. You can't sign in or add
+pages yet.
 
 ## Try it
 
-You need Docker. Open a terminal in this folder and run:
+You need Docker, with Docker Compose. Open a terminal in this folder and run:
 
 ```sh
 docker compose up --watch
@@ -17,9 +18,10 @@ docker compose up --watch
 The first start takes a few minutes. When it is ready, open <http://localhost:5173>.
 
 You don't need a GitHub account for this. The project comes with a small stand-in for GitHub, and it runs
-on your own computer.
+on your own computer. The page does not use it yet.
 
-You can leave it running while you work. When you change the code, the page updates by itself.
+You can leave it running while you work. When you change the web page, you see the result at once. When you
+change the server, it restarts by itself. That can take a moment.
 
 ## Find your way around
 
