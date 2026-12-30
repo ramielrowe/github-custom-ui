@@ -16,7 +16,7 @@ mod webhooks;
 mod workflow_file;
 
 pub use apps::{AppInput, Tokens};
-pub use repos::RepoInput;
+pub use repos::{Membership, RepoInput};
 pub use state::{App, Conclusion, Delivery, Level, Role, Run, Status};
 
 use chrono::{DateTime, TimeDelta, Utc};

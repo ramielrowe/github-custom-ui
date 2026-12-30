@@ -1,10 +1,12 @@
 //! The backend. It signs people in, keeps their GitHub tokens, and serves the API that plugins use.
 
+mod access;
 pub mod api;
 mod auth;
 pub mod config;
 pub mod error;
 mod extract;
+mod flights;
 pub mod github;
 pub mod github_app;
 mod health;
@@ -15,7 +17,7 @@ use auth::SignInLimit;
 use axum::{Router, extract::Request, routing::get};
 use config::Settings;
 use github::GitHub;
-use sessions::Refreshes;
+use sessions::{AccessChecks, Refreshes};
 use sqlx::{PgPool, migrate::Migrator};
 use std::sync::Arc;
 use tower_http::trace::TraceLayer;
@@ -33,6 +35,7 @@ pub struct AppState {
     pub github: GitHub,
     vault: Vault,
     pub refreshes: Refreshes,
+    access_checks: AccessChecks,
     sign_ins: SignInLimit,
 }
 
@@ -44,6 +47,7 @@ impl AppState {
             vault: Vault::new(&settings.encryption_key),
             settings: Arc::new(settings),
             refreshes: Refreshes::default(),
+            access_checks: AccessChecks::default(),
             sign_ins: SignInLimit::default(),
         }
     }

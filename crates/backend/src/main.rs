@@ -50,6 +50,7 @@ async fn main() -> anyhow::Result<()> {
     info!("listening on {}", listener.local_addr()?);
 
     axum::serve(listener, app(state.clone())).with_graceful_shutdown(shutdown_requested()).await?;
+    state.refreshes.finish().await;
     Ok(())
 }
 

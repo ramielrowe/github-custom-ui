@@ -1,5 +1,8 @@
 use super::{Answer, Failure, PageQuery, access::Caller, counted, only};
-use crate::{Simulator, state::Level};
+use crate::{
+    Simulator,
+    state::{Level, State as GitHub},
+};
 use axum::{
     Json, Router,
     extract::{OriginalUri, Path, Query, State},
@@ -16,6 +19,7 @@ pub fn router() -> Router<Simulator> {
         .route("/user", get(user))
         .route("/user/installations", get(installations))
         .route("/user/installations/{id}/repositories", get(installation_repos))
+        .route("/user/memberships/orgs/{org}", get(membership))
         .route("/orgs/{org}/teams/{team}/memberships/{login}", get(team_membership))
         .route("/repos/{owner}/{repo}", get(repo))
         .route("/repos/{owner}/{repo}/branches", get(branches))
@@ -68,19 +72,43 @@ async fn installation_repos(
     })
 }
 
+/// What an app needs before it can ask about the organization's people.
+fn check_organization_access(state: &GitHub, caller: &Caller) -> Answer<()> {
+    caller.check_app(state, "members", Level::Read)?;
+    if state.apps[&caller.app].installation.is_some() {
+        return Ok(());
+    }
+    Err(Failure::new(StatusCode::FORBIDDEN, "Resource not accessible by integration"))
+}
+
+/// The person's own membership.
+async fn membership(
+    State(simulator): State<Simulator>,
+    caller: Caller,
+    Path(org): Path<String>,
+) -> Answer {
+    simulator.with(|state| {
+        check_organization_access(state, &caller)?;
+        let known = state.org.login.eq_ignore_ascii_case(&org);
+        let accepted = state.members.get(&caller.login).filter(|_| known);
+        let accepted = accepted.ok_or_else(Failure::not_found)?;
+        Ok(Json(json!({
+            "url": format!("{}/orgs/{org}/memberships/{}", state.urls.api, caller.login),
+            "state": if *accepted { "active" } else { "pending" },
+            "role": "member",
+            "organization": state.org_json(),
+            "user": state.user_json(caller.user(state)),
+        })))
+    })
+}
+
 async fn team_membership(
     State(simulator): State<Simulator>,
     caller: Caller,
     Path((org, team, login)): Path<(String, String, String)>,
 ) -> Answer {
     simulator.with(|state| {
-        caller.check_app(state, "members", Level::Read)?;
-        if state.apps[&caller.app].installation.is_none() {
-            return Err(Failure::new(
-                StatusCode::FORBIDDEN,
-                "Resource not accessible by integration",
-            ));
-        }
+        check_organization_access(state, &caller)?;
         let same = |known: &str, wanted: &str| known.eq_ignore_ascii_case(wanted);
         let mut teams = state.teams.iter().filter(|_| same(&state.org.login, &org));
         let members = teams.find(|(slug, _)| same(slug, &team)).map(|(_, members)| members);
