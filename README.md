@@ -50,6 +50,16 @@ docker compose -f compose.yaml -f compose.github.yaml up --watch
 Open the setup link from the log, and follow the steps. GitHub creates an app that belongs to your
 organization. Only you decide which repos it can see.
 
+GitHub also has to reach your computer, to tell it when something changes. So this opens a tunnel through a
+free service from Cloudflare. You need no account for it. Only messages from GitHub get through the tunnel.
+The page itself stays on your own computer.
+
+The tunnel gets a new address each time you start everything. That is fine, because the server tells GitHub
+about it. You don't have to do the setup again.
+
+If you did the setup before the tunnel was part of this project, please do it once more. How that works is
+below, where it says what to do if you lose the key. You can keep your key.
+
 When you are done, you can remove everything again. Delete the app on GitHub, and then run:
 
 ```sh
@@ -90,7 +100,6 @@ no such address during the setup, you have to do the setup again.
 
 Open pages update by themselves when something changes on GitHub. For this, GitHub has to be able to reach
 your server. If it can't, everything else still works. You then see changes when you load the page again.
-That is also how it works when you try it with the real GitHub on your own computer.
 
 The server keeps a record of every change that people make with it. You find it in the database, in the
 table `audit_log`. It says who did what, when, and how it ended. It does not keep the values that people

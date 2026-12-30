@@ -1,20 +1,77 @@
 # Lets the development stack use the real GitHub. The README says how.
+#
+# GitHub sends webhooks only to a public address. So a tunnel from Cloudflare leads to `webhooks`, which
+# passes on nothing but webhooks. The address is another one after each start of the tunnel. The backend
+# finds it out when it starts, and tells GitHub.
 
 services:
   backend:
+    command: bash /with-tunnel.sh cargo run --locked -p backend
+    configs:
+      - { source: with-tunnel, target: /with-tunnel.sh }
     environment:
       GITHUB_ORG: ${GITHUB_ORG:?Set it in the file .env, as the README says}
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:?Set it in the file .env, as the README says}
       GITHUB_TEAM: ${GITHUB_TEAM:-}
       DISABLED_ACTIONS: ${DISABLED_ACTIONS:-}
-      # GitHub sends webhooks only to a public address. Without one, it sends none.
-      WEBHOOK_URL: ${WEBHOOK_URL:-}
       SIMULATED_GITHUB_URL: ""
       SIMULATED_GITHUB_INTERNAL_URL: ""
+    depends_on:
+      # When Compose restarts the tunnel, the backend has to find out the new address.
+      tunnel: { condition: service_started, restart: true }
+
+  tunnel:
+    image: cloudflare/cloudflared:2026.12.2
+    # Port 2000 tells the backend which address the tunnel got.
+    command: tunnel --no-autoupdate --metrics 0.0.0.0:2000 --url http://webhooks:8080
+    depends_on: [webhooks]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  webhooks:
+    image: caddy:2.11.9-alpine
+    configs:
+      - { source: only-webhooks, target: /etc/caddy/Caddyfile }
 
   # Another database than for the simulated GitHub, so that switching back and forth works.
   database:
     volumes: ["real-github-database:/var/lib/postgresql"]
+
+configs:
+  only-webhooks:
+    content: |
+      {
+        admin off
+        auto_https off
+      }
+      :8080 {
+        @webhook {
+          method POST
+          path /webhooks/github
+        }
+        handle @webhook {
+          reverse_proxy backend:4000
+        }
+        handle {
+          respond 404
+        }
+      }
+
+  # Compose turns each $$ into $.
+  with-tunnel:
+    content: |
+      ask() { exec 3<>/dev/tcp/tunnel/2000 && printf 'GET %s HTTP/1.0\r\n\r\n' "$$1" >&3 && cat <&3; }
+      for _ in {1..60}; do
+        if [[ $$(ask /ready 2>&1) == "HTTP/1.0 200"* && $$(ask /quicktunnel) =~ \"hostname\":\"([a-z0-9.-]+)\" ]]; then
+          export WEBHOOK_URL="https://$${BASH_REMATCH[1]}/webhooks/github"
+          echo "GitHub can send webhooks to $$WEBHOOK_URL"
+          exec "$$@"
+        fi
+        sleep 1
+      done
+      echo "The tunnel did not get a public address. Look at the log of the service 'tunnel'." >&2
+      exit 1
 
 volumes:
   real-github-database:
