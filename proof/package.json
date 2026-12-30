@@ -1,0 +1,17 @@
+{
+  "name": "github-custom-ui-proof",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Throwaway program that tests the risky GitHub behavior in the design",
+  "type": "module",
+  "engines": { "node": ">=22.18" },
+  "scripts": {
+    "start": "node src/main.ts",
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.9.0"
+  }
+}
