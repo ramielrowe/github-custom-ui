@@ -1,0 +1,4 @@
+{
+  "plugins": ["@github-custom-ui/standard-pages", "@github-custom-ui/example-release-board"],
+  "connect": []
+}
