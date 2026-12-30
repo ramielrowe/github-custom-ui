@@ -1,8 +1,9 @@
 # Notes for agents
 
-This file is for what agents need to know. The README is for people only. Keep it in plain English, with short and simple sentences and a neutral to
-slightly warm tone, so that it reads well aloud. Put notes for agents here instead. `CLAUDE.md`
-only points to this file.
+This file is for what agents need to know. `CLAUDE.md` only points to it.
+
+The README is for people only. Keep it in plain English, with short and simple sentences and a neutral to
+slightly warm tone, so that it reads well aloud.
 
 ## API
 

@@ -20,8 +20,8 @@ The first start takes a few minutes. When it is ready, open <http://localhost:51
 You don't need a GitHub account for this. The project comes with a small stand-in for GitHub, and it runs
 on your own computer. The page does not use it yet.
 
-You can leave it running while you work. When you change the web page, you see the result at once. When you
-change the server, it restarts by itself. That can take a moment.
+You can leave everything running while you work. When you change the web page, you see the result at once.
+When you change the server, it restarts by itself. That can take a moment.
 
 ## Find your way around
 
