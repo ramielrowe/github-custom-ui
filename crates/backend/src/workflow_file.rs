@@ -4,6 +4,7 @@ use crate::api::workflows::{InputField, WorkflowInput};
 use indexmap::IndexMap;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
+use serde_saphyr::options::NonFiniteFloatPolicy;
 
 const LARGEST_FORM: usize = 1024 * 1024;
 
@@ -70,7 +71,12 @@ pub enum Problem {
 /// The inputs that the workflow asks for when someone starts it.
 pub fn inputs(text: &str) -> Result<Vec<WorkflowInput>, Problem> {
     // Like GitHub, this takes only `true` and `false` as booleans, and `yes` or `on` as text.
-    let options = serde_saphyr::options! { strict_booleans: true };
+    // The parser takes a few more things for numbers than GitHub does, such as `1_000`. A number that is
+    // too large becomes nothing, so that it does not spoil the rest of the form.
+    let options = serde_saphyr::options! {
+        strict_booleans: true,
+        non_finite_float_policy: NonFiniteFloatPolicy::PassThrough,
+    };
     let file: File =
         serde_saphyr::from_str_with_options(text, options).map_err(|_| Problem::Invalid)?;
     let by_hand = |event: &str| event == "workflow_dispatch";
@@ -190,6 +196,7 @@ on:
     inputs:
       1: { description: 5, required: 'true', type: choice, options: [yes, no, 1e3], default: yes }
       two: { description: on, default: 007 }
+      three: { default: 12e4567 }
 ";
         assert_eq!(
             json!(inputs(file).unwrap()),
@@ -203,6 +210,10 @@ on:
                 {
                     "name": "two", "description": "on", "required": false,
                     "field": { "type": "string", "default": "7" },
+                },
+                {
+                    "name": "three", "description": null, "required": false,
+                    "field": { "type": "string", "default": null },
                 },
             ])
         );

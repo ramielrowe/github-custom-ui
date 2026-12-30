@@ -105,14 +105,17 @@ impl DeploymentState {
 
 impl Status {
     /// Actions links the status to its job, and GitHub names the run nowhere else.
-    /// Anyone who can write statuses can put another address there, so it has to be in this repo.
-    fn run_id(&self, runs: &str) -> Option<u64> {
+    /// Anyone who can write statuses can put another address there, so it has to be in the
+    /// organization. The name of the repo can be an earlier one.
+    fn run_id(&self, organization: &str) -> Option<u64> {
         let link =
             [&self.log_url, &self.target_url].into_iter().flatten().find(|url| !url.is_empty());
-        let (start, rest) = link?.split_at_checked(runs.len())?;
-        if !start.eq_ignore_ascii_case(runs) {
+        let (start, rest) = link?.split_at_checked(organization.len())?;
+        if !start.eq_ignore_ascii_case(organization) {
             return None;
         }
+        let (_repo, rest) = rest.split_once('/')?;
+        let rest = rest.strip_prefix("actions/runs/")?;
         rest.split(['/', '?', '#']).next()?.parse().ok()
     }
 }
@@ -124,7 +127,7 @@ impl GitHubDeployment {
             api.get(&format!("/deployments/{}/statuses?per_page=10", self.id)).await?;
         let status = statuses.first();
         let web = &api.person.state.github.urls.web;
-        let runs = format!("{web}/{}/actions/runs/", api.repo.full_name());
+        let organization = format!("{web}/{}/", &*api.repo.owner);
         Ok(Deployment {
             id: self.id,
             repo: api.repo.clone(),
@@ -139,7 +142,7 @@ impl GitHubDeployment {
             created_at: self.created_at,
             updated_at: status.map_or(self.updated_at, |status| status.created_at),
             // The status of a deployment that was replaced can lack the links that earlier ones have.
-            run_id: statuses.iter().find_map(|status| status.run_id(&runs)),
+            run_id: statuses.iter().find_map(|status| status.run_id(&organization)),
             environment_url: statuses
                 .iter()
                 .find_map(|status| Link::new(status.environment_url.as_deref()?)),
@@ -224,9 +227,7 @@ mod tests {
                 "state": "success", "created_at": "2026-12-30T12:00:00Z",
                 "environment_url": null, "log_url": log, "target_url": target,
             });
-            serde_json::from_value::<Status>(status)
-                .unwrap()
-                .run_id("https://github.com/acme/web/actions/runs/")
+            serde_json::from_value::<Status>(status).unwrap().run_id("https://github.com/acme/")
         };
         let run = "https://github.com/acme/web/actions/runs/12";
         assert_eq!(run_id(&format!("{run}/job/34"), ""), Some(12));
@@ -234,7 +235,9 @@ mod tests {
         assert_eq!(run_id("https://github.com/Acme/Web/actions/runs/12", ""), Some(12));
         assert_eq!(run_id("https://example.com/deploys/12", ""), None);
         assert_eq!(run_id("https://evil.example/acme/web/actions/runs/12", ""), None);
-        assert_eq!(run_id("https://github.com/acme/other/actions/runs/12", ""), None);
+        assert_eq!(run_id("https://github.com/acme/old-name/actions/runs/12", ""), Some(12));
+        assert_eq!(run_id("https://github.com/other/web/actions/runs/12", ""), None);
+        assert_eq!(run_id("https://github.com/acme/web/x/actions/runs/12", ""), None);
         assert_eq!(run_id("", ""), None);
     }
 }

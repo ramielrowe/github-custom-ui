@@ -540,11 +540,10 @@ pub async fn get_job_log(person: SignedIn, Path(path): Path<JobPath>) -> ApiResu
     if conclusion == Some(Conclusion::Skipped) || job.steps.is_empty() {
         return Ok(Json(JobLog::NeverRan));
     }
+    // Taken before GitHub gives the address, because that works only for a minute.
+    let _permit = api.person.state.limits.download(api.person.person.id).await;
     let end = match api.location(&format!("/actions/jobs/{}/logs", path.job_id)).await {
-        Ok(address) => {
-            let _permit = api.person.state.limits.download().await;
-            api.person.state.github.download_end(&address, LONGEST_LOG).await?
-        }
+        Ok(address) => api.person.state.github.download_end(&address, LONGEST_LOG).await?,
         Err(error) if error.code == ErrorCode::NotFound => None,
         Err(error) => return Err(error),
     };
