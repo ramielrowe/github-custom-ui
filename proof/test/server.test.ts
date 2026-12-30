@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { mkdtemp, readFile } from "node:fs/promises";
 import { createServer, request as httpRequest, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -50,7 +50,9 @@ after(() => [open, page, oidc].forEach((server) => server.close()));
 
 async function signIn(login: string): Promise<string> {
   const start = await fetch(`${pageUrl}/auth/start`, { redirect: "manual" });
-  const state = new URL(start.headers.get("location")!).searchParams.get("state")!;
+  const query = new URL(start.headers.get("location")!).searchParams;
+  const state = query.get("state")!;
+  assert.equal(query.get("code_challenge_method"), "S256");
   const cookie = start.headers.get("set-cookie")!.split(";")[0]!;
   const elsewhere = await fetch(`${pageUrl}/auth/callback?code=${login}&state=wrong`, { headers: { cookie } });
   assert.equal(elsewhere.status, 400);
@@ -59,6 +61,8 @@ async function signIn(login: string): Promise<string> {
     headers: { cookie },
   });
   assert.equal(done.status, 303);
+  const verifier = github.verifiers.at(-1)!;
+  assert.equal(createHash("sha256").update(verifier).digest("base64url"), query.get("code_challenge"));
   return done.headers.get("set-cookie")!.split(";")[0]!;
 }
 
@@ -83,6 +87,12 @@ test("the public port serves only signed webhooks and the check", async () => {
   assert.equal((await deliver("sha256=00")).status, 401);
   assert.equal((await deliver(`sha256=${createHmac("sha256", "hook").update(body).digest("hex")}`)).status, 202);
   assert.equal((await fetch(`${url(open)}/gate/verify`, { method: "POST" })).status, 401);
+});
+
+test("a sign-in only finishes in the browser that started it", async () => {
+  const start = await fetch(`${pageUrl}/auth/start`, { redirect: "manual" });
+  const state = new URL(start.headers.get("location")!).searchParams.get("state")!;
+  assert.equal((await fetch(`${pageUrl}/auth/callback?code=alice&state=${state}`)).status, 400);
 });
 
 test("the page refuses other sites, other host names and signed-out people", async () => {

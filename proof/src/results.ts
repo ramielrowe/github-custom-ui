@@ -22,8 +22,9 @@ export class Results {
   readonly #items = new Map<string, Result>();
 
   set(scope: string, check: CheckId, outcome: Outcome, detail: string): void {
-    // One failure must stay visible even if a later attempt passes.
-    if (this.#items.get(`${scope} ${check}`)?.outcome === "fail") return;
+    // One failure must stay visible, and an unclear run must not hide a clear one.
+    const previous = this.#items.get(`${scope} ${check}`)?.outcome;
+    if (previous === "fail" || (previous === "pass" && outcome === "info")) return;
     this.#items.set(`${scope} ${check}`, { outcome, detail });
   }
 

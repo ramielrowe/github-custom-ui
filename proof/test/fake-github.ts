@@ -17,7 +17,11 @@ export class FakeGitHub {
     },
   };
   members = ["alice", "bob"];
-  deliveries: unknown[] = [];
+  keysDown = false;
+  keyLoads = 0;
+  verifiers: string[] = [];
+  annotations: unknown[] = [];
+  deliveries = "[]";
   jobs: unknown[] = [];
   jobStatus = "in_progress";
   nextRun = 100;
@@ -52,10 +56,16 @@ export class FakeGitHub {
   fetch: Fetch = async (input, init) => {
     const url = new URL(String(input));
     if (url.host === "token.actions.githubusercontent.com") {
+      this.keyLoads++;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      if (this.keysDown) return new Response(null, { status: 503 });
       return Response.json({ keys: [{ ...this.#publicKey.export({ format: "jwk" }), kid: "k1" }] });
     }
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
-    if (url.host === "github.com") return Response.json({ access_token: `token-${body.code}` });
+    if (url.host === "github.com") {
+      this.verifiers.push(body.code_verifier);
+      return Response.json({ access_token: `token-${body.code}` });
+    }
 
     const method = init?.method ?? "GET";
     const token = new Headers(init?.headers).get("authorization")?.replace("Bearer ", "") ?? "";
@@ -78,11 +88,13 @@ export class FakeGitHub {
     if (path.endsWith("/dispatches")) {
       const runId = this.nextRun++;
       await this.beforeDispatchReturns(runId);
+      if (!body.return_run_details) return new Response(null, { status: 204 });
       return Response.json({ workflow_run_id: runId });
     }
     if (path.endsWith("/rerun")) return new Response("{}", { status: 201 });
-    if (path === "/app/hook/deliveries") return Response.json(this.deliveries);
+    if (path === "/app/hook/deliveries") return new Response(this.deliveries);
     if (path.startsWith("/app/hook")) return new Response("{}", { status: 202 });
+    if (path.endsWith("/annotations")) return Response.json(this.annotations);
     if (path.endsWith("/logs")) return new Response(null, { status: this.jobStatus === "completed" ? 302 : 404 });
     if (path.endsWith("/jobs")) return Response.json({ jobs: this.jobs });
     if (path.includes("/actions/jobs/")) return Response.json({ status: this.jobStatus });

@@ -8,10 +8,15 @@ export function validSignature(secret: string, body: Buffer, header: string | un
 }
 
 export interface Delivery {
-  id: number;
+  /** Kept as text: real IDs are too large for a JavaScript number. */
+  id: string;
   guid: string;
   delivered_at: string;
   status_code: number;
+}
+
+export function parseDeliveries(text: string): Delivery[] {
+  return JSON.parse(text.replace(/"id":\s*(\d+)/g, '"id":"$1"')) as Delivery[];
 }
 
 /** Picks one delivery for each event that never arrived. GitHub keeps them for three days. */

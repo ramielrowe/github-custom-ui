@@ -34,6 +34,7 @@ function handler(run: (request: IncomingMessage, response: ServerResponse) => Pr
 
 /** The only server that the tunnel exposes. It has two routes and no sign-in. */
 export function publicServer(proof: Proof): Server {
+  let lastRejection = 0;
   return createServer(
     handler(async (request, response) => {
       const route = `${request.method} ${request.url}`;
@@ -42,6 +43,11 @@ export function publicServer(proof: Proof): Server {
         const signature = request.headers["x-hub-signature-256"];
         if (!validSignature(proof.config.webhookSecret, body, signature?.toString())) {
           response.writeHead(401).end();
+          // Limited, because anyone who finds the address can send these.
+          if (Date.now() - lastRejection > 10_000) {
+            lastRejection = Date.now();
+            proof.note("Refused a webhook with a wrong signature");
+          }
           return;
         }
         // Answer first: GitHub counts anything over 10 seconds as a failure.

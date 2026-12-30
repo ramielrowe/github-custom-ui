@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import type { RunClaims } from "./oidc.ts";
 
 export const DEPLOY_WORKFLOW = "gate-deploy.yml";
+/** The environment written in the deploy workflow. */
+export const DEPLOY_ENVIRONMENT = "test-production";
 
 export interface EnvironmentRules {
   approvers: string[];

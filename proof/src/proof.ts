@@ -1,8 +1,8 @@
-import { ApprovalStore, DEPLOY_WORKFLOW, parseRules, type Approval, type Decision } from "./approvals.ts";
+import { ApprovalStore, DEPLOY_ENVIRONMENT, DEPLOY_WORKFLOW, parseRules, type Approval, type Decision } from "./approvals.ts";
 import { appJwt, GitHub, GitHubError, type Fetch } from "./github.ts";
-import { OidcVerifier } from "./oidc.ts";
+import { KeysUnavailable, OidcVerifier } from "./oidc.ts";
 import { Results, type CheckId } from "./results.ts";
-import { missedDeliveries, type Delivery } from "./webhooks.ts";
+import { missedDeliveries, parseDeliveries } from "./webhooks.ts";
 
 export interface Config {
   org: string;
@@ -171,6 +171,9 @@ export class Proof {
     if (!(await this.#isApprover(user, rules.approvers))) {
       throw new UserError(`You are not in an approver team: ${rules.approvers.join(", ")}`);
     }
+    if (approval.environment !== DEPLOY_ENVIRONMENT) {
+      throw new UserError(`${approval.environment} is only for testing self-approval, so it cannot be deployed`);
+    }
 
     // No awaits between this check and the change, so two clicks cannot both start a run.
     if (approval.status !== "requested") throw new UserError("That request was already handled");
@@ -215,14 +218,21 @@ export class Proof {
   }
 
   async replayMissed(): Promise<number> {
-    const deliveries = await this.github.json<Delivery[]>(this.#jwt(), "GET", "/app/hook/deliveries?per_page=100");
-    const missed = missedDeliveries(deliveries);
-    for (const item of missed) {
+    const response = await this.github.raw(this.#jwt(), "GET", "/app/hook/deliveries?per_page=100");
+    const text = await response.text();
+    if (!response.ok) throw new GitHubError(response.status, `GitHub answered ${response.status} to the delivery list`);
+    let asked = 0;
+    for (const item of missedDeliveries(parseDeliveries(text))) {
       this.#replayed.add(item.guid);
-      await this.github.json(this.#jwt(), "POST", `/app/hook/deliveries/${item.id}/attempts`);
+      try {
+        await this.github.json(this.#jwt(), "POST", `/app/hook/deliveries/${item.id}/attempts`);
+        asked++;
+      } catch (error) {
+        this.note(`Could not replay ${item.id}: ${(error as Error).message}`);
+      }
     }
-    this.note(`Asked GitHub to replay ${missed.length} missed webhook(s)`);
-    return missed.length;
+    this.note(`Asked GitHub to replay ${asked} missed webhook(s)`);
+    return asked;
   }
 
   /** Answers a deploy job that asks whether it may continue. */
@@ -231,6 +241,10 @@ export class Proof {
     try {
       claims = await this.#oidc.verify(token);
     } catch (error) {
+      if (error instanceof KeysUnavailable) {
+        this.note(`Asked a run to retry: ${error.message}`);
+        return { outcome: "retry", reason: "GitHub's signing keys could not be loaded" };
+      }
       this.note(`Refused a run token: ${(error as Error).message}`);
       return { outcome: "deny", reason: "the run could not prove its identity" };
     }
@@ -250,8 +264,10 @@ export class Proof {
     if (!repo || !this.repos.includes(repo)) return;
 
     const runId = payload.workflow_run?.id ?? payload.workflow_job?.run_id;
-    if (runId !== undefined) {
-      const key = `${repo}/${runId}`;
+    const attempt = payload.workflow_run?.run_attempt ?? payload.workflow_job?.run_attempt;
+    // Replays and other attempts must not fill in for an event that never came.
+    if (runId !== undefined && !this.#replayed.has(deliveryId)) {
+      const key = `${repo}/${runId}/${attempt}`;
       const seen = this.#events.get(key) ?? new Set<string>();
       this.#events.set(key, seen.add(`${event}.${payload.action}`));
       if (REQUIRED_EVENTS.every((name) => seen.has(name))) {
@@ -264,18 +280,20 @@ export class Proof {
 
   async #runFinished(repo: string, { workflow_run: run }: RunEvent): Promise<void> {
     if (!run) return;
-    if (run.path.endsWith(`/${BRANCH_WORKFLOW}`)) return this.#checkBranchRun(repo, run.id);
+    if (run.path.split("@")[0]?.endsWith(`/${BRANCH_WORKFLOW}`)) return this.#checkBranchRun(repo, run.id);
 
     const key = `${repo}/${run.id}`;
     const denial = this.#denials.get(`${key}/${run.run_attempt}`);
     const approval = this.approvals.byRun(repo, run.id);
     const stopped = run.conclusion === "failure" && denial !== undefined;
+    // Stopped by us, carried on regardless, or ended for some other reason.
+    const refusal = stopped ? "pass" : run.conclusion === "success" ? "fail" : "info";
     const detail = stopped ? `run ${run.id} was stopped: ${denial}` : `run ${run.id} ended with ${run.conclusion}`;
 
     if (this.#directRuns.has(key) && run.run_attempt === 1) {
-      this.#record(repo, "direct", stopped ? "pass" : "fail", detail);
+      this.#record(repo, "direct", refusal, detail);
     } else if (approval && run.run_attempt > 1) {
-      this.#record(repo, "rerun", stopped ? "pass" : "fail", detail);
+      this.#record(repo, "rerun", refusal, detail);
     } else if (approval) {
       const deployed = run.conclusion === "success" && approval.status === "used";
       this.#record(repo, "approved", deployed ? "pass" : "fail", `${detail}, for commit ${approval.sha.slice(0, 7)}`);
@@ -286,19 +304,37 @@ export class Proof {
 
   async #checkBranchRun(repo: string, runId: number): Promise<void> {
     if (!this.#latestToken) return this.note("Sign in, then re-run the branch workflow so it can be checked");
-    const { jobs } = await this.github.json<{ jobs: { conclusion: string; steps?: { name: string }[] }[] }>(
+    const { jobs } = await this.github.json<{ jobs: { id: number; conclusion: string; steps?: { name: string }[] }[] }>(
       this.#latestToken,
       "GET",
       `/repos/${repo}/actions/runs/${runId}/jobs`,
     );
     const ran = jobs.some((job) => job.steps?.some((step) => step.name === "Environment was reachable"));
-    const refused = !ran && jobs.length > 0 && jobs.every((job) => job.conclusion === "failure");
+    if (ran) {
+      return this.#record(repo, "branchSecret", "fail", `run ${runId} used the environment from another branch`);
+    }
+    // A job can also fail early for unrelated reasons, so look for GitHub's own explanation.
+    const messages = await Promise.all(jobs.map((job) => this.#annotations(repo, job.id)));
+    const refused = messages.length > 0 && messages.every((text) => /not allowed to deploy/i.test(text));
     this.#record(
       repo,
       "branchSecret",
-      refused ? "pass" : "fail",
-      ran ? `run ${runId} used the environment from another branch` : `run ${runId} never started its steps`,
+      refused ? "pass" : "info",
+      refused
+        ? `GitHub refused run ${runId}: the branch may not deploy to the environment`
+        : `run ${runId} did not reach the environment, but the reason is unclear. Open the run on GitHub to check`,
     );
+  }
+
+  async #annotations(repo: string, jobId: number): Promise<string> {
+    try {
+      const path = `/repos/${repo}/check-runs/${jobId}/annotations`;
+      const items = await this.github.json<{ message?: string }[]>(this.#latestToken!, "GET", path);
+      return items.map((item) => item.message ?? "").join("\n");
+    } catch (error) {
+      this.note(`Could not read why job ${jobId} ended: ${(error as Error).message}`);
+      return "";
+    }
   }
 
   async #readLogs(repo: string, { action, workflow_job: job }: RunEvent): Promise<void> {

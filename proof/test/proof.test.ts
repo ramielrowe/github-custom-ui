@@ -82,7 +82,8 @@ test("a run that succeeds without approval is reported as a failure", async () =
 test("a re-run is stopped", async () => {
   await approved();
   await proof.verifyRun(github.runToken());
-  assert.equal((await proof.verifyRun(github.runToken({ run_attempt: "2" }))).outcome, "deny");
+  const again = await proof.verifyRun(github.runToken({ run_attempt: "2" }));
+  assert.equal(again.outcome === "deny" && again.reason, "a re-run needs a new approval");
   await finished(100, "failure", { run_attempt: 2 });
   assert.equal(outcome("rerun"), "pass");
 });
@@ -141,7 +142,7 @@ test("requests need a commit that is on main", async () => {
 test("webhook coverage, replays and duplicates are tracked", async () => {
   await approved();
   await proof.verifyRun(github.runToken());
-  for (const action of ["requested", "in_progress"]) await send("workflow_run", action, { workflow_run: { id: 100 } });
+  for (const action of ["requested", "in_progress"]) await send("workflow_run", action, { workflow_run: { id: 100, run_attempt: 1 } });
   for (const action of ["queued", "in_progress", "completed"]) {
     if (action === "completed") github.jobStatus = "completed";
     await send("workflow_job", action, { workflow_job: { id: 7, run_id: 100, run_attempt: 1 } });
@@ -153,8 +154,9 @@ test("webhook coverage, replays and duplicates are tracked", async () => {
   assert.match(proof.results.get(REPO, "logsFinished")!.detail, /302 while the job was completed/);
 
   const now = new Date().toISOString();
-  github.deliveries = [{ id: 1, guid: "lost", delivered_at: now, status_code: 502 }];
+  github.deliveries = `[{"id":123456789012345679,"guid":"lost","delivered_at":"${now}","status_code":502}]`;
   assert.equal(await proof.replayMissed(), 1);
+  assert.equal(github.calls.at(-1)!.path, "/app/hook/deliveries/123456789012345679/attempts");
   await proof.onWebhook("ping", "lost", {});
   assert.equal(outcome("replay", "app"), "pass");
 });
@@ -164,21 +166,90 @@ test("only events that never arrived are replayed", () => {
   const at = (days: number) => new Date(now - days * 86_400_000).toISOString();
   const picked = missedDeliveries(
     [
-      { id: 1, guid: "retried", delivered_at: at(1), status_code: 502 },
-      { id: 2, guid: "retried", delivered_at: at(0), status_code: 202 },
-      { id: 3, guid: "lost", delivered_at: at(1), status_code: 0 },
-      { id: 4, guid: "too-old", delivered_at: at(4), status_code: 502 },
+      { id: "1", guid: "retried", delivered_at: at(1), status_code: 502 },
+      { id: "2", guid: "retried", delivered_at: at(0), status_code: 202 },
+      { id: "3", guid: "lost", delivered_at: at(1), status_code: 0 },
+      { id: "4", guid: "too-old", delivered_at: at(4), status_code: 502 },
     ],
     now,
   );
-  assert.deepEqual(picked.map((item) => item.id), [3]);
+  assert.deepEqual(picked.map((item) => item.id), ["3"]);
 });
 
-for (const [steps, expected] of [[[], "pass"], [[{ name: "Environment was reachable" }], "fail"]] as const) {
-  test(`the branch check reports ${expected} for ${steps.length} step(s)`, async () => {
+const REFUSED = { message: 'Branch "try-1" is not allowed to deploy to test-production due to environment protection rules.' };
+const branchCases = [
+  { name: "refused by GitHub", steps: [], annotations: [REFUSED], conclusion: "failure", expected: "pass" },
+  { name: "failed in setup", steps: [{ name: "Set up job" }], annotations: [], conclusion: "failure", expected: "info" },
+  { name: "cancelled", steps: [], annotations: [], conclusion: "cancelled", expected: "info" },
+  { name: "ran", steps: [{ name: "Environment was reachable" }], annotations: [], conclusion: "success", expected: "fail" },
+];
+for (const { name, steps, annotations, conclusion, expected } of branchCases) {
+  test(`the branch check reports ${expected} when the job was ${name}`, async () => {
     await proof.signIn("alice", "v", "r");
-    github.jobs = [{ conclusion: "failure", steps }];
-    await finished(5, "failure", { path: ".github/workflows/gate-branch-secret.yml" });
+    github.jobs = [{ id: 9, conclusion, steps }];
+    github.annotations = annotations;
+    await finished(5, conclusion, { path: ".github/workflows/gate-branch-secret.yml@refs/heads/try-1" });
     assert.equal(outcome("branchSecret"), expected);
   });
 }
+
+test("a re-run is refused even if the first attempt never asked", async () => {
+  await approved();
+  assert.equal((await proof.verifyRun(github.runToken({ run_attempt: "2" }))).outcome, "deny");
+});
+
+test("runs that fail for unrelated reasons do not count as stopped", async () => {
+  await proof.startWithoutApproval(alice, REPO);
+  await finished(100, "failure");
+  assert.equal(outcome("direct"), "info");
+  await approved();
+  await finished(101, "failure", { run_attempt: 2 });
+  assert.equal(outcome("rerun"), "info");
+});
+
+test("an approved run must check in and succeed, and must show the approver", async () => {
+  await approved();
+  await finished(100, "success", { actor: { login: "someone-else" } });
+  assert.equal(outcome("approved"), "fail");
+  assert.equal(outcome("identity"), "fail");
+});
+
+test("events from a re-run or a replay do not fill gaps", async () => {
+  await approved();
+  const run = (run_attempt: number) => ({ workflow_run: { id: 100, run_attempt } });
+  const job = (run_attempt: number) => ({ workflow_job: { id: 7, run_id: 100, run_attempt } });
+  await send("workflow_run", "requested", run(1));
+  for (const action of ["queued", "in_progress", "completed"]) await send("workflow_job", action, job(1));
+  await send("workflow_run", "in_progress", run(2));
+  await finished(100, "success");
+  assert.equal(outcome("webhooks"), undefined);
+});
+
+test("a valid run is told to retry while GitHub's keys cannot be loaded", async () => {
+  await approved();
+  github.keysDown = true;
+  assert.equal((await proof.verifyRun(github.runToken())).outcome, "retry");
+  github.keysDown = false;
+  const [other, own] = await Promise.all([
+    proof.verifyRun(github.runToken({ run_id: "55" })),
+    proof.verifyRun(github.runToken()),
+  ]);
+  assert.deepEqual([other.outcome, own.outcome], ["deny", "allow"]);
+  assert.equal(github.keyLoads, 2);
+});
+
+test("the self-approval environment never deploys", async () => {
+  const locked = await proof.request(alice, REPO, "test-locked", "");
+  await assert.rejects(proof.approve(bob, locked.id), /cannot be deployed/);
+  assert.equal(github.calls.filter((call) => call.path.endsWith("/dispatches")).length, 0);
+});
+
+test("a repo outside the test is refused even with a matching approval", () => {
+  const approval = proof.approvals.request({ repo: "o/r", environment: "test-production", sha: HEAD, requestedBy: "alice" });
+  Object.assign(approval, { status: "approved", runId: 100 });
+  const claims = { ...JSON.parse(Buffer.from(github.runToken().split(".")[1]!, "base64url").toString()) };
+  claims.repository = "o/r";
+  claims.workflow_ref = "o/r/.github/workflows/gate-deploy.yml@refs/heads/main";
+  assert.equal(proof.approvals.decide(claims, [REPO]).outcome, "deny");
+  assert.equal(proof.approvals.decide(claims, ["o/r"]).outcome, "allow");
+});

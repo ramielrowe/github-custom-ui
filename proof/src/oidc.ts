@@ -18,6 +18,9 @@ export interface RunClaims {
   environment?: string;
 }
 
+/** The token may be fine, but it could not be checked just now. */
+export class KeysUnavailable extends Error {}
+
 type Jwk = JsonWebKey & { kid?: string };
 
 /** Checks tokens that GitHub Actions gives to a job, so a run can prove which run it is. */
@@ -26,10 +29,22 @@ export class OidcVerifier {
   readonly #audience: string;
   #keys: Jwk[] = [];
   #fetchedAt = 0;
+  #loading: Promise<void> | undefined;
 
   constructor(fetchImpl: Fetch, audience: string) {
     this.#fetch = fetchImpl;
     this.#audience = audience;
+  }
+
+  async #load(): Promise<void> {
+    try {
+      const response = await this.#fetch(`${ISSUER}/.well-known/jwks`, { signal: AbortSignal.timeout(10_000) });
+      if (!response.ok) throw new Error(`GitHub answered ${response.status}`);
+      this.#keys = ((await response.json()) as { keys: Jwk[] }).keys;
+      this.#fetchedAt = Date.now();
+    } catch (error) {
+      throw new KeysUnavailable(`could not load GitHub's signing keys: ${(error as Error).message}`);
+    }
   }
 
   async #key(kid: string): Promise<Jwk> {
@@ -37,10 +52,8 @@ export class OidcVerifier {
     if (known) return known;
     // Anyone can send a made-up key ID, so do not let that trigger a fetch every time.
     if (Date.now() - this.#fetchedAt > 10_000) {
-      this.#fetchedAt = Date.now();
-      const response = await this.#fetch(`${ISSUER}/.well-known/jwks`, { signal: AbortSignal.timeout(10_000) });
-      if (!response.ok) throw new Error("could not load GitHub's signing keys");
-      this.#keys = ((await response.json()) as { keys: Jwk[] }).keys;
+      this.#loading ??= this.#load().finally(() => (this.#loading = undefined));
+      await this.#loading;
     }
     const key = this.#keys.find((candidate) => candidate.kid === kid);
     if (!key) throw new Error("unknown signing key");

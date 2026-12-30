@@ -16,11 +16,34 @@ It has only been run against a simulated GitHub so far (`npm test`).
 
 Never commit the key or the secret, or paste them into a chat.
 
+## Prepare GitHub
+
+These have to exist before the first run. GitHub creates a missing environment by itself with no
+protection, which would make the results look like failures of the design.
+
+**Team:** `test-approvers`, with yourself in it and write access to the test repo.
+
+**Environment** in the public repo: `test-production`, with deployment branches limited to `main` and an
+*environment* secret called `DUMMY_SECRET` holding any made-up value.
+
+**GitHub App**, installed on the test repo:
+
+| Setting | Value |
+| --- | --- |
+| Callback URL | `http://127.0.0.1:8788/auth/callback` |
+| Webhook | Active, at the tunnel address plus `/webhooks/github` |
+| Repository permissions | Actions: read and write. Checks, Contents and Deployments: read-only |
+| Organization permissions | Members: read-only |
+| Events | Workflow run, Workflow job, Deployment, Deployment status |
+
+**Credentials:** run `chmod 600` on both files in `~/.config/gate-test`.
+
 ## Prepare the test repo
 
 Copy everything in `repo-files/public` to the root of the public test repo, including the `.github`
 folder, and push it to `main`. If you also have a private test repo, use `repo-files/private` for that
-one. GitHub Free has no environments on private repos, so its copy leaves them out.
+one. GitHub Free has no environments on private repos, so its copy leaves them out and the check does not
+compare environments there.
 
 ## Run it
 
@@ -49,11 +72,11 @@ Repeat `--repo` to test more than one repo. Then:
 | Approved run, identity, webhooks, logs | Request `test-production`, then approve it. Use an older commit to prove that it deploys that one. |
 | Re-run is stopped | When that run finishes, choose **Re-run without approval**. |
 | Run without approval is stopped | Choose **Start without approval**. |
-| Self-approval is refused | Request `test-locked`, then try to approve it. |
+| Self-approval is refused | Request `test-locked`, then try to approve it. That environment is only for this check and never deploys. |
 | Another branch cannot use the environment | Create a branch called `try-secret` from `main` on GitHub. |
 | Missed webhooks can be replayed | Stop this program but not the tunnel, start a run on GitHub, start this program again, and choose **Replay missed webhooks**. |
 
-Results appear on the page. Restarting clears them, and also cancels unfinished approvals.
+`info` means the run did not settle the question, so look at it on GitHub. Results appear on the page. Restarting clears them, and also cancels unfinished approvals.
 
 ## How it is kept safe
 
