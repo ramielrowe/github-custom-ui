@@ -122,7 +122,8 @@ change({ status: "failure" });
 The whole page shares one address. If your component fills a slot, start the names of its filters with your
 plugin's id, so that they don't change what the page itself shows.
 
-A value that is missing or makes no sense becomes the default. To link to a page with filters, use
+A value that is missing or makes no sense becomes the default. For `params.text()`, that
+includes empty text, so clearing a text field clears the filter. To link to a page with filters, use
 `search={filters.write({ status: "failure" })}`.
 
 ## TanStack Query and Router

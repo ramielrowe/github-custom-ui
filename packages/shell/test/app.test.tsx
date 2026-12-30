@@ -598,6 +598,8 @@ test("the SDK refuses filters and keys with the wrong types", () => {
   const load = async () => 1;
   // @ts-expect-error: a key needs at least the plugin's id
   expectTypeOf(useLoad<number>).toBeCallableWith({ key: [], load });
+  // @ts-expect-error: nothing is null, not undefined
+  expectTypeOf(useLoad).toBeCallableWith({ key: ["own"], load: async () => undefined });
   // @ts-expect-error: every `Set` has the same JSON
   expectTypeOf(useLoad<number>).toBeCallableWith({ key: ["own", new Set([1])], load });
 });
@@ -611,8 +613,7 @@ test("a plugin's own data is apart from the SDK's, and its mistakes stay readabl
     // The same name as the SDK's list of repos.
     const own = useLoad({
       key: ["repos", {}],
-      load: async (signal) => {
-        signals.push(signal);
+      load: async () => {
         loads += 1;
         return loads;
       },
@@ -620,6 +621,15 @@ test("a plugin's own data is apart from the SDK's, and its mistakes stay readabl
     });
     const text = useLoad({ key: ["own", "text"], load: () => Promise.reject("Just text") });
     const nothing = useLoad({ key: ["own", "nothing"], load: () => Promise.reject() });
+    const object = useLoad({ key: ["own", "object"], load: () => Promise.reject({ message: "An object" }) });
+    const missing = useLoad({ key: ["own", "missing"], load: async () => undefined as unknown as string });
+    useLoad({
+      key: ["own", "slow"],
+      load: (signal) => {
+        signals.push(signal);
+        return new Promise<string>(() => {});
+      },
+    });
     const later = useLoad({
       key: ["own", "later"],
       load: async () => {
@@ -642,6 +652,9 @@ test("a plugin's own data is apart from the SDK's, and its mistakes stay readabl
         <p>
           {text.error?.message}, {nothing.error?.message}, {String(later.error)}
         </p>
+        <p>
+          {object.error?.message}, {missing.error?.message}
+        </p>
         <p>{(own.data ?? 0) > 2 ? "Loaded often" : "Loaded once"}</p>
         <button type="button" onClick={run}>
           Run
@@ -658,5 +671,8 @@ test("a plugin's own data is apart from the SDK's, and its mistakes stay readabl
   );
   expect(sent).toEqual([["v2"]]);
   expect(screen.getByText("Just text, Something went wrong, null")).toBeTruthy();
-  expect(signals[0]).toBeInstanceOf(AbortSignal);
+  expect(screen.getByText("An object, The plugin loaded nothing")).toBeTruthy();
+  expect(signals.map(({ aborted }) => aborted)).toEqual([false]);
+  cleanup();
+  expect(signals.map(({ aborted }) => aborted)).toEqual([true]);
 });

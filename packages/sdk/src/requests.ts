@@ -143,21 +143,28 @@ export function useAction<Input, Output>(
   return { ...change, isSwitchedOff: disabledActions.includes(name) };
 }
 
-/** Plain data, because two keys are the same when their JSON is. */
+/**
+ * Plain data, because two keys are the same when their JSON is. TypeScript refuses an object whose type is an
+ * `interface`, so spread it: `{ ...mine }`.
+ */
 export type KeyPart =
   string | number | boolean | null | undefined | readonly KeyPart[] | { readonly [name: string]: KeyPart };
 
 /** Names some data. Start it with the plugin's id, because all plugins share one store. */
 export type DataKey = readonly [plugin: string, ...parts: KeyPart[]];
 
-/** Plugins can throw anything, but pages show the message of an `Error`. */
+/** Plugins and their libraries can throw anything, but pages show the message of an `Error`. */
+function realError(error: unknown): Error {
+  if (error instanceof Error) return error;
+  const message = typeof error === "string" ? error : (error as { message?: unknown } | null)?.message;
+  return new Error(typeof message === "string" ? message : "Something went wrong", { cause: error });
+}
+
 async function withRealErrors<T>(run: () => Promise<T>): Promise<T> {
   try {
     return await run();
   } catch (error) {
-    throw error instanceof Error
-      ? error
-      : new Error(String(error ?? "Something went wrong"), { cause: error });
+    throw realError(error);
   }
 }
 
