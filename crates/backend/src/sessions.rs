@@ -481,6 +481,10 @@ pub async fn create(
 /// Signs out: forgets the session, then asks GitHub to forget its token too.
 pub async fn end(state: &AppState, jar: &CookieJar) -> ApiResult<()> {
     let Some(cookie) = cookies::session(state, jar) else { return Ok(()) };
+    end_by_cookie(state, cookie).await
+}
+
+pub async fn end_by_cookie(state: &AppState, cookie: &str) -> ApiResult<()> {
     end_session(state, &SessionId::of(cookie)).await
 }
 

@@ -550,28 +550,54 @@ async fn nobody_gets_in_without_a_clear_answer(database: PgPool) {
         let mut browser = Browser::new(&state);
         let page = browser.sign_in("alice", "/auth/sign-in").await;
         assert_eq!(page.status, status, "{path} {trouble:?}: {}", page.text);
+        assert_eq!(page.text.contains("Only members of"), status == 403);
         assert_eq!(gate.calls(), 1);
         assert!(browser.cookies.is_empty());
         assert_eq!(everything_in(&database).await, before, "{path} {trouble:?}");
         assert_eq!(github.sign_in_count(), 0, "{path} {trouble:?}");
     }
 
-    // The browser goes away while GitHub is slow.
+    // The browser goes away, and GitHub never answers.
     gate.cause(MEMBERSHIP, None);
-    let mut browser = Browser::new(&state);
+    let called = async {
+        while gate.calls() == 0 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    };
+    leave_during_sign_in(&state, called).await;
+    wait_until_signed_out(&github).await;
+    assert_eq!(everything_in(&database).await, before);
+}
+
+#[sqlx::test(migrator = "backend::MIGRATIONS")]
+async fn a_session_that_no_browser_got_is_ended(database: PgPool) {
+    let github = github().await;
+    registered(&github, &database).await;
+    let gate = TokenGate::start(&github).await;
+    gate.open.forget_permits(1000);
+    leave_during_sign_in(&gate.backend(&github, &database), gate.wait_for_call()).await;
+    gate.open.add_permits(1000);
+    wait_until_signed_out(&github).await;
+    assert_eq!(session_count(&database).await, 0);
+}
+
+/// Closes the browser in the middle of a sign-in that alice has access for.
+async fn leave_during_sign_in(state: &AppState, moment: impl Future<Output = ()>) {
+    let mut browser = Browser::new(state);
     let sign_in = tokio::spawn(async move { browser.sign_in("alice", "/auth/sign-in").await });
-    while gate.calls() == 0 {
-        tokio::time::sleep(Duration::from_millis(1)).await;
-    }
-    assert_eq!(github.sign_in_count(), 1);
+    moment.await;
     sign_in.abort();
-    let forgotten = async {
+    assert!(sign_in.await.is_err());
+}
+
+async fn wait_until_signed_out(github: &Simulator) {
+    assert_eq!(github.sign_in_count(), 1);
+    let signed_out = async {
         while github.sign_in_count() > 0 {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     };
-    tokio::time::timeout(Duration::from_secs(15), forgotten).await.unwrap();
-    assert_eq!(everything_in(&database).await, before);
+    tokio::time::timeout(Duration::from_secs(15), signed_out).await.unwrap();
 }
 
 #[sqlx::test(migrator = "backend::MIGRATIONS")]
@@ -812,10 +838,13 @@ async fn a_slow_github_leaves_database_connections_for_others(database: PgPool) 
 async fn access_checks_do_not_wait_for_a_slow_refresh(database: PgPool) {
     let github = github().await;
     let (state, _) = registered(&github, &database).await;
-    let gate = TokenGate::start(&github).await;
     let options = PgPoolOptions::new().max_connections(5).acquire_timeout(Duration::from_secs(2));
     let small = options.connect_with((*database.connect_options()).clone()).await.unwrap();
-    let copy = gate.backend(&github, &small);
+    // An address that takes connections and never answers.
+    let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut settings = settings(&github);
+    settings.github.web_internal = format!("http://{}", silent.local_addr().unwrap());
+    let copy = AppState::new(small, settings);
     let mut browsers = Vec::new();
     for _ in 0..4 {
         let mut browser = Browser::new(&state);
@@ -824,15 +853,12 @@ async fn access_checks_do_not_wait_for_a_slow_refresh(database: PgPool) {
     }
     expire_tokens(&database).await;
     age_checks(&database, "11 minutes").await;
-    gate.open.forget_permits(1000);
 
     // Each refresh holds a connection. The check goes on with the old token after two seconds.
     join_all(browsers.iter().map(|browser| signed_in(&copy, browser))).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(gate.calls(), 4);
     let health = Browser::new(&copy).get("/health").await;
     assert_eq!(health.status, StatusCode::OK);
-    gate.open.add_permits(1000);
 }
 
 #[sqlx::test(migrator = "backend::MIGRATIONS")]

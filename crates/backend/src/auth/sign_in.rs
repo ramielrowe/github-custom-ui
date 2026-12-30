@@ -20,6 +20,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+use tokio::sync::oneshot;
 use url::Url;
 
 #[derive(Deserialize)]
@@ -92,8 +93,18 @@ pub async fn callback(
 ) -> (CookieJar, Result<Redirect, Problem>) {
     let (jar, trip) = trips::finish(&state, jar, &query.0.state);
     // In its own task, so that a new token is not forgotten halfway when the browser goes away.
-    let finish = tokio::spawn(finish(state.clone(), jar.clone(), query.0, trip));
-    match finish.await.unwrap_or_else(|panic| Err(ApiError::internal(panic).into())) {
+    let (browser, result) = oneshot::channel();
+    let work = finish(state.clone(), jar.clone(), query.0, trip);
+    let task_state = state.clone();
+    tokio::spawn(async move {
+        if let Err(Ok((session, _))) = browser.send(work.await) {
+            // Nobody got the cookie of this session.
+            if let Err(error) = sessions::end_by_cookie(&task_state, &session).await {
+                tracing::warn!(%error, "could not end a session that nobody can use");
+            }
+        }
+    });
+    match result.await.unwrap_or_else(|panic| Err(ApiError::internal(panic).into())) {
         Ok((session, redirect)) => (cookies::set_session(&state, jar, session), Ok(redirect)),
         Err(problem) => (jar, Err(problem)),
     }
