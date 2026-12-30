@@ -20,7 +20,8 @@ export class Gate {
   proof: Proof | undefined;
   slug: string | undefined;
   setupSteps: Step[] = [];
-  #fetch: Fetch;
+  readonly #fetch: Fetch;
+  #connecting: Promise<void> | undefined;
 
   constructor(options: Options, fetchImpl: Fetch = fetch) {
     this.options = options;
@@ -55,7 +56,13 @@ export class Gate {
     if (saved) await this.#useApp(saved);
   }
 
-  async #useApp({ slug, org: appOrg, ...credentials }: AppCredentials): Promise<void> {
+  /** Two connections at once could leave GitHub with a different webhook secret than ours. */
+  async #useApp(saved: AppCredentials): Promise<void> {
+    this.#connecting ??= this.#connect(saved).finally(() => (this.#connecting = undefined));
+    await this.#connecting;
+  }
+
+  async #connect({ slug, org: appOrg, ...credentials }: AppCredentials): Promise<void> {
     if (appOrg !== this.options.org) throw new Error(`The saved app belongs to ${appOrg}, not ${this.options.org}`);
     const { org, repo, publicUrl, timing } = this.options;
     const webhookSecret = randomBytes(32).toString("hex");

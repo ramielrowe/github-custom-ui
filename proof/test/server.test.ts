@@ -137,6 +137,13 @@ test("a restart keeps the app, and a new tunnel address means setting up the rep
   await assert.rejects(makeGate({ org: "other" }).resume(), /belongs to test-org, not other/);
 });
 
+test("overlapping retries agree on one webhook secret", async () => {
+  const again = makeGate();
+  const before = github.calls.length;
+  await Promise.all([again.resume(), again.resume()]);
+  assert.deepEqual(github.calls.slice(before).map((call) => call.body.secret), [again.proof!.config.webhookSecret]);
+});
+
 test("setup reports an environment that accepts other branches", async () => {
   github.settings.policies!.push("*");
   await gate.setUp({ login: "alice", token: "unused" }, "token-alice");
