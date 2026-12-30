@@ -17,6 +17,9 @@ of date.
   to the SDK. New slots and replaceable parts go in `packages/sdk/src/plugin.ts`.
 - Keep types of TanStack Query and Router out of what the SDK exports. Its version 1 will be frozen, and
   their next major version must not break plugins. Approvals go in `src/preview.ts`, which can still change.
+- When a plugin needs something from those libraries, add a small hook or option of our own to the SDK, like
+  `useLoad` and `useFilters`. Shared libraries are listed under `dedupe` in `packages/shell/custom-ui.ts`, so
+  that the page has one copy of each.
 - `refresh` in `packages/sdk/src/keys.ts` turns a `ChangeSignal` into the queries to load again. Most actions
   use it now, and live updates should too.
 - The content security policy is in `packages/shell/custom-ui.ts` and also holds in development. The part

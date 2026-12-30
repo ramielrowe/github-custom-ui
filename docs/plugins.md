@@ -60,15 +60,83 @@ Hide the button when `rerun.isSwitchedOff` is true. The operator has then switch
 
 For data without a hook, `useGitHub` reads from a list of GitHub addresses that the backend allows.
 
-For data from your own service, use what you like. Keep it inside your components, not in a variable of the
-module. Then it goes away when the person signs out, and the next person does not see it.
-
 **Approvals are a preview.** Their hooks are in `@github-custom-ui/sdk/preview`, and can still change in any
 version.
 
-## Links and styles
+## Use data from your own service
 
-Use `Link`, `useNavigate` and `useSearchParams` from the SDK to move between pages of the app.
+`useLoad` and `useChange` do the same for data that is not from GitHub. The operator has to allow the
+service's address first, as described in [Build it in](#build-it-in).
+
+```tsx
+const version = useLoad({
+  key: ["acme-releases", "version", environment],
+  load: async (signal) => {
+    const answer = await fetch(`https://releases.example.com/${environment}`, { signal });
+    if (!answer.ok) throw new Error("The release service failed");
+    return (await answer.json()) as { name: string };
+  },
+});
+
+const release = useChange({
+  send: (name: string) => startRelease(environment, name),
+  refreshes: [["acme-releases", "version"]],
+});
+await release.run("v2");
+```
+
+- Start each key with your plugin's id, because all plugins share one store. Put everything in it that
+  `load` depends on, as plain data. Components that use the same key share one request.
+- After a change, everything whose key starts with one of `refreshes` is loaded again.
+- Set `when` to false while something that `load` needs is missing. Set `refetchEvery` to load again after
+  some milliseconds.
+
+The store is emptied when the person signs out. If you keep data anywhere else, keep it inside your
+components, so that the next person does not see it.
+
+## Links and filters
+
+`Link` and `useNavigate` open pages of the app. The parameters are checked against the path:
+
+```tsx
+<Link to="/releases/$id" params={{ id: "7" }}>
+  Release 7
+</Link>;
+```
+
+`useFilters` keeps filters in the address, so people can reload a page or share it. The values have types:
+
+```tsx
+const filters = defineFilters({
+  branch: params.text(),
+  page: params.number(1),
+  status: params.choice(["success", "failure"]),
+  mine: params.flag(),
+});
+
+const [{ branch, status }, change] = useFilters(filters);
+const runs = useRuns(repo, { branch, status });
+change({ status: "failure" });
+```
+
+The whole page shares one address. If your component fills a slot, start the names of its filters with your
+plugin's id, so that they don't change what the page itself shows.
+
+A value that is missing or makes no sense becomes the default. For `params.text()`, that
+includes empty text, so clearing a text field clears the filter. To link to a page with filters, use
+`search={filters.write({ status: "failure" })}`.
+
+## TanStack Query and Router
+
+The app uses both, and the SDK's hooks and links are built on them. You don't need to install either one.
+The SDK does not show their own types, so a new version of them does not break your plugin.
+
+If you still import one of them, or a library that does, you get the app's copy and its version, whatever
+version you asked for. The page never has two copies. List it as a peer dependency, and expect to change
+your code when the app moves to a new major version. For TanStack Query you also need a `QueryClient` and a
+provider of your own, created inside a component.
+
+## Styles
 
 Import normal CSS files. They win over the standard styles, and can use or change the colors in
 [`shell.css`](../packages/shell/src/shell.css), such as `var(--accent)`. Libraries that add `<style>`

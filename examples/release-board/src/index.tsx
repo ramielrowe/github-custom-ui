@@ -1,10 +1,13 @@
 import {
+  defineFilters,
   definePage,
   definePlugin,
   Link,
+  params as param,
   type RepoRef,
   RunStatus,
   useDeployments,
+  useFilters,
   useRepos,
   useRerun,
   useRuns,
@@ -69,15 +72,22 @@ function ReleaseRow({ repo }: { repo: RepoRef }) {
   );
 }
 
-/** A page with parameters in its path, and an action. */
+const filters = defineFilters({ failed: param.flag() });
+
+/** A page with parameters in its path, a filter in its address, and an action. */
 function RepoReleases({ params }: { params: RepoRef }) {
-  const runs = useRuns(params);
+  const [{ failed }, change] = useFilters(filters);
+  const runs = useRuns(params, { status: failed ? "failure" : undefined });
   const rerun = useRerun();
   return (
     <>
       <h1>
         {params.owner}/{params.name}
       </h1>
+      <label>
+        <input type="checkbox" checked={failed} onChange={() => change({ failed: !failed })} /> Only failed
+        runs
+      </label>
       {runs.isLoading && <p>Loading…</p>}
       {runs.error && <p role="alert">{runs.error.message}</p>}
       {rerun.error && <p role="alert">{rerun.error.message}</p>}

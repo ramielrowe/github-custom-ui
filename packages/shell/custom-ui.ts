@@ -71,12 +71,15 @@ export function customUi(configFile: string): Plugin {
           dedupe: [
             "react",
             "react-dom",
+            "@tanstack/query-core",
             "@tanstack/react-query",
+            "@tanstack/history",
             "@tanstack/react-router",
+            "@tanstack/router-core",
             "@github-custom-ui/sdk",
           ],
         },
-        // Otherwise the development server puts a copy of the SDK into each installed plugin.
+        // No test covers this. Otherwise the development server puts a copy of the SDK into each installed plugin.
         optimizeDeps: { exclude: ["@github-custom-ui/sdk"] },
       };
     },
