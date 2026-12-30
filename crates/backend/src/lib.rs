@@ -32,7 +32,7 @@ pub struct AppState {
     pub settings: Arc<Settings>,
     pub github: GitHub,
     vault: Vault,
-    refreshes: Refreshes,
+    pub refreshes: Refreshes,
     sign_ins: SignInLimit,
 }
 

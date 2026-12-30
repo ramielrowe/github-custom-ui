@@ -26,9 +26,11 @@ use reqwest::{Method, Response};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use sqlx::{Postgres, Transaction};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 use tokio::sync::Semaphore;
 
@@ -37,6 +39,9 @@ pub const LIFETIME: TimeDelta = TimeDelta::days(30);
 
 /// Tokens are refreshed this long before they expire, so that none expires on its way to GitHub.
 const REFRESH_EARLY: TimeDelta = TimeDelta::minutes(5);
+
+/// How long a request waits for a new token while the old one still works.
+const REFRESH_PATIENCE: Duration = Duration::from_secs(2);
 
 /// GitHub's code for a refresh token that was used, expired or revoked.
 const BAD_REFRESH_TOKEN: &str = "bad_refresh_token";
@@ -206,17 +211,18 @@ impl SignedIn {
         }
         let still_good = saved.lasts(TimeDelta::zero());
         let old = saved.content.access_token;
-        match self.replace(old.clone()).await {
-            Err(error)
-                if still_good
-                    && matches!(
-                        error.code,
-                        ErrorCode::GithubUnavailable | ErrorCode::RateLimited
-                    ) =>
+        if !still_good {
+            return self.replace(old).await;
+        }
+        // The old token is good for a few more minutes, so trouble with the refresh can wait.
+        match tokio::time::timeout(REFRESH_PATIENCE, self.replace(old.clone())).await {
+            Ok(Err(error))
+                if !matches!(error.code, ErrorCode::GithubUnavailable | ErrorCode::RateLimited) =>
             {
-                Ok(old)
+                Err(error)
             }
-            result => result,
+            Ok(Ok(new)) => Ok(new),
+            Ok(Err(_)) | Err(_) => Ok(old),
         }
     }
 
@@ -254,6 +260,14 @@ impl Default for Refreshes {
 }
 
 impl Refreshes {
+    /// Waits for the running ones, before the backend stops.
+    pub async fn finish(&self) {
+        let all = self.slots.acquire_many(MOST_REFRESHES as u32);
+        if tokio::time::timeout(Duration::from_secs(12), all).await.is_err() {
+            tracing::warn!("stopping while tokens are refreshed, so some people may be signed out");
+        }
+    }
+
     async fn join(&self, state: &AppState, id: &SessionId, old: String) -> ApiResult<String> {
         let key = (id.clone(), old);
         let refresh = {
@@ -268,12 +282,9 @@ impl Refreshes {
     fn start(&self, state: AppState, key: (SessionId, String)) -> Refresh {
         let this = self.clone();
         let task = tokio::spawn(async move {
-            let result = match this.slots.acquire().await {
-                Ok(_slot) => refresh(&state, &key.0, &key.1).await,
-                Err(closed) => Err(ApiError::internal(closed)),
-            };
-            this.running.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&key);
-            result
+            let running = Running { refreshes: this, key };
+            let _slot = running.refreshes.slots.acquire().await.map_err(ApiError::internal)?;
+            refresh(&state, &running.key.0, &running.key.1).await
         });
         task.map(|result| result.unwrap_or_else(|panic| Err(ApiError::internal(panic))))
             .boxed()
@@ -281,19 +292,59 @@ impl Refreshes {
     }
 }
 
+/// Takes a refresh off the list when it ends, also after a panic.
+struct Running {
+    refreshes: Refreshes,
+    key: (SessionId, String),
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let mut running =
+            self.refreshes.running.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        running.remove(&self.key);
+    }
+}
+
+/// Starts a transaction that locks a session. A copy of the backend that loses its power or network
+/// in the middle must not lock others out for long.
+async fn begin(state: &AppState) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
+    let mut transaction = state.database.begin().await?;
+    // The first is longer than GitHub gets to answer, and the second is how long others wait.
+    sqlx::query(
+        "select set_config('idle_in_transaction_session_timeout', '20s', true),
+                set_config('lock_timeout', '15s', true)",
+    )
+    .execute(&mut *transaction)
+    .await?;
+    Ok(transaction)
+}
+
+/// Another copy of the backend is refreshing the token and does not get done. That is most likely
+/// because of GitHub, and it passes.
+fn lock_error(error: sqlx::Error) -> ApiError {
+    const LOCK_NOT_AVAILABLE: &str = "55P03";
+    let code = error.as_database_error().and_then(|error| error.code());
+    if code.as_deref() == Some(LOCK_NOT_AVAILABLE) {
+        return ApiError::new(ErrorCode::GithubUnavailable, "GitHub is slow. Try again");
+    }
+    error.into()
+}
+
 async fn refresh(state: &AppState, id: &SessionId, old: &str) -> ApiResult<String> {
     // The app is loaded first, so that this never waits for a second connection with the lock held.
     let app = GitHubApp::load(state).await?.ok_or_else(ApiError::not_signed_in)?;
 
     // The lock on the row makes other copies of the backend wait.
-    let mut transaction = state.database.begin().await?;
+    let mut transaction = begin(state).await?;
     let row: Option<Row> = sqlx::query_as(
         "select content, access_expires_at from sessions
          where id_hash = $1 and expires_at > now() for update",
     )
     .bind(&id.0)
     .fetch_optional(&mut *transaction)
-    .await?;
+    .await
+    .map_err(lock_error)?;
     let saved = Saved::open(state, id, &row.ok_or_else(ApiError::not_signed_in)?)?;
     if saved.content.access_token != old {
         return Ok(saved.content.access_token);
@@ -370,9 +421,15 @@ pub async fn end(state: &AppState, jar: &CookieJar) -> ApiResult<()> {
     Ok(())
 }
 
-async fn delete(state: &AppState, id: &SessionId) -> Result<Option<Row>, sqlx::Error> {
-    sqlx::query_as("delete from sessions where id_hash = $1 returning content, access_expires_at")
-        .bind(&id.0)
-        .fetch_optional(&state.database)
-        .await
+async fn delete(state: &AppState, id: &SessionId) -> ApiResult<Option<Row>> {
+    let mut transaction = begin(state).await?;
+    let row = sqlx::query_as(
+        "delete from sessions where id_hash = $1 returning content, access_expires_at",
+    )
+    .bind(&id.0)
+    .fetch_optional(&mut *transaction)
+    .await
+    .map_err(lock_error)?;
+    transaction.commit().await?;
+    Ok(row)
 }

@@ -133,12 +133,14 @@ async fn finish(
 }
 
 /// GitHub allows an app 2,000 token requests an hour. Anyone can cause one here, with a code that they
-/// made up. This keeps the rest for refreshing the tokens of people who are signed in.
+/// made up. This keeps the rest for refreshing the tokens of people who are signed in, which matters
+/// more: a flood of made-up codes stops new sign-ins for the hour instead. A proxy in front of the
+/// backend can prevent that with a limit for each visitor.
 #[derive(Clone, Default)]
 pub struct SignInLimit(Arc<Mutex<Option<(Instant, u32)>>>);
 
 impl SignInLimit {
-    /// For each copy of the backend.
+    /// For each copy of the backend, so this fits up to three.
     const PER_HOUR: u32 = 600;
 
     fn count(&self) -> Result<(), Problem> {

@@ -63,7 +63,7 @@ struct TokenGate {
     url: Url,
     calls: Arc<AtomicUsize>,
     failing: Arc<AtomicBool>,
-    /// Each call needs a permit.
+    /// GitHub's answer to each call needs a permit to get back.
     open: Arc<Semaphore>,
 }
 
@@ -79,14 +79,16 @@ impl TokenGate {
         let target = format!("{}/login/oauth/access_token", github.urls().web);
         let this = gate.clone();
         let forward = async move |body: String| {
-            this.calls.fetch_add(1, Ordering::Relaxed);
-            let _permit = this.open.acquire().await.unwrap();
             if this.failing.load(Ordering::Relaxed) {
+                this.calls.fetch_add(1, Ordering::Relaxed);
                 return (StatusCode::SERVICE_UNAVAILABLE, String::new());
             }
             let request = github_client().post(target).header("accept", "application/json");
             let request = request.header("content-type", "application/x-www-form-urlencoded");
-            (StatusCode::OK, request.body(body).send().await.unwrap().text().await.unwrap())
+            let answer = request.body(body).send().await.unwrap().text().await.unwrap();
+            this.calls.fetch_add(1, Ordering::Relaxed);
+            let _permit = this.open.acquire().await.unwrap();
+            (StatusCode::OK, answer)
         };
         let router = Router::new().route("/login/oauth/access_token", post(forward));
         tokio::spawn(async move { axum::serve(listener, router).await });
@@ -589,6 +591,39 @@ async fn a_dropped_request_does_not_lose_the_new_token(database: PgPool) {
     let person = signed_in(&state, &browser).await;
     assert_eq!(login(&person).await.unwrap(), "alice");
     assert_eq!(gate.calls(), 1);
+}
+
+#[sqlx::test(migrator = "backend::MIGRATIONS")]
+async fn a_token_that_still_works_is_used_while_a_refresh_is_slow(database: PgPool) {
+    let github = github().await;
+    let (state, _) = registered(&github, &database).await;
+    let mut browser = Browser::new(&state);
+    browser.sign_in("alice", "/auth/sign-in").await;
+    // An address that takes connections and never answers.
+    let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut settings = settings(&github);
+    settings.github.web_internal = format!("http://{}", silent.local_addr().unwrap());
+    let person = signed_in(&AppState::new(database.clone(), settings), &browser).await;
+    expire_tokens(&database).await;
+    let answer = tokio::time::timeout(Duration::from_secs(6), login(&person)).await;
+    assert_eq!(answer.unwrap().unwrap(), "alice");
+}
+
+#[sqlx::test(migrator = "backend::MIGRATIONS")]
+async fn a_dead_copy_of_the_backend_does_not_sign_anyone_out(database: PgPool) {
+    let github = github().await;
+    let (state, _) = registered(&github, &database).await;
+    let mut browser = Browser::new(&state);
+    browser.sign_in("alice", "/auth/sign-in").await;
+    let person = signed_in(&state, &browser).await;
+    github.advance_time(TimeDelta::hours(9));
+
+    // Holds the lock and does nothing.
+    let mut dead = database.begin().await.unwrap();
+    sqlx::query("select 1 from sessions for update").execute(&mut *dead).await.unwrap();
+    assert_eq!(login(&person).await, Err(ErrorCode::GithubUnavailable));
+    dead.rollback().await.unwrap();
+    assert_eq!(login(&person).await.unwrap(), "alice");
 }
 
 #[sqlx::test(migrator = "backend::MIGRATIONS")]

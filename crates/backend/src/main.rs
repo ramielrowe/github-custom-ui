@@ -49,7 +49,7 @@ async fn main() -> anyhow::Result<()> {
         .with_context(|| format!("cannot listen on port {}", config.port))?;
     info!("listening on {}", listener.local_addr()?);
 
-    axum::serve(listener, app(state)).with_graceful_shutdown(shutdown_requested()).await?;
+    axum::serve(listener, app(state.clone())).with_graceful_shutdown(shutdown_requested()).await?;
     Ok(())
 }
 
