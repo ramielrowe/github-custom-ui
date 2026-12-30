@@ -339,7 +339,8 @@ async fn a_run_sends_webhooks_and_records_its_deployment() {
     let statuses = format!("/repos/acme/web/deployments/{}/statuses", deployments[0]["id"]);
     assert_eq!(alice.get(&statuses).await[0]["state"], "success");
 
-    // The next deployment makes this one inactive.
+    // The next deployment makes this one inactive, also under another spelling of the name.
+    github.add_environment("web", "Production", None);
     github.finish(github.dispatch("web", DEPLOY, "main", "alice"));
     assert_eq!(alice.get(&statuses).await[0]["state"], "inactive");
     github.webhooks_sent().await;

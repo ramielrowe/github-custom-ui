@@ -396,7 +396,9 @@ impl State {
         // A successful deployment replaces the ones before it.
         let replaced: Vec<_> = deployments
             .iter()
-            .filter(|each| each.id != id && each.environment == deployment.environment)
+            .filter(|each| {
+                each.id != id && each.environment.eq_ignore_ascii_case(&deployment.environment)
+            })
             .filter(|each| {
                 each.statuses.last().is_some_and(|last| last.state == DeploymentState::Success)
             })
