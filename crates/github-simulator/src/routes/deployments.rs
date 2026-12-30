@@ -1,4 +1,4 @@
-use super::{Answer, Failure, PageQuery, access::Caller, counted};
+use super::{Answer, Failure, PageQuery, access::Caller, counted, only};
 use crate::{Simulator, state::Deployment};
 use axum::{
     Json, Router,
@@ -24,6 +24,7 @@ async fn list_environments(
     OriginalUri(uri): OriginalUri,
     Query(page): Query<PageQuery>,
 ) -> Answer<Response> {
+    only(&uri, &[])?;
     simulator.with(|state| {
         let repo = caller.read(state, (&owner, &name), "actions")?;
         let environments = repo.environments.values();
@@ -40,7 +41,7 @@ async fn get_environment(
 ) -> Answer {
     simulator.with(|state| {
         let repo = caller.read(state, (&owner, &name), "actions")?;
-        let environment = repo.environments.get(&environment).ok_or_else(Failure::not_found)?;
+        let environment = repo.environment(&environment).ok_or_else(Failure::not_found)?;
         Ok(Json(state.environment_json(repo, environment)))
     })
 }
@@ -57,7 +58,8 @@ impl DeploymentQuery {
         let same = |wanted: &Option<String>, actual: &str| {
             wanted.as_deref().is_none_or(|wanted| wanted == actual)
         };
-        same(&self.environment, &deployment.environment)
+        (self.environment.as_ref())
+            .is_none_or(|wanted| wanted.eq_ignore_ascii_case(&deployment.environment))
             && same(&self.r#ref, &deployment.branch)
             && same(&self.sha, &deployment.sha)
     }
@@ -71,6 +73,7 @@ async fn list_deployments(
     Query(page): Query<PageQuery>,
     Query(query): Query<DeploymentQuery>,
 ) -> Answer<Response> {
+    only(&uri, &["environment", "ref", "sha"])?;
     simulator.with(|state| {
         let repo = caller.read(state, (&owner, &name), "deployments")?;
         let deployments =
@@ -100,6 +103,7 @@ async fn list_statuses(
     OriginalUri(uri): OriginalUri,
     Query(page): Query<PageQuery>,
 ) -> Answer<Response> {
+    only(&uri, &[])?;
     simulator.with(|state| {
         let repo = caller.read(state, (&owner, &name), "deployments")?;
         let deployment = repo.deployments.iter().find(|deployment| deployment.id == id);

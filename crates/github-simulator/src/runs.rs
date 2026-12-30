@@ -6,6 +6,7 @@ use crate::{
     },
     workflow_file::WorkflowFile,
 };
+use chrono::TimeDelta;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -139,6 +140,7 @@ impl State {
             name,
             environment,
             deployment: None,
+            carried: false,
             status: Status::Queued,
             conclusion: None,
             created_at: now,
@@ -161,69 +163,97 @@ impl State {
             status: Status::Queued,
             conclusion: None,
             triggered_by: by.clone(),
+            cancelling: false,
             started_at: now,
             updated_at: now,
             jobs,
         });
-        self.run_event(id, "requested");
+        // GitHub does not send this one for a re-run.
+        if self.run(id).attempts.len() == 1 {
+            self.run_event(id, "requested");
+        }
         for job in self.run(id).latest().jobs.clone() {
             if job.status == Status::Queued {
                 self.job_event(id, job.id, "queued");
             }
         }
-        // A re-run can have nothing to do.
-        self.settle(id);
     }
 
-    /// Starts a new attempt. Jobs that are not picked keep their result. Gives false while the run
-    /// is active.
-    pub fn rerun(&mut self, id: u64, by: &User, pick: impl Fn(&Job) -> bool) -> bool {
-        if self.run(id).latest().status != Status::Completed {
-            return false;
-        }
+    /// Starts a new attempt with some of the jobs, by position. The others keep their result.
+    /// Gives GitHub's complaint when it refuses.
+    pub fn rerun(&mut self, id: u64, by: &User, picked: &[usize]) -> Result<(), &'static str> {
         let run = self.run(id);
+        if run.latest().status != Status::Completed {
+            return Err("This workflow is already running");
+        }
+        if run.created_at + TimeDelta::days(30) < self.now() {
+            return Err(
+                "Unable to retry this workflow run because it was created over a month ago",
+            );
+        }
+        if run.attempts.len() > 50 {
+            return Err("This workflow run cannot be retried again");
+        }
+        if picked.is_empty() {
+            return Err("This workflow run has no failed jobs");
+        }
         let path = run.workflow.path.clone();
         let commit = self.repo(&run.repo).commits[&run.sha].clone();
+        let old = run.latest().jobs.clone();
         // The steps come from the file, because a skipped job no longer has them.
-        let mut plans = WorkflowFile::parse(&path, &commit.files[&path]).jobs();
-        let jobs = self.run(id).latest().jobs.clone();
-        let jobs = jobs
+        let plans = WorkflowFile::parse(&path, &commit.files[&path]).jobs();
+        let jobs = old
             .into_iter()
-            .zip(plans.drain(..))
-            .map(|(job, plan)| {
-                if pick(&job) {
+            .zip(plans)
+            .enumerate()
+            .map(|(index, (job, plan))| {
+                if picked.contains(&index) {
                     self.new_job(plan.name, plan.environment, plan.steps)
                 } else {
-                    Job { id: self.new_id(), ..job }
+                    Job { id: self.new_id(), carried: true, ..job }
                 }
             })
             .collect();
         self.start_attempt(id, by, jobs);
+        Ok(())
+    }
+
+    /// Asks a run to stop. Its jobs end with the next `advance`, or at once when forced. Gives false
+    /// when the run was already over.
+    pub fn cancel(&mut self, id: u64, force: bool) -> bool {
+        let attempt = self.run_mut(id).latest_mut();
+        if attempt.status == Status::Completed {
+            return false;
+        }
+        attempt.cancelling = true;
+        if force {
+            self.stop_jobs(id);
+        }
         true
     }
 
-    /// Cancels the jobs that have not ended. Gives false when the run was already over.
-    pub fn cancel(&mut self, id: u64) -> bool {
-        if self.run(id).latest().status == Status::Completed {
-            return false;
-        }
+    fn stop_jobs(&mut self, id: u64) {
         for job in self.run(id).latest().jobs.clone() {
             if job.status != Status::Completed {
                 self.end_job(id, job.id, Conclusion::Cancelled);
             }
         }
         self.settle(id);
-        true
     }
 
     fn advance(&mut self, id: u64, step_conclusion: Conclusion) -> bool {
         let now = self.now();
         let attempt = self.run_mut(id).latest_mut();
-        attempt.updated_at = now;
         let Some(job) = attempt.jobs.iter().find(|job| job.status != Status::Completed) else {
             return false;
         };
-        match (job.id, job.status) {
+        let (job, status) = (job.id, job.status);
+        attempt.updated_at = now;
+        if attempt.cancelling {
+            self.stop_jobs(id);
+            return true;
+        }
+        match (job, status) {
             (job, Status::Queued) => self.start_job(id, job),
             (job, _) => self.end_step(id, job, step_conclusion),
         }
@@ -248,10 +278,11 @@ impl State {
         if let Some(name) = job.environment.clone() {
             let (repo, branch) = (self.run(id).repo.clone(), self.run(id).branch.clone());
             // GitHub creates an environment the first time that a job names it.
-            if !self.repo(&repo).environments.contains_key(&name) {
+            if self.repo(&repo).environment(&name).is_none() {
                 self.add_environment(&repo, &name, None);
             }
-            let allowed = &self.repo(&repo).environments[&name].branches;
+            let environment = self.repo(&repo).environment(&name).expect("it exists by now");
+            let (name, allowed) = (environment.name.clone(), &environment.branches);
             if allowed.as_ref().is_some_and(|branches| !branches.contains(&branch)) {
                 // GitHub refuses the job before any step runs.
                 self.job_mut(id, job_id).steps.clear();
@@ -310,11 +341,15 @@ impl State {
         if attempt.status == Status::Completed {
             return;
         }
-        let ended_with =
-            |conclusion| attempt.jobs.iter().any(|job| job.conclusion == Some(conclusion));
-        let bad =
-            [Conclusion::Cancelled, Conclusion::Failure].into_iter().find(|each| ended_with(*each));
-        if bad.is_some() {
+        let ended_with = |conclusion, count_carried: bool| {
+            let mut jobs = attempt.jobs.iter().filter(|job| count_carried || !job.carried);
+            jobs.any(|job| job.conclusion == Some(conclusion))
+        };
+        let bad = [Conclusion::Cancelled, Conclusion::Failure];
+        // An old failure does not stop the jobs that were picked for this attempt.
+        let stop = bad.iter().any(|each| ended_with(*each, false));
+        let bad = bad.into_iter().find(|each| ended_with(*each, true));
+        if stop {
             for job in attempt.jobs.clone().iter().filter(|job| job.status == Status::Queued) {
                 self.job_mut(id, job.id).steps.clear();
                 self.end_job(id, job.id, Conclusion::Skipped);
@@ -371,7 +406,10 @@ impl State {
             "deployment": self.deployment_json(self.repo(repo), &deployment),
             "deployment_status": self.deployment_status_json(self.repo(repo), &deployment, &status),
         });
-        self.send_event(repo, "deployment_status", "created", data);
+        // GitHub sends nothing when a deployment becomes inactive.
+        if state != DeploymentState::Inactive {
+            self.send_event(repo, "deployment_status", "created", data);
+        }
         if state == DeploymentState::Success {
             for older in replaced {
                 self.set_deployment_state(repo, older, DeploymentState::Inactive);
@@ -415,12 +453,16 @@ impl State {
         let repo = self.repo(&run.repo);
         let repository = format!("{}/{}", self.org.login, run.repo);
         let reference = format!("refs/heads/{}", run.branch);
+        // New repos have IDs here since July 2026, so that a reused name does not match. Repos from
+        // before that can still have the plain form.
+        let subject = format!("{}@{}/{}@{}", self.org.login, self.org.id, run.repo, repo.id);
+        let workflow_ref = format!("{repository}/{}@{reference}", run.workflow.path);
         let mut claims = json!({
             "iss": self.urls.oidc,
             "aud": audience,
             "sub": match &job.environment {
-                Some(environment) => format!("repo:{repository}:environment:{environment}"),
-                None => format!("repo:{repository}:ref:{reference}"),
+                Some(environment) => format!("repo:{subject}:environment:{environment}"),
+                None => format!("repo:{subject}:ref:{reference}"),
             },
             "jti": Uuid::new_v4().to_string(),
             "iat": now,
@@ -437,7 +479,13 @@ impl State {
             "ref_type": "branch",
             "sha": run.sha,
             "workflow": run.workflow.name,
-            "workflow_ref": format!("{repository}/{}@{reference}", run.workflow.path),
+            "workflow_ref": workflow_ref,
+            // These two differ from the workflow's own when a reusable workflow holds the job.
+            "job_workflow_ref": workflow_ref,
+            "job_workflow_sha": run.sha,
+            "check_run_id": job.id.to_string(),
+            "head_ref": "",
+            "base_ref": "",
             "workflow_sha": run.sha,
             "event_name": run.event,
             "run_id": run.id.to_string(),

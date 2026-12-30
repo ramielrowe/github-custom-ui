@@ -3,7 +3,7 @@
 use super::{Answer, Failure};
 use crate::{
     Simulator,
-    apps::AppInput,
+    apps::{AppInput, permission_for},
     state::{App, Grant, ManifestCode, SignInCode, State as GitHub, Status, random_hex},
 };
 use axum::{
@@ -63,17 +63,6 @@ struct Authorize {
     simulated_user: Option<String>,
 }
 
-/// GitHub accepts a registered address, or one below it.
-fn allows_redirect(app: &App, wanted: &str) -> bool {
-    let Ok(wanted) = Url::parse(wanted) else { return false };
-    app.callback_urls.iter().filter_map(|known| Url::parse(known).ok()).any(|known| {
-        let base = known.path().trim_end_matches('/');
-        let rest = wanted.path().strip_prefix(base);
-        known.origin() == wanted.origin()
-            && rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-    })
-}
-
 async fn authorize(
     State(simulator): State<Simulator>,
     Query(query): Query<Authorize>,
@@ -83,7 +72,8 @@ async fn authorize(
         let app = app.ok_or_else(Failure::not_found)?;
         let registered = app.callback_urls.first().ok_or_else(Failure::not_found)?;
         let redirect_uri = query.redirect_uri.as_ref().unwrap_or(registered).clone();
-        if !allows_redirect(app, &redirect_uri) {
+        // Apps that use wildcards are not covered.
+        if !app.callback_urls.contains(&redirect_uri) {
             let error = [("error", "redirect_uri_mismatch"), ("state", &query.state)];
             return Ok(Redirect::to(&with_query(registered, &error)?).into_response());
         }
@@ -261,6 +251,12 @@ async fn register_app(
     if manifest.name.is_empty() || manifest.url.is_empty() {
         return Err(Failure::unprocessable("The manifest needs a name and a url"));
     }
+    for event in &manifest.default_events {
+        let needed = permission_for(event);
+        if needed.is_some_and(|needed| !manifest.default_permissions.contains_key(needed)) {
+            return Err(Failure::unprocessable(format!("The event {event} needs a permission")));
+        }
+    }
     simulator.with(|state| {
         if !org.eq_ignore_ascii_case(&state.org.login) {
             return Err(Failure::not_found());
@@ -297,8 +293,21 @@ async fn install_app(
     })
 }
 
-async fn log_file(State(simulator): State<Simulator>, Path(job): Path<u64>) -> Answer<String> {
+#[derive(Deserialize)]
+struct LogQuery {
+    expires: i64,
+}
+
+/// A job's log, for a minute after the API gave out the address.
+async fn log_file(
+    State(simulator): State<Simulator>,
+    Path(job): Path<u64>,
+    Query(query): Query<LogQuery>,
+) -> Answer<String> {
     simulator.with(|state| {
+        if query.expires < state.now().timestamp() {
+            return Err(Failure::new(StatusCode::FORBIDDEN, "The address has expired"));
+        }
         let mut jobs =
             state.runs.values().flat_map(|run| &run.attempts).flat_map(|attempt| &attempt.jobs);
         let job = jobs.find(|each| each.id == job && each.status == Status::Completed);

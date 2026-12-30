@@ -7,7 +7,7 @@ pub struct WorkflowFile {
     pub name: Option<String>,
     on: Value,
     #[serde(default)]
-    jobs: serde_json::Map<String, Value>,
+    jobs: Map<String, Value>,
 }
 
 pub struct JobPlan {
@@ -20,6 +20,11 @@ pub fn is_workflow_path(path: &str) -> bool {
     path.strip_prefix(".github/workflows/").is_some_and(|name| {
         !name.contains('/') && (name.ends_with(".yml") || name.ends_with(".yaml"))
     })
+}
+
+/// GitHub passes every input on as text.
+fn as_text(value: &Value) -> String {
+    value.as_str().map_or_else(|| value.to_string(), str::to_owned)
 }
 
 impl WorkflowFile {
@@ -39,10 +44,23 @@ impl WorkflowFile {
     }
 
     pub fn starts_on_push(&self, branch: &str) -> bool {
-        self.trigger("push").is_some_and(|settings| match settings["branches"].as_array() {
-            Some(branches) => branches.iter().any(|each| each == branch),
-            None => true,
-        })
+        let Some(settings) = self.trigger("push") else { return false };
+        let nothing = Map::new();
+        let filters = settings.as_object().unwrap_or(&nothing);
+        // Better to stop a test than to start the wrong runs.
+        let unsupported = filters.keys().find(|name| *name != "branches");
+        assert!(
+            unsupported.is_none(),
+            "the simulator does not support the push filter {unsupported:?}"
+        );
+        let names: Vec<&str> = match filters.get("branches") {
+            None => return true,
+            Some(Value::Array(names)) => names.iter().filter_map(Value::as_str).collect(),
+            Some(name) => vec![name.as_str().unwrap_or_default()],
+        };
+        let pattern = names.iter().find(|name| name.contains(['*', '?', '[', '!', '+']));
+        assert!(pattern.is_none(), "the simulator does not support the branch pattern {pattern:?}");
+        names.contains(&branch)
     }
 
     pub fn jobs(&self) -> Vec<JobPlan> {
@@ -75,6 +93,9 @@ impl WorkflowFile {
         let Some(settings) = self.trigger("workflow_dispatch") else {
             return Some("Workflow does not have 'workflow_dispatch' trigger".into());
         };
+        if inputs.len() > 25 {
+            return Some("A dispatch can have at most 25 inputs".into());
+        }
         let nothing = Map::new();
         let known = settings["inputs"].as_object().unwrap_or(&nothing);
         let unexpected: Vec<_> = inputs.keys().filter(|name| !known.contains_key(*name)).collect();
@@ -87,11 +108,18 @@ impl WorkflowFile {
             if input["required"] == true && empty {
                 return Some(format!("Required input '{name}' not provided"));
             }
-            let allowed = input["options"].as_array().filter(|_| input["type"] == "choice")?;
-            let value = value.filter(|value| !allowed.contains(value))?;
-            Some(format!(
-                "Provided value '{value}' for input '{name}' not in the list of allowed values"
-            ))
+            let value = value.filter(|value| !value.is_null()).map(as_text)?;
+            let fits = match input["type"].as_str() {
+                Some("choice") => input["options"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|option| as_text(option) == value),
+                Some("boolean") => value == "true" || value == "false",
+                Some("number") => value.parse::<f64>().is_ok(),
+                _ => true,
+            };
+            (!fits).then(|| format!("Provided value '{value}' for input '{name}' is not allowed"))
         })
     }
 }

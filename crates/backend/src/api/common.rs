@@ -30,14 +30,23 @@ macro_rules! checked_text {
     };
 }
 
+fn is_name(text: &str) -> bool {
+    !matches!(text, "" | "." | "..")
+        && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+}
+
 checked_text!(
     /// The name of an owner or a repo. It is safe to put in a GitHub address.
     Name,
     r"^(?!\.{1,2}$)[A-Za-z0-9._-]+$",
-    |text| {
-        !matches!(text, "" | "." | "..")
-            && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
-    }
+    is_name
+);
+
+checked_text!(
+    /// A repo, written as `owner/name`.
+    FullName,
+    r"^(?!\.{1,2}/)[A-Za-z0-9._-]+/(?!\.{1,2}$)[A-Za-z0-9._-]+$",
+    |text| text.split_once('/').is_some_and(|(owner, name)| is_name(owner) && is_name(name))
 );
 
 checked_text!(

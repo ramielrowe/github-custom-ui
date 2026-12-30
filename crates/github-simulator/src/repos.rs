@@ -25,8 +25,17 @@ impl Simulator {
     /// Creates a team in the organization, or replaces its members.
     pub fn set_team(&self, slug: &str, logins: &[&str]) {
         self.with(|state| {
-            let members = logins.iter().map(|login| state.user(login).login.clone()).collect();
+            let members =
+                logins.iter().map(|login| (state.user(login).login.clone(), true)).collect();
             state.teams.insert(slug.to_owned(), members);
+        });
+    }
+
+    /// Invites a person to a team. They are not a member until they accept, which never happens here.
+    pub fn invite_to_team(&self, slug: &str, login: &str) {
+        self.with(|state| {
+            let login = state.user(login).login.clone();
+            state.teams.entry(slug.to_owned()).or_default().insert(login, false);
         });
     }
 
@@ -94,7 +103,9 @@ impl Simulator {
             let commit = state.commit(repo, branch, author.clone(), message, files);
             for (path, text) in commit.files.iter().filter(|(path, _)| is_workflow_path(path)) {
                 let file = WorkflowFile::parse(path, text);
-                if file.starts_on_push(branch) {
+                let enabled =
+                    state.repo(repo).workflows.get(path).is_none_or(|known| known.enabled);
+                if enabled && file.starts_on_push(branch) {
                     state.create_run(repo, path, &file, branch, &commit, &author, "push");
                 }
             }

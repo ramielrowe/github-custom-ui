@@ -20,7 +20,7 @@ fn without_database() -> Router {
 }
 
 async fn send(app: Router, method: &str, path: &str, body: Option<(&str, String)>) -> Response {
-    let mut request = Request::builder().method(method).uri(path);
+    let mut request = Request::builder().method(method).uri(path).header("x-custom-ui", "1");
     if let Some((content_type, _)) = &body {
         request = request.header("content-type", *content_type);
     }
@@ -69,6 +69,7 @@ async fn bad_input_is_refused_in_the_api_error_format() {
         ("GET", "/repos/acme/web/runs?brnach=main", None),
         ("GET", "/repos/acme/web/runs?status=nope", None),
         ("GET", "/repos/acme/web/runs/abc", None),
+        ("GET", "/approvals?repo=../../x", None),
         ("GET", "/repos/acme/a%2Fb", None),
         ("GET", "/repos/../web", None),
         ("POST", dispatch, None),
@@ -91,9 +92,32 @@ async fn bad_input_is_refused_in_the_api_error_format() {
     }
 }
 
+/// What a form on another site can make a browser send.
+#[tokio::test]
+async fn changes_from_other_sites_are_refused() {
+    let description: Value = serde_json::from_str(&backend::api::openapi_json()).unwrap();
+    let mut checked = 0;
+    for (path, operations) in description["paths"].as_object().unwrap() {
+        for method in operations.as_object().unwrap().keys().filter(|method| *method != "get") {
+            let path = path.replace(['{', '}'], "");
+            let request = Request::builder()
+                .method(method.to_uppercase().as_str())
+                .uri(format!("/api/v1{path}"))
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::empty());
+            let response = without_database().oneshot(request.unwrap()).await.unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{method} {path}");
+            let message = json_of(response).await["error"]["message"].to_string();
+            assert!(message.contains("x-custom-ui"), "{method} {path}: {message}");
+            checked += 1;
+        }
+    }
+    assert!(checked > 9);
+}
+
 #[tokio::test]
 async fn unknown_routes_use_the_api_error_format() {
-    for (method, path) in [("GET", "/nope"), ("PUT", "/session")] {
+    for (method, path) in [("GET", "/nope"), ("GET", "/"), ("PUT", "/session")] {
         let response = send(without_database(), method, &format!("/api/v1{path}"), None).await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         assert_eq!(json_of(response).await["error"]["code"], "not_found");

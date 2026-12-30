@@ -3,7 +3,7 @@
 //!
 //! Pages should follow the permissions and flags here, and not decide by `style`.
 
-use super::common::{Link, Page, Permission, Person, RepoRef, Sha};
+use super::common::{FullName, Link, Page, Permission, Person, RepoRef, Sha};
 use crate::{
     error::{ApiError, ApiResult},
     extract::{self, Path, Query},
@@ -125,10 +125,10 @@ pub struct ApprovalPath {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ApprovalQuery {
     pub cursor: Option<String>,
-    /// Written as `owner/name`. Repeat it for several repos.
+    /// Repeat it for several repos.
     #[serde(default)]
     #[param(required = false)]
-    pub repo: Vec<String>,
+    pub repo: Vec<FullName>,
     pub environment: Option<String>,
     /// Repeat it for several states.
     #[serde(default)]

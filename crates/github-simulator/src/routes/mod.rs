@@ -9,8 +9,9 @@ mod web;
 use crate::Simulator;
 use axum::{
     Json, Router,
+    extract::Request,
     http::{HeaderMap, StatusCode, Uri, header::LINK},
-    middleware,
+    middleware::{self, Next},
     response::{IntoResponse, Response},
 };
 use serde::Deserialize;
@@ -24,7 +25,8 @@ pub fn router(simulator: Simulator) -> Router {
         // Only the routes above count towards a person's limit.
         .layer(middleware::from_fn_with_state(simulator.clone(), limits::apply))
         .merge(app::router())
-        .fallback(unsupported);
+        .fallback(unsupported)
+        .layer(middleware::from_fn(check_headers));
     Router::new().nest("/api", api).merge(web::router()).fallback(unsupported).with_state(simulator)
 }
 
@@ -50,6 +52,13 @@ impl Failure {
         Self::new(StatusCode::NOT_FOUND, "Not Found")
     }
 
+    fn unsupported(what: &str) -> Self {
+        Self::new(
+            StatusCode::NOT_IMPLEMENTED,
+            format!("The simulated GitHub does not support {what}"),
+        )
+    }
+
     fn unprocessable(message: impl Into<String>) -> Self {
         Self::new(StatusCode::UNPROCESSABLE_ENTITY, message)
     }
@@ -66,6 +75,32 @@ impl IntoResponse for Failure {
 /// The path as clients of the API know it.
 fn api_path(uri: &Uri) -> &str {
     uri.path().strip_prefix("/api").unwrap_or(uri.path())
+}
+
+/// Refuses query parameters that would otherwise be ignored without anyone noticing.
+fn only(uri: &Uri, known: &[&str]) -> Answer<()> {
+    let query = uri.query().unwrap_or_default().as_bytes();
+    let known = |name: &str| ["page", "per_page"].contains(&name) || known.contains(&name);
+    match url::form_urlencoded::parse(query).find(|(name, _)| !known(name)) {
+        Some((name, _)) => Err(Failure::unsupported(&format!("the query parameter {name}"))),
+        None => Ok(()),
+    }
+}
+
+const API_VERSIONS: [&str; 2] = ["2022-11-28", "2026-03-10"];
+
+/// What GitHub refuses before it looks at who is asking.
+async fn check_headers(headers: HeaderMap, request: Request, next: Next) -> Response {
+    let header = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
+    if header("user-agent").is_none_or(str::is_empty) {
+        let message = "Please make sure your request has a User-Agent header";
+        return Failure::new(StatusCode::FORBIDDEN, message).into_response();
+    }
+    if header("x-github-api-version").is_some_and(|version| !API_VERSIONS.contains(&version)) {
+        return Failure::new(StatusCode::BAD_REQUEST, "The API version is not supported")
+            .into_response();
+    }
+    next.run(request).await
 }
 
 #[derive(Deserialize)]
@@ -100,7 +135,7 @@ impl PageQuery {
         if !links.is_empty() {
             headers.insert(LINK, links.join(", ").parse().expect("links are plain text"));
         }
-        (headers, items.into_iter().skip((page - 1) * size).take(size).collect())
+        (headers, items.into_iter().skip((page - 1).saturating_mul(size)).take(size).collect())
     }
 }
 

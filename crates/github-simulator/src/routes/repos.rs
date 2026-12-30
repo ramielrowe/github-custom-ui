@@ -1,8 +1,9 @@
-use super::{Answer, Failure, PageQuery, access::Caller, counted};
+use super::{Answer, Failure, PageQuery, access::Caller, counted, only};
 use crate::{Simulator, state::Level};
 use axum::{
     Json, Router,
     extract::{OriginalUri, Path, Query, State},
+    http::StatusCode,
     response::{IntoResponse, Response},
     routing::get,
 };
@@ -31,7 +32,8 @@ async fn installations(
     caller: Caller,
     OriginalUri(uri): OriginalUri,
     Query(page): Query<PageQuery>,
-) -> Response {
+) -> Answer<Response> {
+    only(&uri, &[])?;
     simulator.with(|state| {
         let app = &state.apps[&caller.app];
         // GitHub lists it only for people who can see at least one of its repos.
@@ -40,7 +42,7 @@ async fn installations(
             .values()
             .any(|repo| app.reaches(&repo.name) && repo.access.contains_key(&caller.login));
         let items = if visible { vec![state.installation_json(app)] } else { Vec::new() };
-        counted(&page, &state.urls.api, &uri, "installations", items)
+        Ok(counted(&page, &state.urls.api, &uri, "installations", items))
     })
 }
 
@@ -51,6 +53,7 @@ async fn installation_repos(
     OriginalUri(uri): OriginalUri,
     Query(page): Query<PageQuery>,
 ) -> Answer<Response> {
+    only(&uri, &[])?;
     simulator.with(|state| {
         let app = &state.apps[&caller.app];
         if app.installation.as_ref().is_none_or(|installation| installation.id != id) {
@@ -72,12 +75,21 @@ async fn team_membership(
 ) -> Answer {
     simulator.with(|state| {
         caller.check_app(state, "members", Level::Read)?;
-        let members = state.teams.get(&team).filter(|_| org.eq_ignore_ascii_case(&state.org.login));
-        if members.is_none_or(|members| !members.contains(&login)) {
-            return Err(Failure::not_found());
+        if state.apps[&caller.app].installation.is_none() {
+            return Err(Failure::new(
+                StatusCode::FORBIDDEN,
+                "Resource not accessible by integration",
+            ));
         }
+        let same = |known: &str, wanted: &str| known.eq_ignore_ascii_case(wanted);
+        let mut teams = state.teams.iter().filter(|_| same(&state.org.login, &org));
+        let members = teams.find(|(slug, _)| same(slug, &team)).map(|(_, members)| members);
+        let member =
+            members.and_then(|members| members.iter().find(|(known, _)| same(known, &login)));
+        let (login, accepted) = member.ok_or_else(Failure::not_found)?;
         let url = format!("{}/orgs/{org}/teams/{team}/memberships/{login}", state.urls.api);
-        Ok(Json(json!({ "url": url, "role": "member", "state": "active" })))
+        let status = if *accepted { "active" } else { "pending" };
+        Ok(Json(json!({ "url": url, "role": "member", "state": status })))
     })
 }
 
@@ -99,6 +111,7 @@ async fn branches(
     OriginalUri(uri): OriginalUri,
     Query(page): Query<PageQuery>,
 ) -> Answer<Response> {
+    only(&uri, &[])?;
     simulator.with(|state| {
         let repo = caller.read(state, (&owner, &name), "contents")?;
         let branches = repo.branches.iter();
@@ -129,7 +142,7 @@ struct ContentsQuery {
     r#ref: Option<String>,
 }
 
-/// Reads a file. Folders are not supported.
+/// Reads a file.
 async fn contents(
     State(simulator): State<Simulator>,
     caller: Caller,
@@ -139,6 +152,10 @@ async fn contents(
     simulator.with(|state| {
         let repo = caller.read(state, (&owner, &name), "contents")?;
         let commit = repo.commit(query.r#ref.as_deref().unwrap_or(&repo.default_branch));
+        let folder = format!("{path}/");
+        if commit.is_some_and(|commit| commit.files.keys().any(|file| file.starts_with(&folder))) {
+            return Err(Failure::unsupported("reading a folder"));
+        }
         let text =
             commit.and_then(|commit| commit.files.get(&path)).ok_or_else(Failure::not_found)?;
         // GitHub breaks the text into lines, which strict base64 decoders refuse.

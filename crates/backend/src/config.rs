@@ -1,7 +1,7 @@
 use anyhow::{Context, anyhow};
 use sqlx::postgres::PgConnectOptions;
 
-#[derive(Debug)]
+/// Has no `Debug`, because that would print the database password.
 pub struct Config {
     pub port: u16,
     pub database: PgConnectOptions,
@@ -38,7 +38,7 @@ mod tests {
             (name == "DATABASE_URL").then(|| "postgres://user:hunter2@db:port/app".into())
         });
         assert_eq!(
-            format!("{:?}", error.unwrap_err()).lines().next(),
+            format!("{:?}", error.err().unwrap()).lines().next(),
             Some("DATABASE_URL is not a PostgreSQL address")
         );
         assert!(Config::from_env(|_| None).is_err());

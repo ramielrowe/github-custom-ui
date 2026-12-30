@@ -605,6 +605,8 @@ export interface components {
         ErrorResponse: {
             error: components["schemas"]["ErrorDetail"];
         };
+        /** @description A repo, written as `owner/name`. */
+        FullName: string;
         GitHubData: {
             /** @description GitHub's answer, unchanged. */
             data: unknown;
@@ -660,6 +662,9 @@ export interface components {
             status: "not_finished";
         } | {
             /** @enum {string} */
+            status: "never_ran";
+        } | {
+            /** @enum {string} */
             status: "expired";
         } | {
             /** @enum {string} */
@@ -677,178 +682,49 @@ export interface components {
         Name: string;
         /** @description One part of a list. */
         Page_Approval: {
-            items: {
-                canApprove: components["schemas"]["Permission"];
-                canCancel: components["schemas"]["Permission"];
-                canReject: components["schemas"]["Permission"];
-                comment?: string | null;
-                decisions: components["schemas"]["ApprovalDecision"][];
-                environment: string;
-                /** @description Its form depends on the style, so treat it as plain text. */
-                id: string;
-                outcome?: components["schemas"]["ApprovalOutcome"] | null;
-                pullRequest?: components["schemas"]["ApprovalPullRequest"] | null;
-                repo: components["schemas"]["RepoRef"];
-                /** Format: date-time */
-                requestedAt: string;
-                requestedBy?: components["schemas"]["Person"] | null;
-                run?: components["schemas"]["ApprovalRun"] | null;
-                sha: components["schemas"]["Sha"];
-                state: components["schemas"]["ApprovalState"];
-                style: components["schemas"]["ApprovalStyle"];
-                /** Format: date-time */
-                updatedAt: string;
-            }[];
+            items: components["schemas"]["Approval"][];
             /** @description Pass it as `cursor` to get the next part. Null at the end. Its content has no meaning to callers. */
             nextCursor: string | null;
         };
         /** @description One part of a list. */
         Page_Artifact: {
-            items: {
-                /** Format: date-time */
-                createdAt?: string | null;
-                expired: boolean;
-                /** Format: date-time */
-                expiresAt?: string | null;
-                /** Format: int64 */
-                id: number;
-                name: string;
-                /** Format: int64 */
-                sizeBytes: number;
-                /** @description Downloads the artifact from GitHub. */
-                url: components["schemas"]["Link"];
-            }[];
+            items: components["schemas"]["Artifact"][];
             /** @description Pass it as `cursor` to get the next part. Null at the end. Its content has no meaning to callers. */
             nextCursor: string | null;
         };
         /** @description One part of a list. */
         Page_Deployment: {
-            items: {
-                /** Format: date-time */
-                createdAt: string;
-                createdBy?: components["schemas"]["Person"] | null;
-                description?: string | null;
-                environment: string;
-                environmentUrl?: components["schemas"]["Link"] | null;
-                /** Format: int64 */
-                id: number;
-                ref: string;
-                repo: components["schemas"]["RepoRef"];
-                /**
-                 * Format: int64
-                 * @description The run that made it, when a workflow did.
-                 */
-                runId?: number | null;
-                sha: components["schemas"]["Sha"];
-                state: components["schemas"]["DeploymentState"];
-                /** Format: date-time */
-                updatedAt: string;
-            }[];
+            items: components["schemas"]["Deployment"][];
             /** @description Pass it as `cursor` to get the next part. Null at the end. Its content has no meaning to callers. */
             nextCursor: string | null;
         };
         /** @description One part of a list. */
         Page_Environment: {
-            items: {
-                approval?: components["schemas"]["ApprovalPolicy"] | null;
-                latestDeployment?: components["schemas"]["Deployment"] | null;
-                name: string;
-                repo: components["schemas"]["RepoRef"];
-                url: components["schemas"]["Link"];
-            }[];
+            items: components["schemas"]["Environment"][];
             /** @description Pass it as `cursor` to get the next part. Null at the end. Its content has no meaning to callers. */
             nextCursor: string | null;
         };
         /** @description One part of a list. */
         Page_Job: {
-            items: {
-                /** Format: int64 */
-                attempt: number;
-                /** Format: date-time */
-                completedAt?: string | null;
-                conclusion?: components["schemas"]["Conclusion"] | null;
-                /** Format: int64 */
-                id: number;
-                name: string;
-                repo: components["schemas"]["RepoRef"];
-                /** Format: int64 */
-                runId: number;
-                runnerName?: string | null;
-                /** Format: date-time */
-                startedAt?: string | null;
-                state: components["schemas"]["RunState"];
-                steps: components["schemas"]["Step"][];
-                url: components["schemas"]["Link"];
-            }[];
+            items: components["schemas"]["Job"][];
             /** @description Pass it as `cursor` to get the next part. Null at the end. Its content has no meaning to callers. */
             nextCursor: string | null;
         };
         /** @description One part of a list. */
         Page_Repo: {
-            items: {
-                /** @description What this person may do in the repo. Starting, re-running and cancelling runs needs `write`. */
-                access: components["schemas"]["Access"];
-                archived: boolean;
-                defaultBranch: string;
-                /** Format: int64 */
-                id: number;
-                name: components["schemas"]["Name"];
-                owner: components["schemas"]["Name"];
-                private: boolean;
-                url: components["schemas"]["Link"];
-            }[];
+            items: components["schemas"]["Repo"][];
             /** @description Pass it as `cursor` to get the next part. Null at the end. Its content has no meaning to callers. */
             nextCursor: string | null;
         };
         /** @description One part of a list. */
         Page_Run: {
-            items: {
-                /** Format: int64 */
-                attempt: number;
-                attemptStartedBy?: components["schemas"]["Person"] | null;
-                branch?: string | null;
-                /** Format: date-time */
-                completedAt?: string | null;
-                conclusion?: components["schemas"]["Conclusion"] | null;
-                /** Format: date-time */
-                createdAt: string;
-                event: string;
-                /** Format: int64 */
-                id: number;
-                /**
-                 * Format: int64
-                 * @description Counts up within the workflow.
-                 */
-                number: number;
-                repo: components["schemas"]["RepoRef"];
-                sha: components["schemas"]["Sha"];
-                /**
-                 * Format: date-time
-                 * @description When this attempt started.
-                 */
-                startedAt?: string | null;
-                startedBy?: components["schemas"]["Person"] | null;
-                state: components["schemas"]["RunState"];
-                title: string;
-                url: components["schemas"]["Link"];
-                /** Format: int64 */
-                workflowId: number;
-                workflowName: string;
-            }[];
+            items: components["schemas"]["Run"][];
             /** @description Pass it as `cursor` to get the next part. Null at the end. Its content has no meaning to callers. */
             nextCursor: string | null;
         };
         /** @description One part of a list. */
         Page_Workflow: {
-            items: {
-                enabled: boolean;
-                /** Format: int64 */
-                id: number;
-                name: string;
-                path: string;
-                repo: components["schemas"]["RepoRef"];
-                url: components["schemas"]["Link"];
-            }[];
+            items: components["schemas"]["Workflow"][];
             /** @description Pass it as `cursor` to get the next part. Null at the end. Its content has no meaning to callers. */
             nextCursor: string | null;
         };
@@ -934,7 +810,7 @@ export interface components {
          * @description GitHub has more states than this. `queued` also covers GitHub's `requested` and `pending`.
          * @enum {string}
          */
-        RunState: "queued" | "waiting" | "running" | "completed";
+        RunState: "queued" | "waiting" | "running" | "completed" | "unknown";
         Session: {
             /** @enum {string} */
             status: "signed_out";
@@ -1014,6 +890,7 @@ export type Environment = components['schemas']['Environment'];
 export type ErrorCode = components['schemas']['ErrorCode'];
 export type ErrorDetail = components['schemas']['ErrorDetail'];
 export type ErrorResponse = components['schemas']['ErrorResponse'];
+export type FullName = components['schemas']['FullName'];
 export type GitHubData = components['schemas']['GitHubData'];
 export type InputField = components['schemas']['InputField'];
 export type InputValue = components['schemas']['InputValue'];
@@ -1050,8 +927,8 @@ export interface operations {
         parameters: {
             query?: {
                 cursor?: string;
-                /** @description Written as `owner/name`. Repeat it for several repos. */
-                repo?: string[];
+                /** @description Repeat it for several repos. */
+                repo?: components["schemas"]["FullName"][];
                 environment?: string;
                 /** @description Repeat it for several states. */
                 state?: components["schemas"]["ApprovalState"][];

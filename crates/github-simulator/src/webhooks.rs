@@ -3,6 +3,7 @@ use crate::{
     state::{Delivery, State},
 };
 use hmac::{Hmac, KeyInit, Mac};
+use reqwest::redirect::Policy;
 use serde_json::{Value, json};
 use sha2::Sha256;
 use std::{
@@ -40,7 +41,11 @@ impl Simulator {
 pub fn spawn_sender(state: Arc<Mutex<State>>) -> mpsc::UnboundedSender<Message> {
     let (sender, mut receiver) = mpsc::unbounded_channel();
     tokio::spawn(async move {
-        let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(10)).build();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(Policy::none())
+            .timeout(Duration::from_secs(10))
+            .build();
         let client = client.expect("an HTTP client");
         while let Some(message) = receiver.recv().await {
             match message {
@@ -95,7 +100,7 @@ impl State {
         let apps: Vec<_> = self
             .apps
             .values()
-            .filter(|app| app.reaches(repo) && app.events.iter().any(|each| each == event))
+            .filter(|app| app.reaches(repo) && app.receives(event))
             .map(|app| (app.id, app.installation.as_ref().map(|installation| installation.id)))
             .collect();
         for (app, installation) in apps {

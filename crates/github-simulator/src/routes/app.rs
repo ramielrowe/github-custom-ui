@@ -1,6 +1,6 @@
 //! What an app calls as itself, with a token that it signs with its own key.
 
-use super::{Answer, Failure, access::bearer, api_path};
+use super::{Answer, Failure, access::bearer, api_path, only};
 use crate::{
     Simulator,
     state::{Delivery, State as GitHub},
@@ -131,7 +131,8 @@ async fn list_deliveries(
     AppCaller(app): AppCaller,
     OriginalUri(uri): OriginalUri,
     Query(query): Query<DeliveryQuery>,
-) -> Response {
+) -> Answer<Response> {
+    only(&uri, &["cursor"])?;
     simulator.with(|state| {
         let size = query.per_page.unwrap_or(30).clamp(1, 100);
         let start = query.cursor.unwrap_or(u64::MAX);
@@ -140,7 +141,7 @@ async fn list_deliveries(
             .iter()
             .rev()
             .filter(|delivery| {
-                delivery.app == app && delivery.id <= start && state.is_kept(delivery)
+                delivery.app == app && delivery.id <= start && state.is_listed(delivery)
             })
             .take(size + 1)
             .collect();
@@ -153,14 +154,14 @@ async fn list_deliveries(
         }
         let items: Vec<_> =
             found.into_iter().map(|delivery| state.delivery_json(delivery)).collect();
-        (headers, Json(items)).into_response()
+        Ok((headers, Json(items)).into_response())
     })
 }
 
 impl GitHub {
-    /// GitHub forgets deliveries after three days.
-    fn is_kept(&self, delivery: &Delivery) -> bool {
-        delivery.delivered_at > self.now() - chrono::TimeDelta::days(3)
+    /// Leaves out what has no answer yet, and what GitHub forgets after three days.
+    fn is_listed(&self, delivery: &Delivery) -> bool {
+        delivery.status_code != 0 && delivery.delivered_at > self.now() - chrono::TimeDelta::days(3)
     }
 }
 
@@ -171,7 +172,7 @@ async fn get_delivery(
 ) -> Answer {
     simulator.with(|state| {
         let delivery =
-            state.delivery(id).filter(|delivery| delivery.app == app && state.is_kept(delivery));
+            state.delivery(id).filter(|delivery| delivery.app == app && state.is_listed(delivery));
         let delivery = delivery.ok_or_else(Failure::not_found)?;
         let mut value = state.delivery_json(delivery);
         value["request"] = json!({
@@ -188,7 +189,7 @@ async fn redeliver(
     Path(id): Path<u64>,
 ) -> Answer<(StatusCode, Json<Value>)> {
     simulator.with(|state| {
-        let kept = state.delivery(id).is_some_and(|delivery| state.is_kept(delivery));
+        let kept = state.delivery(id).is_some_and(|delivery| state.is_listed(delivery));
         if kept && state.redeliver(app, id) {
             Ok((StatusCode::ACCEPTED, Json(json!({}))))
         } else {

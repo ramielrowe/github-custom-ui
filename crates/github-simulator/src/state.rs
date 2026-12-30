@@ -1,7 +1,7 @@
 use crate::{Urls, keys::KeyPair};
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use uuid::Uuid;
 
 pub struct State {
@@ -10,8 +10,8 @@ pub struct State {
     pub rate_limit: u64,
     pub clock_offset: TimeDelta,
     pub users: BTreeMap<String, User>,
-    /// Team slug to logins.
-    pub teams: BTreeMap<String, BTreeSet<String>>,
+    /// Team slug to logins, and whether each has accepted the invitation.
+    pub teams: BTreeMap<String, BTreeMap<String, bool>>,
     pub repos: BTreeMap<String, Repo>,
     pub runs: BTreeMap<u64, Run>,
     pub apps: BTreeMap<u64, App>,
@@ -62,6 +62,12 @@ impl State {
 
     pub fn user(&self, login: &str) -> &User {
         self.users.get(login).unwrap_or_else(|| panic!("there is no simulated user {login}"))
+    }
+
+    /// Finds a repo like GitHub does, which ignores upper and lower case.
+    pub fn find_repo(&self, owner: &str, name: &str) -> Option<&Repo> {
+        let same = |repo: &&Repo| repo.name.eq_ignore_ascii_case(name);
+        self.repos.values().find(same).filter(|_| owner.eq_ignore_ascii_case(&self.org.login))
     }
 
     pub fn repo(&self, name: &str) -> &Repo {
@@ -129,6 +135,11 @@ impl Repo {
     /// What a person may do here, before the app's own limits.
     pub fn role(&self, login: &str) -> Option<Role> {
         self.access.get(login).copied().or((!self.private).then_some(Role::Read))
+    }
+
+    /// GitHub ignores upper and lower case in environment names.
+    pub fn environment(&self, name: &str) -> Option<&Environment> {
+        self.environments.values().find(|environment| environment.name.eq_ignore_ascii_case(name))
     }
 
     /// Finds a commit by branch or SHA.
@@ -222,6 +233,8 @@ pub struct Attempt {
     pub status: Status,
     pub conclusion: Option<Conclusion>,
     pub triggered_by: User,
+    /// Someone cancelled it, and its jobs have not stopped yet.
+    pub cancelling: bool,
     pub started_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub jobs: Vec<Job>,
@@ -233,6 +246,8 @@ pub struct Job {
     pub name: String,
     pub environment: Option<String>,
     pub deployment: Option<u64>,
+    /// Copied from the attempt before, because it was not run again.
+    pub carried: bool,
     pub status: Status,
     pub conclusion: Option<Conclusion>,
     pub created_at: DateTime<Utc>,

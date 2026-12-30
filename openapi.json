@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "GitHub Custom UI API",
-    "description": "",
+    "description": "Requests that are not GET need the header `x-custom-ui`, with any value. An empty query parameter counts as not given.",
     "license": {
       "name": "None"
     },
@@ -30,12 +30,12 @@
           {
             "name": "repo",
             "in": "query",
-            "description": "Written as `owner/name`. Repeat it for several repos.",
+            "description": "Repeat it for several repos.",
             "required": false,
             "schema": {
               "type": "array",
               "items": {
-                "type": "string"
+                "$ref": "#/components/schemas/FullName"
               }
             }
           },
@@ -2169,6 +2169,11 @@
           }
         }
       },
+      "FullName": {
+        "type": "string",
+        "description": "A repo, written as `owner/name`.",
+        "pattern": "^(?!\\.{1,2}/)[A-Za-z0-9._-]+/(?!\\.{1,2}$)[A-Za-z0-9._-]+$"
+      },
       "GitHubData": {
         "type": "object",
         "required": [
@@ -2417,6 +2422,21 @@
           },
           {
             "type": "object",
+            "description": "The job ended without running, for example because it was skipped.",
+            "required": [
+              "status"
+            ],
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "never_ran"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
             "required": [
               "status"
             ],
@@ -2476,114 +2496,7 @@
           "items": {
             "type": "array",
             "items": {
-              "type": "object",
-              "required": [
-                "id",
-                "repo",
-                "environment",
-                "style",
-                "sha",
-                "state",
-                "requestedAt",
-                "updatedAt",
-                "decisions",
-                "canApprove",
-                "canReject",
-                "canCancel"
-              ],
-              "properties": {
-                "canApprove": {
-                  "$ref": "#/components/schemas/Permission"
-                },
-                "canCancel": {
-                  "$ref": "#/components/schemas/Permission"
-                },
-                "canReject": {
-                  "$ref": "#/components/schemas/Permission"
-                },
-                "comment": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "decisions": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/ApprovalDecision"
-                  }
-                },
-                "environment": {
-                  "type": "string"
-                },
-                "id": {
-                  "type": "string",
-                  "description": "Its form depends on the style, so treat it as plain text."
-                },
-                "outcome": {
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/ApprovalOutcome",
-                      "description": "Null until `state` is `done`."
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "pullRequest": {
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/ApprovalPullRequest",
-                      "description": "Set only for the pull request style."
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "repo": {
-                  "$ref": "#/components/schemas/RepoRef"
-                },
-                "requestedAt": {
-                  "type": "string",
-                  "format": "date-time"
-                },
-                "requestedBy": {
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/Person"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "run": {
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/ApprovalRun",
-                      "description": "The deployment's run, once it started."
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "sha": {
-                  "$ref": "#/components/schemas/Sha"
-                },
-                "state": {
-                  "$ref": "#/components/schemas/ApprovalState"
-                },
-                "style": {
-                  "$ref": "#/components/schemas/ApprovalStyle"
-                },
-                "updatedAt": {
-                  "type": "string",
-                  "format": "date-time"
-                }
-              }
+              "$ref": "#/components/schemas/Approval"
             }
           },
           "nextCursor": {
@@ -2606,50 +2519,7 @@
           "items": {
             "type": "array",
             "items": {
-              "type": "object",
-              "required": [
-                "id",
-                "name",
-                "sizeBytes",
-                "expired",
-                "url"
-              ],
-              "properties": {
-                "createdAt": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "format": "date-time"
-                },
-                "expired": {
-                  "type": "boolean"
-                },
-                "expiresAt": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "format": "date-time"
-                },
-                "id": {
-                  "type": "integer",
-                  "format": "int64",
-                  "minimum": 0
-                },
-                "name": {
-                  "type": "string"
-                },
-                "sizeBytes": {
-                  "type": "integer",
-                  "format": "int64",
-                  "minimum": 0
-                },
-                "url": {
-                  "$ref": "#/components/schemas/Link",
-                  "description": "Downloads the artifact from GitHub."
-                }
-              }
+              "$ref": "#/components/schemas/Artifact"
             }
           },
           "nextCursor": {
@@ -2672,83 +2542,7 @@
           "items": {
             "type": "array",
             "items": {
-              "type": "object",
-              "required": [
-                "id",
-                "repo",
-                "environment",
-                "ref",
-                "sha",
-                "state",
-                "createdAt",
-                "updatedAt"
-              ],
-              "properties": {
-                "createdAt": {
-                  "type": "string",
-                  "format": "date-time"
-                },
-                "createdBy": {
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/Person"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "description": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "environment": {
-                  "type": "string"
-                },
-                "environmentUrl": {
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/Link",
-                      "description": "The deployed site."
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "id": {
-                  "type": "integer",
-                  "format": "int64",
-                  "minimum": 0
-                },
-                "ref": {
-                  "type": "string"
-                },
-                "repo": {
-                  "$ref": "#/components/schemas/RepoRef"
-                },
-                "runId": {
-                  "type": [
-                    "integer",
-                    "null"
-                  ],
-                  "format": "int64",
-                  "description": "The run that made it, when a workflow did.",
-                  "minimum": 0
-                },
-                "sha": {
-                  "$ref": "#/components/schemas/Sha"
-                },
-                "state": {
-                  "$ref": "#/components/schemas/DeploymentState"
-                },
-                "updatedAt": {
-                  "type": "string",
-                  "format": "date-time"
-                }
-              }
+              "$ref": "#/components/schemas/Deployment"
             }
           },
           "nextCursor": {
@@ -2771,44 +2565,7 @@
           "items": {
             "type": "array",
             "items": {
-              "type": "object",
-              "required": [
-                "repo",
-                "name",
-                "url"
-              ],
-              "properties": {
-                "approval": {
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/ApprovalPolicy",
-                      "description": "Null when deployments here need no approval in this app. A preview, like the rest of approvals."
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "latestDeployment": {
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/Deployment"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "name": {
-                  "type": "string"
-                },
-                "repo": {
-                  "$ref": "#/components/schemas/RepoRef"
-                },
-                "url": {
-                  "$ref": "#/components/schemas/Link"
-                }
-              }
+              "$ref": "#/components/schemas/Environment"
             }
           },
           "nextCursor": {
@@ -2831,82 +2588,7 @@
           "items": {
             "type": "array",
             "items": {
-              "type": "object",
-              "required": [
-                "id",
-                "repo",
-                "runId",
-                "attempt",
-                "name",
-                "state",
-                "steps",
-                "url"
-              ],
-              "properties": {
-                "attempt": {
-                  "type": "integer",
-                  "format": "int64",
-                  "minimum": 0
-                },
-                "completedAt": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "format": "date-time"
-                },
-                "conclusion": {
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/Conclusion"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "id": {
-                  "type": "integer",
-                  "format": "int64",
-                  "minimum": 0
-                },
-                "name": {
-                  "type": "string"
-                },
-                "repo": {
-                  "$ref": "#/components/schemas/RepoRef"
-                },
-                "runId": {
-                  "type": "integer",
-                  "format": "int64",
-                  "minimum": 0
-                },
-                "runnerName": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "startedAt": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "format": "date-time"
-                },
-                "state": {
-                  "$ref": "#/components/schemas/RunState"
-                },
-                "steps": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/Step"
-                  }
-                },
-                "url": {
-                  "$ref": "#/components/schemas/Link"
-                }
-              }
+              "$ref": "#/components/schemas/Job"
             }
           },
           "nextCursor": {
@@ -2929,46 +2611,7 @@
           "items": {
             "type": "array",
             "items": {
-              "type": "object",
-              "required": [
-                "owner",
-                "name",
-                "id",
-                "private",
-                "archived",
-                "defaultBranch",
-                "access",
-                "url"
-              ],
-              "properties": {
-                "access": {
-                  "$ref": "#/components/schemas/Access",
-                  "description": "What this person may do in the repo. Starting, re-running and cancelling runs needs `write`."
-                },
-                "archived": {
-                  "type": "boolean"
-                },
-                "defaultBranch": {
-                  "type": "string"
-                },
-                "id": {
-                  "type": "integer",
-                  "format": "int64",
-                  "minimum": 0
-                },
-                "name": {
-                  "$ref": "#/components/schemas/Name"
-                },
-                "owner": {
-                  "$ref": "#/components/schemas/Name"
-                },
-                "private": {
-                  "type": "boolean"
-                },
-                "url": {
-                  "$ref": "#/components/schemas/Link"
-                }
-              }
+              "$ref": "#/components/schemas/Repo"
             }
           },
           "nextCursor": {
@@ -2991,123 +2634,7 @@
           "items": {
             "type": "array",
             "items": {
-              "type": "object",
-              "required": [
-                "id",
-                "repo",
-                "workflowId",
-                "workflowName",
-                "title",
-                "number",
-                "attempt",
-                "event",
-                "sha",
-                "state",
-                "createdAt",
-                "url"
-              ],
-              "properties": {
-                "attempt": {
-                  "type": "integer",
-                  "format": "int64",
-                  "minimum": 0
-                },
-                "attemptStartedBy": {
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/Person",
-                      "description": "Differs from `startedBy` after someone else re-runs it."
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "branch": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "completedAt": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "format": "date-time"
-                },
-                "conclusion": {
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/Conclusion",
-                      "description": "Null until `state` is `completed`."
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "createdAt": {
-                  "type": "string",
-                  "format": "date-time"
-                },
-                "event": {
-                  "type": "string"
-                },
-                "id": {
-                  "type": "integer",
-                  "format": "int64",
-                  "minimum": 0
-                },
-                "number": {
-                  "type": "integer",
-                  "format": "int64",
-                  "description": "Counts up within the workflow.",
-                  "minimum": 0
-                },
-                "repo": {
-                  "$ref": "#/components/schemas/RepoRef"
-                },
-                "sha": {
-                  "$ref": "#/components/schemas/Sha"
-                },
-                "startedAt": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "format": "date-time",
-                  "description": "When this attempt started."
-                },
-                "startedBy": {
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/Person",
-                      "description": "Null when the account was deleted."
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "state": {
-                  "$ref": "#/components/schemas/RunState"
-                },
-                "title": {
-                  "type": "string"
-                },
-                "url": {
-                  "$ref": "#/components/schemas/Link"
-                },
-                "workflowId": {
-                  "type": "integer",
-                  "format": "int64",
-                  "minimum": 0
-                },
-                "workflowName": {
-                  "type": "string"
-                }
-              }
+              "$ref": "#/components/schemas/Run"
             }
           },
           "nextCursor": {
@@ -3130,37 +2657,7 @@
           "items": {
             "type": "array",
             "items": {
-              "type": "object",
-              "required": [
-                "id",
-                "repo",
-                "name",
-                "path",
-                "enabled",
-                "url"
-              ],
-              "properties": {
-                "enabled": {
-                  "type": "boolean"
-                },
-                "id": {
-                  "type": "integer",
-                  "format": "int64",
-                  "minimum": 0
-                },
-                "name": {
-                  "type": "string"
-                },
-                "path": {
-                  "type": "string"
-                },
-                "repo": {
-                  "$ref": "#/components/schemas/RepoRef"
-                },
-                "url": {
-                  "$ref": "#/components/schemas/Link"
-                }
-              }
+              "$ref": "#/components/schemas/Workflow"
             }
           },
           "nextCursor": {
@@ -3483,7 +2980,8 @@
           "queued",
           "waiting",
           "running",
-          "completed"
+          "completed",
+          "unknown"
         ]
       },
       "Session": {

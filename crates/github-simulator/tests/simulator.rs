@@ -24,6 +24,8 @@ on:
     inputs:
       version: { required: true, default: latest }
       region: { type: choice, options: [us, eu] }
+      dry: { type: boolean }
+      count: { type: number }
 jobs:
   build:
     steps: [{ run: make }]
@@ -55,7 +57,7 @@ fn installed_app(github: &Simulator, webhook: &str) -> App {
 }
 
 fn client() -> Client {
-    Client::builder().no_proxy().redirect(Policy::none()).build().unwrap()
+    Client::builder().user_agent("tests").no_proxy().redirect(Policy::none()).build().unwrap()
 }
 
 /// Calls the API as one person.
@@ -102,7 +104,9 @@ impl Receiver {
         };
         let receive = |State(this): State<Receiver>, headers: HeaderMap, body: Bytes| async move {
             this.received.lock().unwrap().push((headers, body));
-            axum::http::StatusCode::from_u16(this.answer.load(Ordering::Relaxed)).unwrap()
+            let status = axum::http::StatusCode::from_u16(this.answer.load(Ordering::Relaxed));
+            // Only a redirect uses the address.
+            (status.unwrap(), [("location", "/")])
         };
         let router = Router::new().route("/", post(receive)).with_state(receiver.clone());
         tokio::spawn(async move { axum::serve(listener, router).await });
@@ -179,8 +183,13 @@ async fn sign_in_uses_each_code_once_and_checks_pkce() {
 async fn sign_in_returns_only_to_registered_addresses() {
     let github = github().await;
     let app = installed_app(&github, "http://127.0.0.1:1/");
-    for bad in ["http://evil.example/auth/callback", "http://ui.example/auth/callback-evil", "nope"]
-    {
+    for bad in [
+        "http://evil.example/auth/callback",
+        "http://ui.example/auth/callback-evil",
+        "http://ui.example/auth/callback/more",
+        "http://ui.example/auth/callback?x=1",
+        "nope",
+    ] {
         let query = [("redirect_uri", bad), ("simulated_user", "alice")];
         let (to, answer) = location(&authorize(&github, &app, &query).await);
         assert_eq!(
@@ -252,13 +261,17 @@ async fn dispatch_follows_the_workflow_file() {
     let app = installed_app(&github, "http://127.0.0.1:1/");
     let alice = Person::new(&github, &app, "alice");
     let path = "/repos/acme/web/actions/workflows/deploy.yml/dispatches";
+    let many: HashMap<String, &str> = (0..26).map(|index| (format!("i{index}"), "x")).collect();
     for (input, status) in [
         (json!({ "ref": "nope" }), 422),
         (json!({ "ref": github.head("web", "main") }), 422),
         (json!({ "ref": "main", "inputs": { "other": "x" } }), 422),
         (json!({ "ref": "main", "inputs": { "version": "" } }), 422),
         (json!({ "ref": "main", "inputs": { "region": "mars" } }), 422),
-        (json!({ "ref": "main", "inputs": { "region": "eu" } }), 204),
+        (json!({ "ref": "main", "inputs": { "dry": "maybe" } }), 422),
+        (json!({ "ref": "main", "inputs": { "count": "few" } }), 422),
+        (json!({ "ref": "main", "inputs": many }), 422),
+        (json!({ "ref": "main", "inputs": { "region": "eu", "dry": true, "count": 2 } }), 204),
     ] {
         assert_eq!(alice.status(Method::POST, path, input.clone()).await, status, "{input}");
     }
@@ -317,6 +330,12 @@ async fn a_run_sends_webhooks_and_records_its_deployment() {
     // The next deployment makes this one inactive.
     github.finish(github.dispatch("web", DEPLOY, "main", "alice"));
     assert_eq!(alice.get(&statuses).await[0]["state"], "inactive");
+    github.webhooks_sent().await;
+    let received = receiver.received.lock().unwrap();
+    assert!(!received.iter().any(|(_, body)| {
+        let body: Value = serde_json::from_slice(body).unwrap();
+        body["deployment_status"]["state"] == "inactive"
+    }));
 }
 
 #[tokio::test]
@@ -328,6 +347,14 @@ async fn pushes_start_only_the_workflows_that_listen() {
     let sha = github.push("web", "main", "alice", "Ship", &[("a.txt", "a")]);
     let [run] = github.active_runs()[..] else { panic!("one run") };
     assert_eq!((github.run(run).event.as_str(), &github.run(run).sha), ("push", &sha));
+    github.finish(run);
+
+    let app = installed_app(&github, "http://127.0.0.1:1/");
+    let alice = Person::new(&github, &app, "alice");
+    let disable = "/repos/acme/web/actions/workflows/ci.yml/disable";
+    assert_eq!(alice.status(Method::PUT, disable, Value::Null).await, 204);
+    github.push("web", "main", "alice", "Ship more", &[("a.txt", "b")]);
+    assert!(github.active_runs().is_empty(), "a disabled workflow does not start");
 }
 
 #[tokio::test]
@@ -344,8 +371,12 @@ async fn logs_appear_when_the_job_ends_and_need_no_token() {
     github.finish(run);
     let response = bob.call(Method::GET, &path, Value::Null).await;
     assert_eq!(response.status(), StatusCode::FOUND);
-    let log = client().get(location(&response).0).send().await.unwrap().text().await.unwrap();
+    let address = response.headers()["location"].to_str().unwrap();
+    let log = client().get(address).send().await.unwrap().text().await.unwrap();
     assert!(log.contains("Run make"), "{log}");
+
+    github.advance_time(TimeDelta::minutes(2));
+    assert_eq!(client().get(address).send().await.unwrap().status(), StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]
@@ -394,7 +425,92 @@ async fn failures_skip_the_rest_and_failed_jobs_can_run_again() {
     assert_eq!(alice.status(Method::POST, &format!("{path}/cancel"), Value::Null).await, 409);
     assert_eq!(alice.status(Method::POST, &format!("{path}/rerun"), Value::Null).await, 201);
     assert_eq!(alice.status(Method::POST, &format!("{path}/cancel"), Value::Null).await, 202);
+    assert_eq!(alice.get(&path).await["status"], "queued", "GitHub needs a moment to cancel");
+    github.advance(run);
     assert_eq!(alice.get(&path).await["conclusion"], "cancelled");
+
+    // A finished run no longer changes.
+    let before = alice.get(&path).await;
+    github.advance_time(TimeDelta::minutes(1));
+    assert!(!github.advance(run));
+    assert_eq!(alice.get(&path).await, before);
+
+    assert_eq!(alice.status(Method::POST, &format!("{path}/rerun"), Value::Null).await, 201);
+    assert_eq!(alice.status(Method::POST, &format!("{path}/force-cancel"), Value::Null).await, 202);
+    assert_eq!(alice.get(&path).await["conclusion"], "cancelled");
+}
+
+#[tokio::test]
+async fn a_job_can_run_again_with_the_jobs_after_it() {
+    let github = github().await;
+    let receiver = Receiver::start().await;
+    let app = installed_app(&github, &receiver.url);
+    let alice = Person::new(&github, &app, "alice");
+    let run = github.dispatch("web", DEPLOY, "main", "alice");
+    github.finish(run);
+    let [build, release] = [0, 1].map(|index| github.run(run).attempts[0].jobs[index].id);
+    let open = |run: u64| {
+        let jobs = github.run(run).attempts.last().unwrap().jobs.clone();
+        jobs.iter().map(|job| job.conclusion.is_none()).collect::<Vec<_>>()
+    };
+    let rerun = async |job: u64| {
+        let path = format!("/repos/acme/web/actions/jobs/{job}/rerun");
+        alice.status(Method::POST, &path, Value::Null).await
+    };
+
+    let failed = format!("/repos/acme/web/actions/runs/{run}/rerun-failed-jobs");
+    assert_eq!(alice.status(Method::POST, &failed, Value::Null).await, 403, "nothing failed");
+
+    assert_eq!(rerun(release).await, 201);
+    assert_eq!(open(run), [false, true]);
+    github.finish(run);
+    // This ID is from the first attempt.
+    assert_eq!(rerun(build).await, 201);
+    assert_eq!(open(run), [true, true]);
+    github.finish(run);
+
+    github.webhooks_sent().await;
+    let requested = |event: &&String| *event == "workflow_run.requested";
+    assert_eq!(receiver.events().iter().filter(requested).count(), 1);
+
+    github.advance_time(TimeDelta::days(31));
+    let alice = Person::new(&github, &app, "alice");
+    let path = format!("/repos/acme/web/actions/runs/{run}/rerun");
+    assert_eq!(alice.status(Method::POST, &path, Value::Null).await, 403, "too old");
+}
+
+#[tokio::test]
+async fn an_old_failure_counts_but_does_not_stop_a_picked_job() {
+    let github = github().await;
+    let app = installed_app(&github, "http://127.0.0.1:1/");
+    let alice = Person::new(&github, &app, "alice");
+    let run = github.dispatch("web", DEPLOY, "main", "alice");
+    github.fail(run);
+    let release = github.run(run).attempts[0].jobs[1].id;
+    let path = format!("/repos/acme/web/actions/jobs/{release}/rerun");
+    assert_eq!(alice.status(Method::POST, &path, Value::Null).await, 201);
+    github.finish(run);
+    let run_path = format!("/repos/acme/web/actions/runs/{run}");
+    let jobs = alice.get(&format!("{run_path}/jobs")).await;
+    assert_eq!(jobs["jobs"][0]["conclusion"], "failure");
+    assert_eq!(jobs["jobs"][1]["conclusion"], "success");
+    assert_eq!(alice.get(&run_path).await["conclusion"], "failure");
+}
+
+#[tokio::test]
+async fn jobs_run_in_the_order_of_the_file() {
+    let github = github().await;
+    let file = "
+on: workflow_dispatch
+jobs:
+  zebra: { steps: [{ run: a }] }
+  apple: { steps: [{ run: b }] }
+";
+    let path = ".github/workflows/order.yml";
+    github.push("web", "main", "alice", "Add", &[(path, file)]);
+    let run = github.dispatch("web", path, "main", "alice");
+    let jobs = github.run(run).attempts[0].jobs.clone();
+    assert_eq!(jobs.iter().map(|job| job.name.as_str()).collect::<Vec<_>>(), ["zebra", "apple"]);
 }
 
 #[tokio::test]
@@ -587,6 +703,9 @@ async fn a_running_job_can_prove_which_run_it_is() {
         github.advance(run);
     }
     github.advance(run);
+    let user_repo = github.sign_in(installed_app(&github, "http://127.0.0.1:1/").id, "alice");
+    let alice = Person { github: github.clone(), token: user_repo.access_token };
+    let repo = alice.get("/repos/acme/web").await;
     let job = github.run(run).attempts[0].jobs[1].id;
     let token = github.oidc_token(job, "https://ui.example");
 
@@ -599,6 +718,12 @@ async fn a_running_job_can_prove_which_run_it_is() {
     let claims = jsonwebtoken::decode::<Value>(&token, &key, &validation).unwrap().claims;
     assert_eq!(claims["repository"], "acme/web");
     assert_eq!(claims["environment"], "production");
+    let ids = (&repo["owner"]["id"], &repo["id"]);
+    let subject = format!("repo:acme@{}/web@{}:environment:production", ids.0, ids.1);
+    assert_eq!(claims["sub"], subject);
+    assert_eq!(claims["check_run_id"], job.to_string());
+    assert_eq!(claims["job_workflow_ref"], claims["workflow_ref"]);
+    assert_eq!(claims["job_workflow_sha"], github.head("web", "main"));
     assert_eq!(claims["run_id"], run.to_string());
     assert_eq!(claims["run_attempt"], "1");
     assert_eq!(claims["workflow_ref"], format!("acme/web/{DEPLOY}@refs/heads/main"));
@@ -614,10 +739,19 @@ async fn team_membership_and_files_can_be_read() {
     assert_eq!(bob.get(&format!("{team}/alice")).await["state"], "active");
     assert_eq!(bob.status(Method::GET, &format!("{team}/bob"), Value::Null).await, 404);
 
+    assert_eq!(bob.get("/orgs/ACME/teams/Approvers/memberships/Alice").await["state"], "active");
+    github.invite_to_team("approvers", "eve");
+    assert_eq!(bob.get(&format!("{team}/eve")).await["state"], "pending");
+
+    let folder = "/repos/acme/web/contents/.github/workflows";
+    assert_eq!(bob.status(Method::GET, folder, Value::Null).await, 501);
     let file = bob.get(&format!("/repos/acme/web/contents/{DEPLOY}?ref=main")).await;
     let content = file["content"].as_str().unwrap().replace('\n', "");
     let text = base64::engine::general_purpose::STANDARD.decode(content).unwrap();
     assert_eq!(text, DEPLOY_FILE.as_bytes());
+
+    github.uninstall(app.id, "alice");
+    assert_eq!(bob.status(Method::GET, &format!("{team}/alice"), Value::Null).await, 403);
 }
 
 #[tokio::test]
@@ -625,5 +759,75 @@ async fn unsupported_requests_are_easy_to_notice() {
     let github = github().await;
     let app = installed_app(&github, "http://127.0.0.1:1/");
     let alice = Person::new(&github, &app, "alice");
-    assert_eq!(alice.status(Method::GET, "/repos/acme/web/pulls", Value::Null).await, 501);
+    for path in ["/repos/acme/web/pulls", "/repos/acme/web/actions/runs?created=2026-01-01"] {
+        assert_eq!(alice.status(Method::GET, path, Value::Null).await, 501, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn requests_need_a_user_agent_and_a_known_version() {
+    let github = github().await;
+    let app = installed_app(&github, "http://127.0.0.1:1/");
+    let token = github.sign_in(app.id, "alice").access_token;
+    let url = format!("{}/user", github.urls().api);
+    let anonymous = Client::builder().no_proxy().build().unwrap();
+    let response = anonymous.get(&url).bearer_auth(&token).send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    for (version, status) in [("2022-11-28", 200), ("2026-03-10", 200), ("2020-01-01", 400)] {
+        let request = client().get(&url).bearer_auth(&token);
+        let response = request.header("x-github-api-version", version).send().await.unwrap();
+        assert_eq!(response.status().as_u16(), status, "{version}");
+    }
+}
+
+#[tokio::test]
+async fn names_ignore_case_and_pages_can_be_far_away() {
+    let github = github().await;
+    let app = installed_app(&github, "http://127.0.0.1:1/");
+    let alice = Person::new(&github, &app, "alice");
+    let dispatch = "/repos/Acme/WEB/actions/workflows/deploy.yml/dispatches";
+    assert_eq!(alice.status(Method::POST, dispatch, json!({ "ref": "main" })).await, 204);
+    github.finish(github.active_runs()[0]);
+    let found = alice.get("/repos/ACME/Web/deployments?environment=Production").await;
+    assert_eq!(found.as_array().unwrap().len(), 1);
+    assert_eq!(alice.get("/repos/acme/web").await["name"], "web");
+    let far = format!("/repos/acme/web/actions/runs?page={}", u64::MAX);
+    assert_eq!(alice.get(&far).await["workflow_runs"], json!([]));
+}
+
+#[tokio::test]
+async fn events_need_their_permission() {
+    let github = github().await;
+    let receiver = Receiver::start().await;
+    let mut input = AppInput::for_tests(CALLBACK, &receiver.url);
+    input.default_permissions.remove("deployments");
+    let app = github.add_app(input);
+    github.install(app.id, "alice", None);
+    github.finish(github.dispatch("web", DEPLOY, "main", "alice"));
+    github.webhooks_sent().await;
+    let events = receiver.events();
+    assert!(events.iter().any(|event| event == "workflow_run.completed"));
+    assert!(!events.iter().any(|event| event.starts_with("deployment")), "{events:?}");
+
+    let manifest = json!({
+        "name": "Bad",
+        "url": "http://ui.example",
+        "redirect_url": "http://ui.example/created",
+        "default_permissions": { "actions": "read" },
+        "default_events": ["deployment"],
+    });
+    let url = format!("{}/organizations/acme/settings/apps/new?state=s", github.urls().web);
+    let form = client().post(url).form(&[("manifest", manifest.to_string())]);
+    assert_eq!(form.send().await.unwrap().status(), StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn webhooks_do_not_follow_redirects() {
+    let github = github().await;
+    let receiver = Receiver::start().await;
+    receiver.answer.store(307, Ordering::Relaxed);
+    installed_app(&github, &receiver.url);
+    github.webhooks_sent().await;
+    assert_eq!(receiver.events().len(), 1);
+    assert_eq!(github.deliveries()[0].status_code, 307);
 }

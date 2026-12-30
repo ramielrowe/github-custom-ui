@@ -102,6 +102,22 @@ impl Simulator {
     }
 }
 
+/// The permission that an app needs before it can get an event.
+pub fn permission_for(event: &str) -> Option<&'static str> {
+    match event {
+        "workflow_run" | "workflow_job" => Some("actions"),
+        "deployment" | "deployment_status" => Some("deployments"),
+        _ => None,
+    }
+}
+
+impl App {
+    pub(crate) fn receives(&self, event: &str) -> bool {
+        self.events.iter().any(|each| each == event)
+            && permission_for(event).is_none_or(|needed| self.permissions.contains_key(needed))
+    }
+}
+
 impl State {
     pub fn add_app(&mut self, input: AppInput) -> u64 {
         let id = self.new_id();

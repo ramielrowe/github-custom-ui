@@ -17,6 +17,8 @@ pub enum RunState {
     Waiting,
     Running,
     Completed,
+    /// GitHub sent a value that this version does not know.
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ToSchema)]
@@ -96,6 +98,8 @@ pub struct Step {
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum JobLog {
     NotFinished,
+    /// The job ended without running, for example because it was skipped.
+    NeverRan,
     Expired,
     Available {
         text: String,
@@ -188,8 +192,9 @@ pub struct JobQuery {
 #[derive(Debug, PartialEq, Deserialize, ToSchema)]
 #[serde(tag = "jobs", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RerunBody {
-    All,
-    Failed,
+    // Written with braces, because serde does not refuse unknown fields otherwise.
+    All {},
+    Failed {},
     #[serde(rename_all = "camelCase")]
     One {
         job_id: u64,

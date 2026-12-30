@@ -1,4 +1,4 @@
-use super::{Answer, Failure, PageQuery, access::Caller, counted};
+use super::{Answer, Failure, PageQuery, access::Caller, counted, only};
 use crate::{
     Simulator,
     state::{Attempt, Conclusion, Job, Repo, Run, State as GitHub, Status, Workflow},
@@ -11,6 +11,7 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
     routing::{get, post, put},
 };
+use chrono::TimeDelta;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -34,7 +35,7 @@ pub fn router() -> Router<Simulator> {
         .route("/runs/{run}/rerun", post(rerun))
         .route("/runs/{run}/rerun-failed-jobs", post(rerun_failed))
         .route("/runs/{run}/cancel", post(cancel))
-        .route("/runs/{run}/force-cancel", post(cancel))
+        .route("/runs/{run}/force-cancel", post(force_cancel))
         .route("/jobs/{job}", get(get_job))
         .route("/jobs/{job}/logs", get(get_log))
         .route("/jobs/{job}/rerun", post(rerun_job));
@@ -76,6 +77,7 @@ async fn list_workflows(
     OriginalUri(uri): OriginalUri,
     Query(page): Query<PageQuery>,
 ) -> Answer<Response> {
+    only(&uri, &[])?;
     simulator.with(|state| {
         let repo = caller.read(state, (&owner, &name), "actions")?;
         let items =
@@ -119,7 +121,7 @@ fn set_enabled(
 ) -> Answer<StatusCode> {
     simulator.with(|state| {
         let repo = caller.write(state, (&owner, &name), "actions")?;
-        let path = find_workflow(repo, &workflow)?.path.clone();
+        let (name, path) = (repo.name.clone(), find_workflow(repo, &workflow)?.path.clone());
         state.repo_mut(&name).workflows.get_mut(&path).expect("it was just found").enabled =
             enabled;
         Ok(StatusCode::NO_CONTENT)
@@ -155,7 +157,7 @@ async fn dispatch(
         let commit = repo.branches.get(branch).map(|sha| repo.commits[sha].clone());
         let commit = commit
             .ok_or_else(|| Failure::unprocessable(format!("No ref found for: {}", input.r#ref)))?;
-        let path = workflow.path.clone();
+        let (name, path) = (repo.name.clone(), workflow.path.clone());
         let file = commit.files.get(&path).map(|text| WorkflowFile::parse(&path, text));
         let file = file.ok_or_else(Failure::not_found)?;
         if let Some(problem) = file.dispatch_problem(&input.inputs) {
@@ -211,6 +213,7 @@ async fn list_runs(
     Query(page): Query<PageQuery>,
     Query(query): Query<RunQuery>,
 ) -> Answer<Response> {
+    only(&uri, &["actor", "branch", "event", "head_sha", "status"])?;
     simulator.with(|state| {
         let repo = caller.read(state, (&owner, &name), "actions")?;
         // Newest first.
@@ -229,6 +232,7 @@ async fn list_workflow_runs(
     Query(page): Query<PageQuery>,
     Query(query): Query<RunQuery>,
 ) -> Answer<Response> {
+    only(&uri, &["actor", "branch", "event", "head_sha", "status"])?;
     simulator.with(|state| {
         let repo = caller.read(state, (&owner, &name), "actions")?;
         let workflow = find_workflow(repo, &workflow)?.id;
@@ -277,6 +281,7 @@ async fn list_attempt_jobs(
     OriginalUri(uri): OriginalUri,
     Query(page): Query<PageQuery>,
 ) -> Answer<Response> {
+    only(&uri, &[])?;
     simulator.with(|state| {
         let repo = caller.read(state, (&owner, &name), "actions")?;
         let run = find_run(state, repo, id)?;
@@ -299,6 +304,7 @@ async fn list_jobs(
     Query(page): Query<PageQuery>,
     Query(query): Query<JobsQuery>,
 ) -> Answer<Response> {
+    only(&uri, &["filter"])?;
     simulator.with(|state| {
         let repo = caller.read(state, (&owner, &name), "actions")?;
         let run = find_run(state, repo, id)?;
@@ -318,6 +324,7 @@ async fn list_artifacts(
     OriginalUri(uri): OriginalUri,
     Query(page): Query<PageQuery>,
 ) -> Answer<Response> {
+    only(&uri, &[])?;
     simulator.with(|state| {
         let repo = caller.read(state, (&owner, &name), "actions")?;
         find_run(state, repo, id)?;
@@ -352,14 +359,15 @@ async fn get_log(
         if job.status != Status::Completed {
             return Err(Failure::not_found());
         }
-        let location = format!("{}/{id}", state.urls.logs);
+        let expires = (state.now() + TimeDelta::minutes(1)).timestamp();
+        let location = format!("{}/{id}?expires={expires}", state.urls.logs);
         // GitHub uses 302.
         Ok((StatusCode::FOUND, Redirect::to(&location)).into_response())
     })
 }
 
 async fn rerun(simulator: State<Simulator>, caller: Caller, path: ItemPath) -> Answer<StatusCode> {
-    start_attempt(simulator, caller, path, |_| true)
+    start_attempt(simulator, caller, path, |jobs| (0..jobs.len()).collect())
 }
 
 async fn rerun_failed(
@@ -367,49 +375,68 @@ async fn rerun_failed(
     caller: Caller,
     path: ItemPath,
 ) -> Answer<StatusCode> {
-    start_attempt(simulator, caller, path, |job| job.conclusion != Some(Conclusion::Success))
+    start_attempt(simulator, caller, path, |jobs| {
+        let failed = |index: &usize| jobs[*index].conclusion != Some(Conclusion::Success);
+        (0..jobs.len()).filter(failed).collect()
+    })
 }
 
+/// Runs a job again, and the jobs that depend on it. Here that is every later job, because jobs run
+/// one after another. The ID can come from an earlier attempt.
 async fn rerun_job(
     State(simulator): State<Simulator>,
     caller: Caller,
     Path((owner, name, id)): ItemPath,
 ) -> Answer<StatusCode> {
-    let run = simulator.with(|state| {
+    let (run, first) = simulator.with(|state| {
         let repo = caller.read(state, (&owner, &name), "actions")?;
-        find_job(state, repo, id).map(|(run, _, _)| run.id)
+        let (run, attempt, _) = find_job(state, repo, id)?;
+        let position = attempt.jobs.iter().position(|job| job.id == id);
+        Ok((run.id, position.expect("it was just found")))
     })?;
-    start_attempt(State(simulator), caller, Path((owner, name, run)), |job| job.id == id)
+    let pick = |jobs: &[Job]| (first..jobs.len()).collect();
+    start_attempt(State(simulator), caller, Path((owner, name, run)), pick)
 }
 
 fn start_attempt(
     State(simulator): State<Simulator>,
     caller: Caller,
     Path((owner, name, id)): ItemPath,
-    pick: impl Fn(&Job) -> bool,
+    pick: impl Fn(&[Job]) -> Vec<usize>,
 ) -> Answer<StatusCode> {
     simulator.with(|state| {
         let repo = caller.write(state, (&owner, &name), "actions")?;
-        find_run(state, repo, id)?;
+        let picked = pick(&find_run(state, repo, id)?.latest().jobs);
         let user = caller.user(state).clone();
-        if state.rerun(id, &user, pick) {
-            Ok(StatusCode::CREATED)
-        } else {
-            Err(Failure::new(StatusCode::FORBIDDEN, "This workflow is already running"))
-        }
+        let refused = |message| Failure::new(StatusCode::FORBIDDEN, message);
+        state.rerun(id, &user, &picked).map_err(refused)?;
+        Ok(StatusCode::CREATED)
     })
 }
 
-async fn cancel(
+async fn cancel(simulator: State<Simulator>, caller: Caller, path: ItemPath) -> Answer<Response> {
+    stop(simulator, caller, path, false)
+}
+
+async fn force_cancel(
+    simulator: State<Simulator>,
+    caller: Caller,
+    path: ItemPath,
+) -> Answer<Response> {
+    stop(simulator, caller, path, true)
+}
+
+fn stop(
     State(simulator): State<Simulator>,
     caller: Caller,
     Path((owner, name, id)): ItemPath,
-) -> Answer<(StatusCode, Json<Value>)> {
+    force: bool,
+) -> Answer<Response> {
     simulator.with(|state| {
         let repo = caller.write(state, (&owner, &name), "actions")?;
         find_run(state, repo, id)?;
-        if state.cancel(id) {
-            Ok((StatusCode::ACCEPTED, Json(json!({}))))
+        if state.cancel(id, force) {
+            Ok((StatusCode::ACCEPTED, Json(json!({}))).into_response())
         } else {
             Err(Failure::new(
                 StatusCode::CONFLICT,

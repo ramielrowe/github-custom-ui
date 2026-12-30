@@ -12,13 +12,14 @@ function open(answer: (request: Request) => Response) {
 }
 
 test("asks the backend who is signed in", async () => {
-  const paths: string[] = [];
+  const requests: Request[] = [];
   open((request) => {
-    paths.push(new URL(request.url).pathname);
+    requests.push(request);
     return Response.json({ status: "signed_out" } satisfies Session);
   });
   expect(await screen.findByText("You are not signed in.")).toBeTruthy();
-  expect(paths).toEqual(["/api/v1/session"]);
+  expect(requests.map((request) => new URL(request.url).pathname)).toEqual(["/api/v1/session"]);
+  expect(requests[0]?.headers.has("x-custom-ui")).toBe(true);
 });
 
 test("greets the signed-in person", async () => {

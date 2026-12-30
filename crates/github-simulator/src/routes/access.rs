@@ -55,10 +55,9 @@ impl Caller {
 
     /// Finds a repo that both the person and the app can see. GitHub hides the others.
     fn visible<'a>(&self, state: &'a State, owner: &str, name: &str) -> Answer<(&'a Repo, Role)> {
-        let repo = state.repos.get(name).filter(|_| owner.eq_ignore_ascii_case(&state.org.login));
-        let repo = repo.ok_or_else(Failure::not_found)?;
+        let repo = state.find_repo(owner, name).ok_or_else(Failure::not_found)?;
         let role = repo.role(&self.login).ok_or_else(Failure::not_found)?;
-        if repo.private && !state.apps[&self.app].reaches(name) {
+        if repo.private && !state.apps[&self.app].reaches(&repo.name) {
             return Err(Failure::not_found());
         }
         Ok((repo, role))
@@ -85,7 +84,7 @@ impl Caller {
         permission: &str,
     ) -> Answer<&'a Repo> {
         let (repo, role) = self.visible(state, owner, name)?;
-        if !state.apps[&self.app].reaches(name) {
+        if !state.apps[&self.app].reaches(&repo.name) {
             return Err(Failure::new(
                 StatusCode::FORBIDDEN,
                 "Resource not accessible by integration",

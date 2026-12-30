@@ -19,21 +19,34 @@ use crate::{
 };
 use axum::{
     Router,
-    extract::DefaultBodyLimit,
-    http::{HeaderValue, header::CACHE_CONTROL},
+    extract::{DefaultBodyLimit, Request},
+    http::{HeaderValue, Method, header::CACHE_CONTROL},
+    middleware::{Next, from_fn},
+    response::{IntoResponse, Response},
 };
 use tower_http::set_header::SetResponseHeaderLayer;
 use utoipa::{
     OpenApi,
-    openapi::{self, Content, Ref, RefOr, ResponseBuilder, schema::Schema},
+    openapi::{
+        self, Content, Ref, RefOr, ResponseBuilder,
+        schema::{ArrayItems, Schema},
+    },
 };
 use utoipa_axum::{router::OpenApiRouter, routes};
 
+const CHANGE_HEADER: &str = "x-custom-ui";
+
 #[derive(OpenApi)]
 #[openapi(
-    info(title = "GitHub Custom UI API", version = "1.0.0", license(name = "None")),
+    info(
+        title = "GitHub Custom UI API",
+        version = "1.0.0",
+        license(name = "None"),
+        description = "Requests that are not GET need the header `x-custom-ui`, with any value. \
+                       An empty query parameter counts as not given."
+    ),
     servers((url = "/api/v1")),
-    components(schemas(ErrorResponse, session::ActionName))
+    components(schemas(ErrorResponse, common::FullName, session::ActionName))
 )]
 struct Description;
 
@@ -66,13 +79,26 @@ fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(github::read_github))
 }
 
+pub async fn no_route() -> ApiError {
+    ApiError::new(ErrorCode::NotFound, "There is no such address")
+}
+
+/// Changes need a header that other sites cannot make a browser send, whatever its value. Without
+/// this, a form on another site could act with the person's cookie.
+async fn refuse_other_sites(request: Request, next: Next) -> Response {
+    if request.method() != Method::GET && !request.headers().contains_key(CHANGE_HEADER) {
+        let message = format!("Requests that change something need the header {CHANGE_HEADER}");
+        return ApiError::new(ErrorCode::InvalidRequest, message).into_response();
+    }
+    next.run(request).await
+}
+
 pub fn router() -> Router<AppState> {
     let (router, _) = routes().split_for_parts();
     router
-        .fallback(|| async { ApiError::new(ErrorCode::NotFound, "There is no such API route") })
-        .method_not_allowed_fallback(|| async {
-            ApiError::new(ErrorCode::NotFound, "There is no such API route")
-        })
+        .fallback(no_route)
+        .method_not_allowed_fallback(no_route)
+        .layer(from_fn(refuse_other_sites))
         .layer(DefaultBodyLimit::max(256 * 1024))
         // Answers hold what one person can see, so nothing on the way may keep a copy.
         .layer(SetResponseHeaderLayer::overriding(
@@ -112,7 +138,19 @@ fn finish(description: &mut openapi::OpenApi) {
         if !name.ends_with("Body") {
             require_all(schema);
         }
+        if let Some(item) = name.strip_prefix("Page_") {
+            refer_to_item(schema, item);
+        }
     }
+}
+
+/// utoipa writes the whole item type into each kind of page. This points to the type instead.
+fn refer_to_item(page: &mut RefOr<Schema>, item: &str) {
+    let RefOr::T(Schema::Object(page)) = page else { panic!("a page is an object") };
+    let Some(RefOr::T(Schema::Array(items))) = page.properties.get_mut("items") else {
+        panic!("a page has a list of items")
+    };
+    items.items = ArrayItems::RefOrSchema(Box::new(Ref::from_schema_name(item).into()));
 }
 
 fn require_all(schema: &mut RefOr<Schema>) {
@@ -121,6 +159,11 @@ fn require_all(schema: &mut RefOr<Schema>) {
         Schema::Object(object) => {
             object.required = object.properties.keys().cloned().collect();
             object.properties.values_mut().for_each(require_all);
+        }
+        Schema::Array(array) => {
+            if let ArrayItems::RefOrSchema(items) = &mut array.items {
+                require_all(items);
+            }
         }
         Schema::OneOf(one_of) => one_of.items.iter_mut().for_each(require_all),
         Schema::AllOf(all_of) => all_of.items.iter_mut().for_each(require_all),
@@ -163,10 +206,37 @@ mod tests {
                 .unwrap(),
             json!({ "type": "job", "repo": { "owner": "acme", "name": "web" }, "runId": 1, "jobId": 2 })
         );
+        let vague = json!({ "jobs": "all", "jobId": 2 });
+        assert!(serde_json::from_value::<runs::RerunBody>(vague).is_err());
         assert_eq!(
             serde_json::from_value::<runs::RerunBody>(json!({ "jobs": "one", "jobId": 2 }))
                 .unwrap(),
             runs::RerunBody::One { job_id: 2 }
+        );
+    }
+
+    /// The backend sends every field, and says so. Only requests can leave some out.
+    #[test]
+    fn answers_have_no_optional_fields() {
+        fn check(value: &Value, name: &str) {
+            if let Some(properties) = value.get("properties").and_then(Value::as_object) {
+                let required = value["required"].as_array().map_or(0, Vec::len);
+                assert_eq!(required, properties.len(), "{name}");
+            }
+            match value {
+                Value::Object(fields) => fields.values().for_each(|value| check(value, name)),
+                Value::Array(items) => items.iter().for_each(|value| check(value, name)),
+                _ => {}
+            }
+        }
+        let description: Value = serde_json::from_str(&openapi_json()).unwrap();
+        let schemas = description["components"]["schemas"].as_object().unwrap();
+        for (name, schema) in schemas.iter().filter(|(name, _)| !name.ends_with("Body")) {
+            check(schema, name);
+        }
+        assert_eq!(
+            schemas["Page_Run"]["properties"]["items"]["items"],
+            json!({ "$ref": "#/components/schemas/Run" })
         );
     }
 
@@ -178,6 +248,11 @@ mod tests {
         }
         for good in ["acme", "my.repo_1-x", ".github"] {
             assert!(name(good).is_ok(), "{good}");
+        }
+        let full = |text: &str| common::FullName::try_from(text.to_owned());
+        assert!(full("acme/web").is_ok());
+        for bad in ["acme", "acme/web/x", "../web", "acme/..", "../../x"] {
+            assert!(full(bad).is_err(), "{bad}");
         }
         let sha = |text: &str| common::Sha::try_from(text.to_owned());
         assert!(sha(&"a1".repeat(20)).is_ok());
