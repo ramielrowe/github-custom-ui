@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { definePage, definePlugin, useLoad, useRepos, useRun, useRuns } from "@github-custom-ui/sdk";
 import { createClient, createRegistry } from "@github-custom-ui/sdk/shell";
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useEffect } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "../src/app.tsx";
@@ -26,9 +26,16 @@ const plugin = definePlugin({
         useRun(web, 7);
         useLoad({ key: ["test"], load: async () => ownLoads++ });
         useEffect(() => {
-          if (runs.hasMore) runs.loadMore();
+          if (autoLoad && runs.hasMore) runs.loadMore();
         });
-        return <output>{runs.data?.[0]?.id}</output>;
+        return (
+          <>
+            <output title={String(runs.data?.length)}>{runs.data?.[0]?.id}</output>
+            <button type="button" onClick={runs.loadMore}>
+              More
+            </button>
+          </>
+        );
       },
     }),
   ],
@@ -43,6 +50,7 @@ let signalsAnswer: (() => Response) | undefined;
 let runsAnswer: ((request: Request) => Promise<Response>) | undefined;
 /** The backend's data. A page shows a change once it has this number. */
 let version = 0;
+let autoLoad = true;
 
 const later = (milliseconds: number) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
@@ -95,7 +103,7 @@ beforeEach(() => {
   window.scrollTo = () => {};
   window.history.replaceState(null, "", "/");
   [ownLoads, asked, streams, version] = [0, [], [], 0];
-  [signalsAnswer, runsAnswer] = [undefined, undefined];
+  [signalsAnswer, runsAnswer, autoLoad] = [undefined, undefined, true];
 });
 afterEach(() => {
   cleanup();
@@ -130,18 +138,22 @@ test("a signal loads only what it is about, once for many signals", async () => 
   expect(more).toBeLessThanOrEqual(4);
 });
 
-/** Answers with ten parts, after some time each. */
-const longList = (milliseconds: number) => async (request: Request) => {
+/** Answers with several parts, after some time each. */
+const longList = (parts: number, milliseconds: number) => async (request: Request) => {
   const part = Number(new URL(request.url).searchParams.get("cursor") ?? 0);
   const now = version;
   await later(milliseconds);
-  return Response.json({ items: [{ id: now }], nextCursor: part < 9 ? String(part + 1) : null });
+  return Response.json({ items: [{ id: now }], nextCursor: part < parts - 1 ? String(part + 1) : null });
 };
 
-test.each([100, 900])("a busy repo with a long list stays current, at %i ms for each part", async (each) => {
-  runsAnswer = longList(each);
+test.each([
+  [10, 100],
+  [10, 900],
+  [3, 7_000],
+])("a busy repo stays current with a list of %i parts that take %i ms each", async (parts, each) => {
+  runsAnswer = longList(parts, each);
   const { container } = open();
-  await pass(10_000 * (each / 500) + 1_000);
+  await pass(2 * parts * each + 1_000);
   const shown = () => Number(container.querySelector("output")?.textContent);
   const before = asked.length;
   for (let second = 0; second < 180; second++) {
@@ -152,6 +164,35 @@ test.each([100, 900])("a busy repo with a long list stays current, at %i ms for 
   expect(shown()).toBeGreaterThan(120);
   // Less than half of GitHub's 5,000 an hour.
   expect(asked.length - before).toBeLessThan(125);
+});
+
+test("loading more and an update do not cancel each other", async () => {
+  runsAnswer = longList(2, 3_000);
+  const { container } = open();
+  // The first part is there, and the second is on its way.
+  await pass(4_000);
+  version = 5;
+  streams[0]?.send(RUN);
+  await pass(2_500);
+  expect(asked.filter((path) => path.endsWith("/runs"))).toHaveLength(2);
+  await pass(8_000);
+  expect(container.querySelector("output")?.textContent).toBe("5");
+  expect(container.querySelector("output")?.title).toBe("2");
+});
+
+test("asking for more during an update waits for it", async () => {
+  autoLoad = false;
+  runsAnswer = longList(2, 1_000);
+  const { container } = open();
+  await pass(15_000);
+  version = 5;
+  streams[0]?.send(RUN);
+  await pass(1_000);
+  fireEvent.click(screen.getByRole("button", { name: "More" }));
+  fireEvent.click(screen.getByRole("button", { name: "More" }));
+  await pass(5_000);
+  expect(container.querySelector("output")?.textContent).toBe("5");
+  expect(container.querySelector("output")?.title).toBe("2");
 });
 
 test("a change during the first load is not lost", async () => {

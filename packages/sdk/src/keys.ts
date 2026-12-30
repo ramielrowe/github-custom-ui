@@ -53,11 +53,16 @@ export function affects(changes: readonly ChangeSignal[]) {
 /** Asks again for the data that some changes affect, if a page is showing it. Each request is sent only once. */
 export async function refresh(queries: QueryClient, changes: readonly ChangeSignal[]): Promise<void> {
   const predicate = affects(changes);
-  // TanStack Query does not start a first request again, but its answer can be from before the change.
-  const first = queries
+  // Starting these again would lose what the person asked for, but their answers can be from before the change.
+  const unfinished = queries
     .getQueryCache()
     .findAll({ predicate, fetchStatus: "fetching" })
-    .filter(({ state }) => state.data === undefined);
-  await queries.invalidateQueries({ predicate });
-  if (first.length > 0) await queries.invalidateQueries({ predicate: (query) => first.includes(query) });
+    .filter(({ state }) => state.data === undefined || state.fetchMeta?.fetchMore);
+  await Promise.all([
+    queries.invalidateQueries({ predicate: (query) => predicate(query) && !unfinished.includes(query) }),
+    ...unfinished.map(async (query) => {
+      await query.promise?.catch(() => {});
+      await queries.invalidateQueries({ queryKey: query.queryKey, exact: true });
+    }),
+  ]);
 }

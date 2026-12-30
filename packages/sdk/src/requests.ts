@@ -97,8 +97,14 @@ export function useLoadedList<T>({ key, load }: ListRequest<T>): LoadedList<T> {
     isLoading: list.isPending,
     refetch: () => void list.refetch(),
     hasMore: list.hasNextPage,
-    loadMore: () => {
-      if (!list.isFetching) void list.fetchNextPage();
+    loadMore: async () => {
+      const query = queries.getQueryCache().find({ queryKey: key, exact: true });
+      if (query?.state.fetchStatus === "fetching") {
+        // The next part would cancel an update of the list, so it comes after it.
+        await query.promise?.catch(() => {});
+        if (!query.isActive()) return;
+      }
+      await list.fetchNextPage({ cancelRefetch: false });
     },
     isLoadingMore: list.isFetchingNextPage,
   };

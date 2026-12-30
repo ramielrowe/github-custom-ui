@@ -27,11 +27,12 @@ use tokio::{sync::Semaphore, time::timeout};
 /// that we use have a few dozen KB.
 const LARGEST: usize = 1024 * 1024;
 
-/// GitHub waits this long for an answer. Without a limit, unfinished webhooks would pile up and keep
-/// the backend from stopping.
-const PATIENCE: Duration = Duration::from_secs(10);
+/// GitHub sends the whole webhook at once. Without a limit, unfinished ones would pile up and keep the
+/// backend from stopping.
+const PATIENCE: Duration = Duration::from_secs(3);
 
 /// How many webhooks can be in memory at once. GitHub gets an error for more, and they are replayed.
+/// So someone who keeps sending unfinished webhooks can hold up live updates, but nothing else.
 static SLOTS: Semaphore = Semaphore::const_new(64);
 
 /// GitHub shows the answer to the owners of the app, and it is easy to find there when something is

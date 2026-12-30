@@ -85,6 +85,9 @@ It keeps apps and sign-ins in `STATE_FILE`, because the backend's database remem
 - GitHub sends nothing when a step of a job starts or ends. A page that shows steps has to ask regularly.
 - A new kind of event also goes into `EVENTS` in `auth/setup.rs`. Apps that exist already don't get it until an
   owner adds it in the app's settings on GitHub.
+- Not tried on the real GitHub yet: that `status=failure` in `webhooks/replay.rs` also finds webhooks that got no
+  answer at all, that `/user/installations/{id}/repositories` leaves out what a person can't see, and that
+  a replayed webhook has a good signature.
 - `GET /signals` never ends by itself, so in tests don't wait for its whole body. `Live::stop` ends all streams.
 
 ## Database
