@@ -11,6 +11,18 @@ The API is defined once, in Rust, in `crates/backend/src/api`. `npm run generate
 `packages/sdk/src/api.generated.ts` from it. Don't edit those two by hand. The checks fail when they are out
 of date.
 
+## Frontend
+
+- Standard pages use only what `@github-custom-ui/sdk` exports, like any plugin. If a page needs more, add it
+  to the SDK. New slots and replaceable parts go in `packages/sdk/src/plugin.ts`.
+- Keep types of TanStack Query and Router out of what the SDK exports. Its version 1 will be frozen, and
+  their next major version must not break plugins. Approvals go in `src/preview.ts`, which can still change.
+- `refresh` in `packages/sdk/src/keys.ts` turns a `ChangeSignal` into the queries to load again. Most actions
+  use it now, and live updates should too.
+- The content security policy is in `packages/shell/custom-ui.ts` and also holds in development. The server
+  that will serve the built page has to add the header in `docs/plugins.md`.
+- Data of one person must not outlive them: keep it in the client from `DataContext`.
+
 ## Checks
 
 `npm run check` needs the database from the development stack. Actions minutes are limited, so run the checks
@@ -43,6 +55,9 @@ It keeps apps and sign-ins in `STATE_FILE`, because the backend's database remem
 
 - To act as the signed-in person, take a `SignedIn` argument in the handler and call GitHub with its `get`
   or `send`. They refresh the token when needed. Never read tokens from the database yourself.
+- All windows of a browser share one session. So the SDK sends the ID of the person that it shows, and
+  `SignedIn` refuses the request if someone else is signed in. Every handler that changes something has to
+  take `SignedIn`.
 - GitHub accepts a refresh token once. `sessions.rs` locks for that, within one copy of the backend and between
   several. Don't hold a database connection during other calls to GitHub.
 - `get` follows redirects within the API. `send` gives them back, for example for log downloads.

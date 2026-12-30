@@ -1,0 +1,4 @@
+{
+  "plugins": ["@github-custom-ui/standard-pages"],
+  "connect": []
+}

@@ -5,7 +5,10 @@
 
 use crate::{
     AppState,
-    api::common::{Link, Person},
+    api::{
+        PERSON_HEADER,
+        common::{Link, Person},
+    },
     auth::cookies,
     error::{ApiError, ApiResult, ErrorCode},
     github::{Auth, GitHubError, TokenError, Tokens},
@@ -114,7 +117,8 @@ impl Saved {
     }
 }
 
-/// The person who sent a request. As a handler's argument, it refuses requests without a session.
+/// The person who sent a request. As a handler's argument, it refuses requests without a session, and
+/// from a page that shows someone else.
 pub struct SignedIn {
     pub person: Person,
     id: SessionId,
@@ -126,7 +130,17 @@ impl FromRequestParts<AppState> for SignedIn {
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> ApiResult<Self> {
         let jar = CookieJar::from_headers(&parts.headers);
-        Self::find(state, &jar).await?.ok_or_else(ApiError::not_signed_in)
+        let signed_in = Self::find(state, &jar).await?.ok_or_else(ApiError::not_signed_in)?;
+        let expected = parts.headers.get(PERSON_HEADER);
+        if expected.is_some_and(|id| *id != signed_in.person.id.to_string()) {
+            let message = "Someone else is signed in now. Check who you are and try again";
+            return Err(ApiError::new(ErrorCode::PersonChanged, message));
+        }
+        if expected.is_none() && parts.method != Method::GET {
+            let message = format!("Requests that change something need the header {PERSON_HEADER}");
+            return Err(ApiError::new(ErrorCode::InvalidRequest, message));
+        }
+        Ok(signed_in)
     }
 }
 

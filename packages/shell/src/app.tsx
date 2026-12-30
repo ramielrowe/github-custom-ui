@@ -1,62 +1,71 @@
-import type { ApiClient } from "@github-custom-ui/sdk";
-import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-import {
-  createRootRouteWithContext,
-  createRoute,
-  createRouter,
-  Outlet,
-  RouterProvider,
-} from "@tanstack/react-router";
-import { useState } from "react";
+import type { ApiClient, Registry } from "@github-custom-ui/sdk/shell";
+import { PluginBoundary, SdkProvider } from "@github-custom-ui/sdk/shell";
+import { createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from "@tanstack/react-router";
+import { type ComponentType, useState } from "react";
+import { Layout, SignIn } from "./layout.tsx";
 
-const rootRoute = createRootRouteWithContext<{ api: ApiClient }>()({
-  component: () => (
-    <>
-      <header>
-        <h1>GitHub Custom UI</h1>
-      </header>
-      <main>
+type Page = Registry["pages"][number];
+
+type PageViewProps = { page: Page; params: Record<string, string>; search: object };
+
+function PageView({ page, params, search }: PageViewProps) {
+  const Component = page.component as ComponentType<{ params: Record<string, string> }>;
+  return (
+    <PluginBoundary plugin={page.plugin} retryOn={{ address: JSON.stringify([params, search]) }}>
+      <title>{`${page.title} · GitHub Custom UI`}</title>
+      <Component params={params} />
+    </PluginBoundary>
+  );
+}
+
+function createAppRouter(pages: readonly Page[]) {
+  const root = createRootRoute({
+    component: () => (
+      <Layout>
         <Outlet />
-      </main>
-    </>
-  ),
-  notFoundComponent: () => <p>There is no such page.</p>,
-});
-
-const homeRoute = createRoute({ getParentRoute: () => rootRoute, path: "/", component: Home });
-
-function Home() {
-  const { api } = homeRoute.useRouteContext();
-  const session = useQuery({
-    queryKey: ["session"],
-    queryFn: async ({ signal }) => {
-      const { data, error } = await api.GET("/session", { signal });
-      if (error) throw new Error(error.error.message);
-      return data;
+      </Layout>
+    ),
+    notFoundComponent: () => <p>There is no such page.</p>,
+  });
+  const routes = pages.map((page) => {
+    const route = createRoute({
+      getParentRoute: () => root,
+      path: page.path,
+      component: () => <PageView page={page} params={route.useParams()} search={route.useSearch()} />,
+    });
+    return route;
+  });
+  return createRouter({
+    routeTree: root.addChildren(routes),
+    // Plain text both ways. The router's own format turns a branch called `1` into a number.
+    parseSearch: (search) => Object.fromEntries(new URLSearchParams(search)),
+    stringifySearch: (search) => {
+      const given = Object.entries(search).filter(([, value]) => value !== undefined);
+      const text = new URLSearchParams(given as [string, string][]).toString();
+      return text && `?${text}`;
     },
   });
-  if (session.isPending) return <p>Loading…</p>;
-  if (session.isError) return <p role="alert">The backend cannot be reached.</p>;
-  if (session.data.status === "signed_out") return <p>You are not signed in.</p>;
-  return <p>Signed in as {session.data.person.login}.</p>;
 }
 
-function createAppRouter(api: ApiClient) {
-  return createRouter({ routeTree: rootRoute.addChildren([homeRoute]), context: { api } });
+/** Comes back to this page after signing in. */
+function SignInHere() {
+  const { pathname, search } = window.location;
+  // Two slashes at the start would mean another site.
+  const returnTo = pathname.replace(/^\/+/, "/") + search;
+  return <SignIn signInUrl={`/auth/sign-in?${new URLSearchParams({ returnTo })}`} />;
 }
 
-declare module "@tanstack/react-router" {
-  interface Register {
-    router: ReturnType<typeof createAppRouter>;
-  }
-}
-
-export function App({ api }: { api: ApiClient }) {
-  const [router] = useState(() => createAppRouter(api));
-  const [queries] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false } } }));
+export function App({ api, registry }: { api: ApiClient; registry: Registry }) {
+  const [router] = useState(() => createAppRouter(registry.pages));
   return (
-    <QueryClientProvider client={queries}>
+    <SdkProvider
+      api={api}
+      registry={registry}
+      loading={<p>Loading…</p>}
+      failed={(error) => <p role="alert">{error.message}</p>}
+      signedOut={<SignInHere />}
+    >
       <RouterProvider router={router} />
-    </QueryClientProvider>
+    </SdkProvider>
   );
 }

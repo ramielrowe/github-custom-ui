@@ -5,7 +5,7 @@ use axum::{
     Json, Router,
     body::{Body, to_bytes},
     http::{Request, StatusCode, header::HeaderMap},
-    routing::{get, post},
+    routing::{any, get, post},
 };
 use axum_extra::extract::CookieJar;
 use backend::{
@@ -685,4 +685,41 @@ async fn sessions_end_after_their_time(database: PgPool) {
     assert_eq!(login(&person).await, Err(ErrorCode::NotSignedIn));
     Browser::new(&state).sign_in("bob", "/auth/sign-in").await;
     assert_eq!(session_count(&database).await, 1);
+}
+
+#[sqlx::test(migrator = "backend::MIGRATIONS")]
+async fn a_page_that_shows_someone_else_is_refused(database: PgPool) {
+    let github = github().await;
+    let (state, _) = registered(&github, &database).await;
+    let mut browser = Browser::new(&state);
+    browser.sign_in("alice", "/auth/sign-in").await;
+    let alice = browser.session().await["person"]["id"].to_string();
+    browser.sign_in("bob", "/auth/sign-in").await;
+    let bob = browser.session().await["person"]["id"].to_string();
+
+    let app = Router::new()
+        .route("/", any(async |person: SignedIn| person.person.login))
+        .with_state(state.clone());
+    let cookie = browser.cookie_header();
+    for (method, person, cookie, expected) in [
+        ("GET", None, &cookie, Ok(StatusCode::OK)),
+        ("GET", Some(&bob), &cookie, Ok(StatusCode::OK)),
+        ("GET", Some(&alice), &cookie, Err("person_changed")),
+        ("POST", Some(&bob), &cookie, Ok(StatusCode::OK)),
+        ("POST", Some(&alice), &cookie, Err("person_changed")),
+        ("POST", None, &cookie, Err("invalid_request")),
+        ("POST", Some(&bob), &String::new(), Err("not_signed_in")),
+    ] {
+        let mut request = Request::builder().method(method).uri("/").header("cookie", cookie);
+        if let Some(person) = person {
+            request = request.header("x-custom-ui-person", person);
+        }
+        let response = app.clone().oneshot(request.body(Body::empty()).unwrap()).await.unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        match expected {
+            Ok(expected) => assert_eq!((status, &body[..]), (expected, &b"bob"[..])),
+            Err(code) => assert!(String::from_utf8_lossy(&body).contains(code), "{method} {code}"),
+        }
+    }
 }

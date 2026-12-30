@@ -15,6 +15,8 @@ use utoipa::ToSchema;
 pub enum ErrorCode {
     InvalidRequest,
     NotSignedIn,
+    /// Someone else has signed in since the page was loaded. Another window can do that.
+    PersonChanged,
     /// GitHub refused, because this person or the app lacks access.
     Forbidden,
     /// The operator switched this action off.
@@ -38,7 +40,7 @@ impl ErrorCode {
             Self::NotSignedIn => StatusCode::UNAUTHORIZED,
             Self::Forbidden | Self::ActionDisabled => StatusCode::FORBIDDEN,
             Self::NotFound => StatusCode::NOT_FOUND,
-            Self::Conflict => StatusCode::CONFLICT,
+            Self::Conflict | Self::PersonChanged => StatusCode::CONFLICT,
             Self::RateLimited => StatusCode::TOO_MANY_REQUESTS,
             Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
             Self::NotImplemented => StatusCode::NOT_IMPLEMENTED,

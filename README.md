@@ -1,11 +1,11 @@
 # GitHub Custom UI
 
 GitHub Custom UI will be a web page for your GitHub Actions, deployments and environments. You will host
-it yourself, and shape it to fit your team. People will sign in with their own GitHub account. Teams will
-be able to add their own pages.
+it yourself, and shape it to fit your team. People will sign in with their own GitHub account. Teams can
+add their own pages.
 
-The project is still young. Today you can start it and sign in, but the page is nearly empty. You can't add
-pages yet.
+The project is still young. Today you can start it, sign in, and write your own pages. The standard pages
+for runs and deployments are not there yet.
 
 ## Try it
 
@@ -83,11 +83,21 @@ After that, start the server as usual, and open the setup link from the log.
 ## Find your way around
 
 - `packages/shell` is the web page.
+- `packages/standard-pages` holds the pages that come with it.
 - `packages/sdk` is the toolkit for building your own pages.
+- `examples/release-board` is a sample of what a team could build.
 - `crates/backend` is the server behind the page.
 - `crates/github-simulator` is the stand-in for GitHub.
 
 The web page is written in TypeScript. The server is written in Rust.
+
+## Make it yours
+
+You can add your own pages. You can also add to the pages that come with it, or replace them. You do this
+with a plugin, which is a small package of React code.
+
+The guide [Write a plugin](docs/plugins.md) shows you how. The file `custom-ui.json` lists the plugins that
+are in use.
 
 ## Check your changes
 

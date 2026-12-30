@@ -35,6 +35,9 @@ use utoipa::{
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 const CHANGE_HEADER: &str = "x-custom-ui";
+/// The ID of the person that a page shows. All windows of a browser share one session, so the page can
+/// be older than the session.
+pub const PERSON_HEADER: &str = "x-custom-ui-person";
 
 #[derive(OpenApi)]
 #[openapi(
@@ -43,6 +46,9 @@ const CHANGE_HEADER: &str = "x-custom-ui";
         version = "1.0.0",
         license(name = "None"),
         description = "Requests that are not GET need the header `x-custom-ui`, with any value. \
+                       Apart from signing out, they also need `x-custom-ui-person`, with the ID of \
+                       the person that the page shows. If someone else is signed in, the request \
+                       fails with `person_changed`. GET requests can send it too. \
                        An empty query parameter counts as not given."
     ),
     servers((url = "/api/v1")),
