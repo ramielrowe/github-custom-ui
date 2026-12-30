@@ -774,6 +774,17 @@ fn frontend() -> Frontend {
     Frontend::open(&folder).unwrap()
 }
 
+/// What the backend answers itself, also when the frontend has a page for everything else.
+async fn expect_other_answers(browser: &mut Browser) {
+    let missing = ["/api/missing", "/webhooks/missing", "/auth/missing", "/health/missing"];
+    let missing = missing.map(|path| ("GET", path));
+    for (method, path) in missing.into_iter().chain([("POST", "/"), ("DELETE", "/assets/x.js")]) {
+        let page = browser.send(method, path).await;
+        assert_eq!(page.status, StatusCode::NOT_FOUND, "{method} {path}");
+        assert_eq!(page.json()["error"]["code"], "not_found");
+    }
+}
+
 /// What someone without a session gets for the frontend's addresses, whether they exist or not.
 async fn expect_nothing_from_frontend(browser: &mut Browser) {
     for path in [
@@ -801,6 +812,7 @@ async fn expect_nothing_from_frontend(browser: &mut Browser) {
             assert!(!page.text.contains("lugin"), "{}", page.text);
         }
     }
+    expect_other_answers(browser).await;
 }
 
 #[sqlx::test(migrator = "backend::MIGRATIONS")]
@@ -826,7 +838,7 @@ async fn only_signed_in_people_get_the_frontend(database: PgPool) {
     expect_nothing_from_frontend(&mut browser).await;
 
     browser.sign_in("alice", "/auth/sign-in").await;
-    for path in ["/", "/index.html", "/releases?tab=1", "/authors"] {
+    for path in ["/", "/index.html", "/releases?tab=1", "/authors", "/releases/v1.js", "//assets"] {
         let page = browser.get(path).await;
         assert_eq!(
             (page.status, &*page.text),
@@ -841,11 +853,10 @@ async fn only_signed_in_people_get_the_frontend(database: PgPool) {
     assert_eq!(script.headers["content-type"], "text/javascript");
     assert_eq!(script.headers["cache-control"], "no-store");
     assert_eq!(browser.get("/assets/missing.js").await.status, StatusCode::NOT_FOUND);
-    for path in ["/api/missing", "/webhooks/missing", "/auth/missing"] {
-        let page = browser.get(path).await;
-        assert_eq!(page.status, StatusCode::NOT_FOUND);
-        assert_eq!(page.json()["error"]["code"], "not_found");
-    }
+    assert_eq!(browser.get("/assets").await.status, StatusCode::OK);
+    let head = browser.send("HEAD", "/").await;
+    assert_eq!((head.status, &*head.text), (StatusCode::OK, ""));
+    expect_other_answers(&mut browser).await;
     assert_eq!(browser.get("/auth/signed-out?returnTo=%2Fx").await.location(), "/x");
 
     // The cookie can live on in another program after signing out.

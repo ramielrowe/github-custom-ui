@@ -41,20 +41,18 @@ pub struct Frontend {
 impl Frontend {
     pub fn open(folder: &Path) -> anyhow::Result<Self> {
         ensure!(folder.join("index.html").is_file(), "FRONTEND_DIR has no index.html");
-        // Relative paths would follow a later change of the working directory.
-        let folder = folder.canonicalize().context("FRONTEND_DIR cannot be read")?;
+        // This keeps a symbolic link, because a new version can be published by changing where it leads.
+        let folder = std::path::absolute(folder).context("FRONTEND_DIR cannot be read")?;
         Ok(Self { folder })
     }
 
     async fn answer(&self, request: Request) -> Response {
-        let files = ServeDir::new(&self.folder);
-        // A missing file has to fail as one, and not as a page that is no script.
         if request.uri().path().starts_with("/assets/") {
+            let files = ServeDir::new(&self.folder).append_index_html_on_directories(false);
             return files.oneshot(request).await.into_response();
         }
         // The router in the browser knows the pages.
-        let page = ServeFile::new(self.folder.join("index.html"));
-        files.fallback(page).oneshot(request).await.into_response()
+        ServeFile::new(self.folder.join("index.html")).oneshot(request).await.into_response()
     }
 }
 
