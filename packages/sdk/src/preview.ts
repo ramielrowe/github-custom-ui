@@ -2,9 +2,18 @@
  * Approvals. This part of the SDK is a preview: it can still change in any version, until both ways of
  * approving deployments work.
  */
-import type { Approval, operations, RepoRef, RequestApprovalBody } from "./api.generated.ts";
+import type {
+  Environment as ApiEnvironment,
+  Approval,
+  ApprovalPolicy,
+  operations,
+  RepoRef,
+  RequestApprovalBody,
+} from "./api.generated.ts";
+import type { Environment } from "./data.ts";
 import { unwrap } from "./errors.ts";
 import { keys, refresh } from "./keys.ts";
+import { given, type Optional } from "./optional.ts";
 import {
   type Action,
   type Loaded,
@@ -27,7 +36,11 @@ export type {
 } from "./api.generated.ts";
 
 type Query = NonNullable<operations["list_approvals"]["parameters"]["query"]>;
-export type ApprovalFilters = Omit<Query, "cursor" | "repo"> & { repos?: readonly RepoRef[] };
+export type ApprovalFilters = Optional<Omit<Query, "cursor" | "repo"> & { repos: readonly RepoRef[] }>;
+
+/** How deployments to an environment get approved. Null when they need no approval. */
+export const approvalPolicy = (environment: Environment): ApprovalPolicy | null =>
+  (environment as ApiEnvironment).approval;
 
 /** Approvals across repos, newest first. */
 export function useApprovals({ repos, ...filters }: ApprovalFilters = {}): LoadedList<Approval> {
@@ -37,7 +50,7 @@ export function useApprovals({ repos, ...filters }: ApprovalFilters = {}): Loade
     load: async (api, signal, next) => {
       // Without any `repo`, the API would answer for all of them.
       if (repo?.length === 0) return { items: [], nextCursor: null };
-      const query = { ...filters, ...(repo && { repo }), ...next };
+      const query = { ...given({ ...filters, repo }), ...next };
       return unwrap(api.GET("/approvals", { params: { query }, signal }));
     },
   });
@@ -62,7 +75,7 @@ export function useRequestApproval(): Action<{ repo: RepoRef } & RequestApproval
 }
 
 /** Pass the approval that the person was looking at. If it has moved on, the error is `conflict`. */
-type Decision = { approval: Approval; comment?: string };
+type Decision = { approval: Approval; comment?: string | undefined };
 
 /** Approves a request, which starts the deployment. */
 export function useApprove(): Action<Decision, Approval> {

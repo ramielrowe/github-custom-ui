@@ -1,8 +1,8 @@
 # Write a plugin
 
 A plugin is an npm package of React components that is built into the frontend. It uses only
-`@github-custom-ui/sdk`. [The sample plugin](../examples/release-board/src/index.tsx) shows everything on
-this page in use.
+`@github-custom-ui/sdk`. [The sample plugin](../examples/release-board/src/index.tsx) adds pages, fills a
+slot, replaces a page and runs an action.
 
 The SDK is not published yet, so for now a plugin has to live in this repo, in `examples` or `packages`.
 
@@ -28,7 +28,8 @@ export default definePlugin({
   `navigation` to list the page in the header.
 - **`slots`** adds components to places in the standard pages. Several plugins can fill one slot.
 - **`replace`** takes the place of a standard part. `layout` is the frame around every page. Only one plugin
-  can replace each part.
+  can replace each part. If your `run-status` shows `<RunStatus>`, it gets the standard one, so you can
+  change only some cases.
 
 The names of all slots and parts, with the props that they pass, are in
 [`plugin.ts`](../packages/sdk/src/plugin.ts).
@@ -59,6 +60,9 @@ Hide the button when `rerun.isSwitchedOff` is true. The operator has then switch
 
 For data without a hook, `useGitHub` reads from a list of GitHub addresses that the backend allows.
 
+For data from your own service, use what you like. Keep it inside your components, not in a variable of the
+module. Then it goes away when the person signs out, and the next person does not see it.
+
 **Approvals are a preview.** Their hooks are in `@github-custom-ui/sdk/preview`, and can still change in any
 version.
 
@@ -88,6 +92,9 @@ To try the sample plugin, run:
 ```sh
 CUSTOM_UI_CONFIG=examples/release-board/custom-ui.json docker compose up --watch
 ```
+
+The backend cannot sign people in yet, so for now this shows only the sign-in page. The tests in
+`packages/shell/test/app.test.tsx` show the sample plugin with a pretend backend.
 
 A plugin can do anything in the app that the person viewing the page can do, so review it like any other
 production code.

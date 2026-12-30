@@ -51,6 +51,7 @@ export function useSearchParams(): [SearchParams, (changes: SearchParams) => voi
       to: ".",
       search: (now: SearchParams) => ({ ...now, ...changes }),
       replace: true,
+      resetScroll: false,
     } as object);
   return [search, change];
 }

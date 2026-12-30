@@ -1,13 +1,18 @@
-import { Component, type ComponentType, type ReactNode, Suspense, useContext } from "react";
+import { Component, type ComponentType, createContext, type ReactNode, Suspense, useContext } from "react";
 import { RegistryContext, useRequired } from "./context.ts";
 import type { Replaceables, Slots } from "./plugin.ts";
 import type { Contribution } from "./registry.ts";
 
 interface BoundaryProps {
   plugin: string;
-  /** Tries again after an error when this changes. */
-  retryOn?: string;
+  /** What the content depends on. After an error, it is tried again when any of these change. */
+  retryOn: object;
   children: ReactNode;
+}
+
+function sameValues(before: object, now: object): boolean {
+  const [old, current] = [Object.entries(before), new Map(Object.entries(now))];
+  return old.length === current.size && old.every(([name, value]) => Object.is(value, current.get(name)));
 }
 
 /** Keeps an error in one plugin's component from taking down the rest of the page. */
@@ -19,7 +24,8 @@ export class PluginBoundary extends Component<BoundaryProps, { failed: boolean }
   }
 
   override componentDidUpdate(before: BoundaryProps) {
-    if (this.state.failed && before.retryOn !== this.props.retryOn) this.setState({ failed: false });
+    if (this.state.failed && !sameValues(before.retryOn, this.props.retryOn))
+      this.setState({ failed: false });
   }
 
   override render() {
@@ -32,7 +38,7 @@ export class PluginBoundary extends Component<BoundaryProps, { failed: boolean }
 function Contributed({ of, props }: { of: Contribution; props: object }) {
   const Part = of.component;
   return (
-    <PluginBoundary plugin={of.plugin}>
+    <PluginBoundary plugin={of.plugin} retryOn={props}>
       <Part {...props} />
     </PluginBoundary>
   );
@@ -47,7 +53,13 @@ export function Slot<Name extends keyof Slots>({ name, props }: { name: Name; pr
   ));
 }
 
-/** Makes a component that shows `standard`, unless a plugin replaces it. */
+/** The names of the replaced parts around a component. */
+const Replaced = createContext<readonly string[]>([]);
+
+/**
+ * Makes a component that shows `standard`, unless a plugin replaces it. Inside its own replacement it shows
+ * `standard`, so a plugin can add to a part or change only some cases.
+ */
 export function replaceable<Name extends keyof Replaceables>(
   name: Name,
   standard: ComponentType<Replaceables[Name]>,
@@ -56,6 +68,12 @@ export function replaceable<Name extends keyof Replaceables>(
   // biome-ignore lint/correctness/noComponentHookFactories: called once for each part, outside components
   return function Replaceable(props) {
     const replacement = useContext(RegistryContext)?.replacements.get(name);
-    return replacement ? <Contributed of={replacement} props={props} /> : <Standard {...props} />;
+    const replaced = useContext(Replaced);
+    if (!replacement || replaced.includes(name)) return <Standard {...props} />;
+    return (
+      <Replaced value={[...replaced, name]}>
+        <Contributed of={replacement} props={props} />
+      </Replaced>
+    );
   };
 }

@@ -6,10 +6,12 @@ import { Layout, SignIn } from "./layout.tsx";
 
 type Page = Registry["pages"][number];
 
-function PageView({ page, params }: { page: Page; params: Record<string, string> }) {
+type PageViewProps = { page: Page; params: Record<string, string>; search: object };
+
+function PageView({ page, params, search }: PageViewProps) {
   const Component = page.component as ComponentType<{ params: Record<string, string> }>;
   return (
-    <PluginBoundary plugin={page.plugin} retryOn={JSON.stringify(params)}>
+    <PluginBoundary plugin={page.plugin} retryOn={{ address: JSON.stringify([params, search]) }}>
       <title>{`${page.title} · GitHub Custom UI`}</title>
       <Component params={params} />
     </PluginBoundary>
@@ -29,7 +31,7 @@ function createAppRouter(pages: readonly Page[]) {
     const route = createRoute({
       getParentRoute: () => root,
       path: page.path,
-      component: () => <PageView page={page} params={route.useParams()} />,
+      component: () => <PageView page={page} params={route.useParams()} search={route.useSearch()} />,
     });
     return route;
   });
@@ -48,7 +50,9 @@ function createAppRouter(pages: readonly Page[]) {
 /** Comes back to this page after signing in. */
 function SignInHere() {
   const { pathname, search } = window.location;
-  return <SignIn signInUrl={`/auth/sign-in?${new URLSearchParams({ returnTo: pathname + search })}`} />;
+  // Two slashes at the start would mean another site.
+  const returnTo = pathname.replace(/^\/+/, "/") + search;
+  return <SignIn signInUrl={`/auth/sign-in?${new URLSearchParams({ returnTo })}`} />;
 }
 
 export function App({ api, registry }: { api: ApiClient; registry: Registry }) {

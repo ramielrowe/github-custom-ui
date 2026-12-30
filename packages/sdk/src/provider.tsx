@@ -1,12 +1,5 @@
-import {
-  MutationCache,
-  QueryCache,
-  QueryClient,
-  QueryClientProvider,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import { MutationCache, QueryCache, QueryClient, useQuery } from "@tanstack/react-query";
+import { type ReactNode, useEffect, useState } from "react";
 import type { Session } from "./api.generated.ts";
 import type { ApiClient } from "./client.ts";
 import { DataContext, RegistryContext, SessionContext } from "./context.ts";
@@ -28,41 +21,60 @@ interface Props {
   children: ReactNode;
 }
 
-/** Finds out who is signed in, and gives the SDK's hooks and components what they need. */
-export function SdkProvider({ registry, ...props }: Props) {
-  const [queries] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false } } }));
-  return (
-    <RegistryContext value={registry}>
-      <QueryClientProvider client={queries}>
-        <SessionGate {...props} />
-      </QueryClientProvider>
-    </RegistryContext>
-  );
+/** Lets the queries react when the person returns to the tab or gets back online. */
+function useMounted(queries: QueryClient) {
+  useEffect(() => {
+    queries.mount();
+    return () => queries.unmount();
+  }, [queries]);
 }
 
-function SessionGate({ api, loading, failed, signedOut, children }: Omit<Props, "registry">) {
-  const queries = useQueryClient();
-  const session = useQuery<Session, ApiError>({
-    queryKey: SESSION,
-    queryFn: ({ signal }) => unwrap(api.GET("/session", { signal })),
-  });
-  const checkAgain = () => void queries.invalidateQueries({ queryKey: SESSION });
-  // An earlier answer still counts when a later check fails.
-  if (!session.data) return session.isError ? failed(session.error) : loading;
-  if (session.data.status === "signed_out") return signedOut;
+/** Calls `check` when another tab has a different person, because all tabs share one session. */
+function useOtherTabs(person: number | null | undefined, check: () => void) {
+  useEffect(() => {
+    if (person === undefined) return;
+    const tabs = new BroadcastChannel("custom-ui-session");
+    tabs.onmessage = ({ data }) => {
+      if (data !== person) check();
+    };
+    tabs.postMessage(person);
+    return () => tabs.close();
+  }, [person, check]);
+}
 
-  const { person, organization, disabledActions } = session.data;
+/** Finds out who is signed in, and gives the SDK's hooks and components what they need. */
+export function SdkProvider({ api, registry, loading, failed, signedOut, children }: Props) {
+  // There is no `QueryClientProvider` on purpose. A plugin would find this client, which outlives the person.
+  const [queries] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false } } }));
+  const [checkAgain] = useState(() => () => void queries.invalidateQueries({ queryKey: SESSION }));
+  useMounted(queries);
+  const { data: session, error } = useQuery<Session, ApiError>(
+    { queryKey: SESSION, queryFn: ({ signal }) => unwrap(api.GET("/session", { signal })) },
+    queries,
+  );
+  useOtherTabs(session && (session.status === "signed_in" ? session.person.id : null), checkAgain);
+
   const signOut = async () => {
     await unwrap(api.DELETE("/session"));
+    // The answer to an earlier check could still say that the person is signed in.
+    await queries.cancelQueries({ queryKey: SESSION });
     queries.setQueryData<Session>(SESSION, { status: "signed_out" });
   };
-  return (
-    <SessionContext value={{ person, organization, disabledActions, signOut }}>
-      <PersonData key={person.id} api={api} onSignedOut={checkAgain}>
-        {children}
-      </PersonData>
-    </SessionContext>
-  );
+
+  const show = () => {
+    // An earlier answer still counts when a later check fails.
+    if (!session) return error ? failed(error) : loading;
+    if (session.status === "signed_out") return signedOut;
+    const { person, organization, disabledActions } = session;
+    return (
+      <SessionContext value={{ person, organization, disabledActions, signOut }}>
+        <PersonData key={person.id} api={api} onSignedOut={checkAgain}>
+          {children}
+        </PersonData>
+      </SessionContext>
+    );
+  };
+  return <RegistryContext value={registry}>{show()}</RegistryContext>;
 }
 
 /** Holds the data of one person. It goes away with them, so the next person never sees it. */
@@ -86,5 +98,6 @@ function PersonData(props: { api: ApiClient; onSignedOut: () => void; children: 
       },
     });
   });
+  useMounted(queries);
   return <DataContext value={{ api, queries }}>{children}</DataContext>;
 }

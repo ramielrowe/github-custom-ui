@@ -1,8 +1,8 @@
 import type {
+  Environment as ApiEnvironment,
   Artifact,
   Deployment,
   Dispatched,
-  Environment,
   GitHubData,
   Job,
   JobLog,
@@ -16,6 +16,7 @@ import type {
 } from "./api.generated.ts";
 import { unwrap } from "./errors.ts";
 import { keys, refresh } from "./keys.ts";
+import { given, type Optional } from "./optional.ts";
 import {
   type Action,
   type Loaded,
@@ -25,14 +26,16 @@ import {
   useLoadedList,
 } from "./requests.ts";
 
-type Filters<Name extends keyof operations> = Omit<
-  NonNullable<operations[Name]["parameters"]["query"]>,
-  "cursor"
+type Filters<Name extends keyof operations> = Optional<
+  Omit<NonNullable<operations[Name]["parameters"]["query"]>, "cursor">
 >;
 
 export type RepoFilters = Filters<"list_repos">;
 export type RunFilters = Filters<"list_runs">;
 export type DeploymentFilters = Filters<"list_deployments">;
+
+/** An environment. How its deployments get approved is in the preview part of the SDK. */
+export type Environment = Omit<ApiEnvironment, "approval">;
 
 /** The path parameters of a repo. Callers can pass a `Repo`, which has more in it. */
 const at = ({ owner, name }: RepoRef) => ({ owner, name });
@@ -42,7 +45,7 @@ export function useRepos(filters: RepoFilters = {}): LoadedList<Repo> {
   return useLoadedList({
     key: [...keys.repos, filters],
     load: (api, signal, next) =>
-      unwrap(api.GET("/repos", { params: { query: { ...filters, ...next } }, signal })),
+      unwrap(api.GET("/repos", { params: { query: { ...given(filters), ...next } }, signal })),
   });
 }
 
@@ -60,7 +63,7 @@ export function useRuns(repo: RepoRef, filters: RunFilters = {}): LoadedList<Run
     load: (api, signal, next) =>
       unwrap(
         api.GET("/repos/{owner}/{name}/runs", {
-          params: { path: at(repo), query: { ...filters, ...next } },
+          params: { path: at(repo), query: { ...given(filters), ...next } },
           signal,
         }),
       ),
@@ -81,7 +84,7 @@ export function useRun(repo: RepoRef, runId: number): Loaded<Run> {
 export function useJobs(
   repo: RepoRef,
   runId: number,
-  { attempt }: { attempt?: number } = {},
+  { attempt }: Optional<{ attempt: number }> = {},
 ): LoadedList<Job> {
   return useLoadedList({
     key: [...keys.run(repo, runId), "jobs", attempt ?? "latest"],
@@ -90,7 +93,7 @@ export function useJobs(
         api.GET("/repos/{owner}/{name}/runs/{runId}/jobs", {
           params: {
             path: { ...at(repo), runId },
-            query: { ...(attempt !== undefined && { attempt }), ...next },
+            query: { ...given({ attempt }), ...next },
           },
           signal,
         }),
@@ -138,14 +141,14 @@ export function useWorkflows(repo: RepoRef): LoadedList<Workflow> {
 export function useWorkflowForm(
   repo: RepoRef,
   workflowId: number,
-  { ref }: { ref?: string } = {},
+  { ref }: Optional<{ ref: string }> = {},
 ): Loaded<WorkflowForm> {
   return useLoaded({
     key: [...keys.workflows(repo), workflowId, "form", ref ?? null],
     load: (api, signal) =>
       unwrap(
         api.GET("/repos/{owner}/{name}/workflows/{workflowId}/form", {
-          params: { path: { ...at(repo), workflowId }, query: ref === undefined ? {} : { ref } },
+          params: { path: { ...at(repo), workflowId }, query: given({ ref }) },
           signal,
         }),
       ),
@@ -169,7 +172,7 @@ export function useDeployments(repo: RepoRef, filters: DeploymentFilters = {}): 
     load: (api, signal, next) =>
       unwrap(
         api.GET("/repos/{owner}/{name}/deployments", {
-          params: { path: at(repo), query: { ...filters, ...next } },
+          params: { path: at(repo), query: { ...given(filters), ...next } },
           signal,
         }),
       ),
@@ -192,7 +195,7 @@ type RunTarget = { repo: RepoRef; runId: number };
 type StartWorkflow = WorkflowTarget & {
   /** A branch or tag. */
   ref: string;
-  inputs?: Record<string, string | number | boolean>;
+  inputs?: Record<string, string | number | boolean> | undefined;
 };
 
 /** Starts a workflow, and returns the ID of the new run. */
@@ -252,7 +255,7 @@ export function useRerun(): Action<RunTarget & RerunBody, void> {
 }
 
 /** Cancels a run. `force` stops a run that ignores a normal cancel. */
-export function useCancelRun(): Action<RunTarget & { force?: boolean }, void> {
+export function useCancelRun(): Action<RunTarget & { force?: boolean | undefined }, void> {
   return useAction(
     "run.cancel",
     (api, { repo, runId, force = false }) =>

@@ -6,13 +6,22 @@ import {
   type Plugin,
   type Repo,
   type Run,
+  RunStatus,
   useRuns,
   useSearchParams,
   useStartWorkflow,
 } from "@github-custom-ui/sdk";
 import { createClient, createRegistry } from "@github-custom-ui/sdk/shell";
 import standard from "@github-custom-ui/standard-pages";
+import {
+  focusManager,
+  onlineManager,
+  QueryClient,
+  QueryClientProvider,
+  useQuery,
+} from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "../src/app.tsx";
 
@@ -84,6 +93,8 @@ beforeEach(() => {
   window.scrollTo = () => {};
 });
 afterEach(() => {
+  focusManager.setFocused(undefined);
+  onlineManager.setOnline(true);
   cleanup();
   vi.restoreAllMocks();
 });
@@ -295,4 +306,136 @@ test("each of several actions at once gets its own result", async () => {
     { ok: false, error: { code: "conflict" } },
     { ok: true, data: { runId: 8 } },
   ]);
+});
+
+test("the sign-in link never leads to another site", async () => {
+  open(`${window.location.origin}//evil.example/a`, [standard], {
+    "GET /session": () => Response.json({ status: "signed_out" }),
+  });
+  const link = await screen.findByRole("link", { name: "Sign in with GitHub" });
+  expect(link.getAttribute("href")).toBe("/auth/sign-in?returnTo=%2Fevil.example%2Fa");
+});
+
+test("a request that failed in a hidden tab is sent again when the person returns", async () => {
+  let reachable = false;
+  const { asked } = open("/", [standard], {
+    "GET /repos": () => (reachable ? page(web) : failure("github_unavailable", 502)),
+  });
+  await screen.findByText("alice");
+  focusManager.setFocused(false);
+  await waitFor(() => expect(asked("GET /repos")).toHaveLength(1));
+  // Long enough for the first repeat, which has to wait for the person.
+  await new Promise((resolve) => setTimeout(resolve, 1200));
+  expect(asked("GET /repos")).toHaveLength(1);
+  reachable = true;
+  focusManager.setFocused(true);
+  expect(await screen.findByRole("link", { name: "acme/web" })).toBeTruthy();
+});
+
+test("data loads once the person is back online", async () => {
+  onlineManager.setOnline(false);
+  const { asked } = open("/", [standard]);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(asked("GET /session")).toHaveLength(0);
+  onlineManager.setOnline(true);
+  expect(await screen.findByRole("link", { name: "acme/web" })).toBeTruthy();
+});
+
+test("a check that was on its way does not undo signing out", async () => {
+  let answer = (_: Response) => {};
+  let checks = 0;
+  open("/", [standard], {
+    "GET /session": () => {
+      checks += 1;
+      if (checks === 1) return Response.json(signedIn);
+      return new Promise<Response>((resolve) => {
+        answer = resolve;
+      });
+    },
+    "DELETE /session": () => new Response(null, { status: 204 }),
+  });
+  await screen.findByText("alice");
+  fireEvent(window, new Event("visibilitychange"));
+  await waitFor(() => expect(checks).toBe(2));
+  fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+  await screen.findByText("You are not signed in.");
+  answer(Response.json(signedIn));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(screen.getByText("You are not signed in.")).toBeTruthy();
+});
+
+test("notices when another tab signs in as someone else", async () => {
+  let session: object = signedIn;
+  open("/", [standard], { "GET /session": () => Response.json(session) });
+  await screen.findByText("alice");
+  session = { ...signedIn, person: { ...alice, id: 2, login: "bob" } };
+  const otherTab = new BroadcastChannel("custom-ui-session");
+  otherTab.postMessage(2);
+  expect(await screen.findByText("bob")).toBeTruthy();
+  otherTab.close();
+});
+
+test("a plugin's own queries never reach the shell's", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const Own = () => <p>{useQuery({ queryKey: ["session"], queryFn: () => "mine" }).data}</p>;
+  const WithProvider = () => {
+    const [client] = useState(() => new QueryClient());
+    return (
+      <QueryClientProvider client={client}>
+        <Own />
+      </QueryClientProvider>
+    );
+  };
+  open("/", [standard, { id: "own", slots: { "home.main": [Own, WithProvider] } }]);
+  expect(await screen.findByText("mine")).toBeTruthy();
+  expect(screen.getByRole("alert").textContent).toContain("own");
+  expect(screen.getByText("alice")).toBeTruthy();
+});
+
+test("a replaced part recovers when its props or the search change", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const Picky = ({ conclusion }: { conclusion: string | null }) => {
+    if (conclusion === null) throw new Error("Not this one");
+    return <p>Fine</p>;
+  };
+  const Page = () => {
+    const [search, change] = useSearchParams();
+    if (search.page === "broken") throw new Error("Not this page");
+    return (
+      <>
+        <RunStatus state="completed" conclusion={search.done ? "success" : null} />
+        <button type="button" onClick={() => change({ done: "yes" })}>
+          Finish
+        </button>
+      </>
+    );
+  };
+  open("/part?page=broken", [
+    { id: "a", pages: [{ path: "/part", title: "Part", component: Page, navigation: true }] },
+    { id: "b", replace: { "run-status": Picky } },
+  ]);
+  expect((await screen.findByRole("alert")).textContent).toContain("“a”");
+  fireEvent.click(screen.getByRole("link", { name: "Part" }));
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("“b”"));
+  fireEvent.click(screen.getByRole("button", { name: "Finish" }));
+  expect(await screen.findByText("Fine")).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("a replacement can fall back to the standard part", async () => {
+  open("/", [
+    standard,
+    { id: "a", slots: { "home.main": [() => <RunStatus state="running" conclusion={null} />] } },
+    {
+      id: "b",
+      replace: {
+        "run-status": (props) => (
+          <b>
+            Now: <RunStatus {...props} />
+          </b>
+        ),
+      },
+    },
+  ]);
+  expect((await screen.findByText("Running")).parentElement?.textContent).toBe("Now: Running");
 });

@@ -13,8 +13,8 @@ export interface SignedIn {
 }
 
 /**
- * The SDK passes its query client along itself. A plugin can then use TanStack Query for its own data,
- * with its own provider, and the SDK's hooks still find theirs.
+ * The SDK passes its query client along itself, not through TanStack Query's provider. A plugin can then use
+ * TanStack Query with a provider of its own, and the SDK's hooks still find this client.
  */
 export interface Data {
   api: ApiClient;

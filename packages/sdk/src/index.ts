@@ -1,13 +1,11 @@
 /** What plugins build on. Approvals are in `@github-custom-ui/sdk/preview`. */
 export type {
   Access,
-  ActionName,
   Artifact,
   Conclusion,
   Deployment,
   DeploymentState,
   Dispatched,
-  Environment,
   GitHubData,
   InputField,
   InputValue,
