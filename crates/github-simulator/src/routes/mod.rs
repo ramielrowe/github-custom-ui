@@ -10,7 +10,7 @@ use crate::Simulator;
 use axum::{
     Json, Router,
     extract::Request,
-    http::{HeaderMap, StatusCode, Uri, header::LINK},
+    http::{HeaderMap, Method, StatusCode, Uri, header::LINK},
     middleware::{self, Next},
     response::{IntoResponse, Response},
 };
@@ -30,7 +30,7 @@ pub fn router(simulator: Simulator) -> Router {
     Router::new().nest("/api", api).merge(web::router()).fallback(unsupported).with_state(simulator)
 }
 
-async fn unsupported(method: axum::http::Method, uri: Uri) -> Failure {
+async fn unsupported(method: Method, uri: Uri) -> Failure {
     Failure::new(
         StatusCode::NOT_IMPLEMENTED,
         format!("The simulated GitHub does not support {method} {uri}"),
@@ -99,6 +99,11 @@ async fn check_headers(headers: HeaderMap, request: Request, next: Next) -> Resp
     if header("x-github-api-version").is_some_and(|version| !API_VERSIONS.contains(&version)) {
         return Failure::new(StatusCode::BAD_REQUEST, "The API version is not supported")
             .into_response();
+    }
+    let has_body =
+        ["content-length", "transfer-encoding"].iter().any(|name| header(name).is_some());
+    if matches!(*request.method(), Method::POST | Method::PUT) && !has_body {
+        return Failure::new(StatusCode::LENGTH_REQUIRED, "Length Required").into_response();
     }
     next.run(request).await
 }

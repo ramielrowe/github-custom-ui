@@ -15,9 +15,9 @@ use crate::{
     error::{ApiError, ApiResult, ErrorCode},
     flights::Flights,
     github::{Auth, GitHubError, TokenError, Tokens, next_page},
-    github_app::GitHubApp,
+    github_app::{GitHubApp, Owner},
 };
-use axum::{extract::FromRequestParts, http::request::Parts};
+use axum::{body::Bytes, extract::FromRequestParts, http::request::Parts};
 use axum_extra::extract::CookieJar;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, TimeDelta, Utc};
@@ -53,6 +53,9 @@ const BAD_REFRESH_TOKEN: &str = "bad_refresh_token";
 /// Each running refresh holds a database connection while it waits for GitHub. This leaves most of
 /// the connections for everything else.
 const MOST_REFRESHES: usize = 4;
+
+/// In bytes. Lists of a hundred large items stay below it.
+const LARGEST_ANSWER: usize = 10 * 1024 * 1024;
 
 /// The hash of a session's cookie.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -247,9 +250,31 @@ impl SignedIn {
         Ok((data, answer.next.clone()))
     }
 
+    /// The path to try instead, when something has moved within the API. A repo that now belongs to
+    /// someone else counts as not found, because this deployment serves one organization.
+    pub async fn moved_to(&self, response: &Response) -> ApiResult<Option<String>> {
+        #[derive(Deserialize)]
+        struct Repo {
+            owner: Owner,
+        }
+        let Some(path) = self.state.github.moved_to(response) else { return Ok(None) };
+        // GitHub names a repo that moved by its ID.
+        if let Some(rest) = path.strip_prefix("/repositories/") {
+            let id = rest.split(['/', '?']).next().unwrap_or_default();
+            let repo = self.send(Method::GET, &format!("/repositories/{id}"), None).await?;
+            let repo: Repo = repo.json().await.map_err(GitHubError::from)?;
+            if !repo.owner.login.eq_ignore_ascii_case(&self.state.settings.organization) {
+                let message = "This repo belongs to someone else now";
+                return Err(ApiError::new(ErrorCode::NotFound, message));
+            }
+        }
+        Ok(Some(path))
+    }
+
     /// Asks GitHub every time, and uses our copy only when GitHub says that it is still right for
     /// this person.
     async fn fetch(&self, mut path: String) -> ApiResult<Arc<Answer>> {
+        let _permit = self.state.limits.request(self.person.id).await;
         for _ in 0..4 {
             let key = (self.id.clone(), path);
             let known = self.state.answers.get(&key);
@@ -258,7 +283,7 @@ impl SignedIn {
             if let Some(known) = known.filter(|_| response.status() == StatusCode::NOT_MODIFIED) {
                 return Ok(known);
             }
-            if let Some(new_path) = self.state.github.moved_to(&response) {
+            if let Some(new_path) = self.moved_to(&response).await? {
                 path = new_path;
                 continue;
             }
@@ -269,13 +294,25 @@ impl SignedIn {
             let etag = response.headers().get(ETAG).and_then(|etag| etag.to_str().ok());
             let etag = etag.map(str::to_owned);
             let next = next_page(response.headers());
-            let body = response.bytes().await.map_err(GitHubError::from)?;
+            let body = read_all(response).await?;
             let answer = Arc::new(Answer { etag, next, body });
             self.state.answers.keep(key, &answer);
             return Ok(answer);
         }
         Err(ApiError::internal("GitHub redirected too many times"))
     }
+}
+
+async fn read_all(mut response: Response) -> ApiResult<Bytes> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(GitHubError::from)? {
+        if body.len() + chunk.len() > LARGEST_ANSWER {
+            let message = "GitHub's answer is too large. Ask for less at once";
+            return Err(ApiError::new(ErrorCode::InvalidRequest, message));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body.into())
 }
 
 /// Gives the person's access token, refreshed if it is about to expire.

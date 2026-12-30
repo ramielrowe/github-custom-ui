@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     audit,
-    error::{ApiResult, ErrorCode},
+    error::{ApiError, ApiResult, ErrorCode},
     extract::{self, Path, Query},
     github::GitHubError,
     sessions::SignedIn,
@@ -125,6 +125,9 @@ impl InputValue {
 pub struct Dispatched {
     pub run_id: u64,
 }
+
+/// The names of branches and inputs are not longer than this.
+const LONGEST_NAME: usize = 255;
 
 #[derive(Deserialize)]
 struct GitHubWorkflow {
@@ -257,6 +260,13 @@ pub async fn dispatch_workflow(
         workflow_run_id: u64,
     }
     let api = RepoApi::new(person, path.owner, path.name)?;
+    // The names go into the record even if GitHub then refuses them, so they cannot be endless.
+    if body.inputs.len() > 25 || body.inputs.keys().any(|name| name.len() > LONGEST_NAME) {
+        return Err(ApiError::new(ErrorCode::InvalidRequest, "These are too many inputs"));
+    }
+    if body.r#ref.len() > LONGEST_NAME {
+        return Err(ApiError::new(ErrorCode::InvalidRequest, "The name of the branch is too long"));
+    }
     let details = json!({
         "workflowId": path.workflow_id,
         "ref": &body.r#ref,
@@ -269,8 +279,21 @@ pub async fn dispatch_workflow(
 
     let repo = api.clone();
     let work = async move {
-        let address = format!("/actions/workflows/{}/dispatches", path.workflow_id);
-        let response = api.send(Method::POST, &address, Some(&request)).await?;
+        let workflow = format!("/actions/workflows/{}", path.workflow_id);
+        let answer =
+            api.send(Method::POST, &format!("{workflow}/dispatches"), Some(&request)).await;
+        let response = match answer {
+            // GitHub gives this for a disabled workflow too.
+            Err(error) if error.code == ErrorCode::InvalidRequest => {
+                let workflow = api.get::<GitHubWorkflow>(&workflow).await;
+                if workflow.is_ok_and(|workflow| !workflow.is_enabled()) {
+                    let message = "This workflow is disabled";
+                    return Err(ApiError::new(ErrorCode::Conflict, message));
+                }
+                return Err(error);
+            }
+            answer => answer?,
+        };
         let started: Started = response.json().await.map_err(GitHubError::from)?;
         Ok(Dispatched { run_id: started.workflow_run_id })
     };

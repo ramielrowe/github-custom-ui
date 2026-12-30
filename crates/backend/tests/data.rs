@@ -50,6 +50,19 @@ struct Backend {
     app_id: u64,
 }
 
+fn settings(github: GitHubUrls, disabled_actions: Vec<ActionName>) -> Settings {
+    Settings {
+        public_url: "https://ci.example.com".parse().unwrap(),
+        webhook_url: None,
+        organization: "acme".to_owned().try_into().unwrap(),
+        team: None,
+        encryption_key: [1; 32],
+        github,
+        frontend: None,
+        disabled_actions,
+    }
+}
+
 /// A backend for one private repo. Alice can write to it, Bob can read it, and Eve does not see it.
 async fn backend(database: &PgPool, disabled_actions: Vec<ActionName>) -> Backend {
     let github = Simulator::start("acme").await;
@@ -61,16 +74,7 @@ async fn backend(database: &PgPool, disabled_actions: Vec<ActionName>) -> Backen
     github.add_repo("web", RepoInput { private: true, access: &access, files: &files });
 
     let url = Url::parse(&github.urls().web).unwrap();
-    let settings = Settings {
-        public_url: "https://ci.example.com".parse().unwrap(),
-        webhook_url: None,
-        organization: "acme".to_owned().try_into().unwrap(),
-        team: None,
-        encryption_key: [1; 32],
-        github: GitHubUrls::simulated(&url, &url),
-        frontend: None,
-        disabled_actions,
-    };
+    let settings = settings(GitHubUrls::simulated(&url, &url), disabled_actions);
     let state = AppState::new(database.clone(), settings);
     let app = github.add_app(AppInput::for_tests("https://ci.example.com/", "http://127.0.0.1:1/"));
     github.install(app.id, "alice", None);
@@ -292,6 +296,12 @@ async fn runs_jobs_logs_and_artifacts(database: PgPool) {
     assert_eq!((&run["attempt"], &run["state"]), (&json!(2), &json!("queued")));
     assert_eq!(run["startedBy"]["login"], "bob");
     assert_eq!(run["attemptStartedBy"]["login"], "alice");
+    assert_eq!(
+        alice
+            .refused("POST", &format!("{repo}/runs/{id}/rerun"), Some(json!({ "jobs": "all" })))
+            .await,
+        "conflict"
+    );
     let first = alice.get(&format!("{repo}/runs/{id}?attempt=1")).await;
     assert_eq!((&first["attempt"], &first["conclusion"]), (&json!(1), &json!("failure")));
     let jobs = alice.get(&format!("{repo}/runs/{id}/jobs?attempt=1")).await;
@@ -385,6 +395,10 @@ async fn environments_and_deployments(database: PgPool) {
         github.finish(github.dispatch("web", DEPLOY, "main", "alice"));
     }
     assert_eq!(count("").await, 22);
+    let deployments = alice.get("/repos/acme/web/deployments").await;
+    let replaced = &deployments["items"][1];
+    assert_eq!(replaced["state"], "inactive");
+    assert!(replaced["runId"].is_u64(), "{replaced}");
 }
 
 #[sqlx::test(migrator = "backend::MIGRATIONS")]
@@ -432,6 +446,8 @@ async fn workflows_and_their_forms(database: PgPool) {
     );
     assert_eq!(alice.send("POST", &format!("{path}/disable"), None).await.0, 204);
     assert_eq!(reason(&alice, &format!("{path}/form")).await, "This workflow is disabled");
+    let dispatch = Some(json!({ "ref": "main" }));
+    assert_eq!(alice.refused("POST", &format!("{path}/dispatch"), dispatch).await, "conflict");
     assert_eq!(alice.send("POST", &format!("{path}/enable"), None).await.0, 204);
     assert_eq!(alice.get(&format!("{path}/form")).await["canStart"]["allowed"], true);
 }
@@ -474,7 +490,14 @@ async fn changes_are_made_as_the_person_and_recorded(database: PgPool) {
     let cancel = format!("{runs}/{run}/cancel");
     assert_eq!(refused(&bob, &cancel, json!({})).await, "forbidden");
     assert_eq!(refused(&alice, &cancel, json!({})).await, "conflict");
-    assert_eq!(refused(&alice, &dispatch, json!({ "ref": "nope" })).await, "invalid_request");
+    // GitHub ignores case, and the record has one form for each repo.
+    let shouted = dispatch.replace("acme/web", "ACME/Web");
+    assert_eq!(refused(&alice, &shouted, json!({ "ref": "nope" })).await, "invalid_request");
+    // Too long to be real, so this does not even get into the record.
+    let long = "x".repeat(300);
+    assert_eq!(refused(&alice, &dispatch, json!({ "ref": long })).await, "invalid_request");
+    let inputs = json!({ "ref": "main", "inputs": { &long: "" } });
+    assert_eq!(refused(&alice, &dispatch, inputs).await, "invalid_request");
     // The job is from another run, so the record would name the wrong one.
     let other = github.dispatch("web", DEPLOY, "main", "alice");
     let rerun = json!({ "jobs": "one", "jobId": job });
@@ -506,6 +529,13 @@ async fn changes_are_made_as_the_person_and_recorded(database: PgPool) {
             record("bob", "run.cancel", cancel.clone(), "forbidden", None),
             record("alice", "run.cancel", cancel, "conflict", None),
             record("alice", "workflow.dispatch", nowhere, "invalid_request", None),
+            record(
+                "alice",
+                "run.rerun",
+                json!({ "runId": other, "jobs": "one", "jobId": job }),
+                "not_found",
+                None
+            ),
         ]
     );
 }
@@ -583,6 +613,8 @@ async fn other_github_data_comes_from_a_list_of_paths(database: PgPool) {
         "/repos/acme/web/branches/%2e%2e",
         "/repos/acme/web/actions/secrets",
         "/repos/acme/web/zipball",
+        "/repos/acme/web%2Factions%2Fsecrets",
+        "/repos/acme/web/deployments/1%2Fx",
         "https://example.com/repos/acme/web",
         "//example.com/repos/acme/web",
         ".example.com/repos/acme/web",
@@ -647,5 +679,85 @@ async fn bad_input_is_refused_in_the_api_error_format(database: PgPool) {
     {
         let path = format!("/approvals{query}");
         assert_eq!(alice.refused("GET", &path, None).await, "not_implemented", "{path}");
+    }
+}
+
+/// Stands in front of the simulated GitHub, where the repo `acme/old` was renamed to `web`, and its
+/// owner may have changed. Jobs ended long ago here.
+async fn with_moved_repo(backend: &Backend, new_owner: &'static str) -> AppState {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (api, web) = (backend.github.urls().api, backend.github.urls().web);
+    let client = reqwest::Client::builder()
+        .user_agent("tests")
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let here = base.clone();
+    let answer = async move |request: Request<Body>| {
+        let (mut parts, body) = request.into_parts();
+        let path = parts.uri.to_string();
+        if let Some(rest) = path.strip_prefix("/repos/acme/old") {
+            let status = if parts.method == "GET" { 301 } else { 307 };
+            let location = format!("{here}/repositories/7{rest}");
+            let answer =
+                axum::http::Response::builder().status(status).header("location", location);
+            return answer.body(Body::from("{}")).unwrap();
+        }
+        let target = path.replace("/repositories/7", "/repos/acme/web");
+        parts.headers.remove("host");
+        let body = to_bytes(body, usize::MAX).await.unwrap();
+        let request = client.request(parts.method, format!("{api}{target}"));
+        let answer = request.headers(parts.headers).body(body).send().await.unwrap();
+        let mut response = axum::http::Response::builder().status(answer.status());
+        if let Some(location) = answer.headers().get("location") {
+            response = response.header("location", location);
+        }
+        let mut text = answer.text().await.unwrap();
+        if path == "/repositories/7" {
+            text = text.replace(r#""login":"acme""#, &format!(r#""login":"{new_owner}""#));
+        }
+        if path.contains("/actions/jobs/") {
+            let mut job: Value = serde_json::from_str(&text).unwrap_or_default();
+            if job.is_object() {
+                job["completed_at"] = json!("2026-01-01T00:00:00Z");
+                text = job.to_string();
+            }
+        }
+        response.body(Body::from(text)).unwrap()
+    };
+    let router = Router::new().fallback(answer);
+    tokio::spawn(async move { axum::serve(listener, router).await });
+
+    let mut urls = GitHubUrls::simulated(&web.parse().unwrap(), &web.parse().unwrap());
+    urls.api = base;
+    AppState::new(backend.state.database.clone(), settings(urls, vec![]))
+}
+
+#[sqlx::test(migrator = "backend::MIGRATIONS")]
+async fn a_repo_that_moved_is_found_only_within_the_organization(database: PgPool) {
+    let backend = backend(&database, vec![]).await;
+    let alice = backend.sign_in("alice").await;
+    let run = backend.github.dispatch("web", DEPLOY, "main", "alice");
+    backend.github.finish(run);
+    let job = backend.github.run(run).latest().jobs[0].id;
+    let (runs, log) =
+        (format!("/repos/acme/old/runs/{run}"), format!("/repos/acme/old/jobs/{job}/log"));
+
+    let renamed = with_moved_repo(&backend, "acme").await;
+    let alice = Person { app: app_of(&renamed), ..alice };
+    assert_eq!(alice.get("/repos/acme/old").await["name"], "web");
+    assert_eq!(alice.get(&runs).await["id"], run);
+    assert_eq!(alice.get(&log).await["status"], "available");
+    backend.github.delete_logs(run);
+    assert_eq!(alice.get(&log).await["status"], "expired");
+    let cancel = format!("{runs}/cancel");
+    assert_eq!(alice.refused("POST", &cancel, Some(json!({}))).await, "conflict");
+
+    let transferred = with_moved_repo(&backend, "other").await;
+    let alice = Person { app: app_of(&transferred), ..alice };
+    for path in ["/repos/acme/old", &runs, &log, "/github?path=/repos/acme/old"] {
+        assert_eq!(alice.refused("GET", path, None).await, "not_found", "{path}");
     }
 }

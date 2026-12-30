@@ -31,7 +31,7 @@ pub async fn change<T: Serialize + Send + 'static>(
     .bind(i64::try_from(person.id).map_err(ApiError::internal)?)
     .bind(person.login.clone())
     .bind(action.text())
-    .bind(repo.repo.full_name())
+    .bind(repo.repo.full_name().to_lowercase())
     .bind(details);
 
     let task = tokio::spawn(async move {

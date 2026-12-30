@@ -4,7 +4,7 @@ use crate::error::{ApiError, ErrorCode};
 use chrono::{DateTime, TimeDelta, Utc};
 use reqwest::{
     Client, Method, Response, StatusCode,
-    header::{HeaderMap, IF_NONE_MATCH, LINK, RANGE},
+    header::{CONTENT_LENGTH, HeaderMap, IF_NONE_MATCH, LINK, RANGE},
     redirect::Policy,
 };
 use serde::{Deserialize, de::DeserializeOwned};
@@ -178,7 +178,7 @@ impl GitHub {
         assert!(path.starts_with('/'), "a path starts with a slash");
         let mut request = self
             .http
-            .request(method, format!("{}{path}", self.urls.api))
+            .request(method.clone(), format!("{}{path}", self.urls.api))
             .header("accept", "application/vnd.github+json")
             .header("x-github-api-version", API_VERSION);
         request = match auth {
@@ -186,9 +186,12 @@ impl GitHub {
             Auth::Bearer(token) => request.bearer_auth(token),
             Auth::Client(id, secret) => request.basic_auth(id, Some(secret)),
         };
-        if let Some(body) = body {
-            request = request.json(body);
-        }
+        request = match body {
+            Some(body) => request.json(body),
+            // Without this, a server may refuse a change that has no body.
+            None if method != Method::GET => request.header(CONTENT_LENGTH, 0),
+            None => request,
+        };
         if let Some(etag) = etag {
             request = request.header(IF_NONE_MATCH, etag);
         }

@@ -13,7 +13,7 @@ use url::form_urlencoded;
 use utoipa::{IntoParams, ToSchema};
 
 /// What `/github` can read, besides being limited to the organization. `*` stands for one part of the
-/// path, and `**` for all the rest.
+/// path, `{ref}` for one that can have encoded slashes in it, and `**` for all the rest.
 ///
 /// An address that answers with a file, a redirect or a token does not belong here.
 const ALLOWED: &[&str] = &[
@@ -21,24 +21,23 @@ const ALLOWED: &[&str] = &[
     "/orgs/{org}/teams",
     "/orgs/{org}/teams/*/members",
     "/repos/{org}/*",
-    "/repos/{org}/*/actions/runs/*/timing",
     "/repos/{org}/*/branches",
-    "/repos/{org}/*/branches/*",
+    "/repos/{org}/*/branches/{ref}",
     "/repos/{org}/*/commits",
-    "/repos/{org}/*/commits/*",
-    "/repos/{org}/*/compare/*",
+    "/repos/{org}/*/commits/{ref}",
+    "/repos/{org}/*/compare/{ref}",
     "/repos/{org}/*/contents",
     "/repos/{org}/*/contents/**",
     "/repos/{org}/*/contributors",
     "/repos/{org}/*/deployments/*",
     "/repos/{org}/*/deployments/*/statuses",
-    "/repos/{org}/*/environments/*",
-    "/repos/{org}/*/environments/*/deployment-branch-policies",
+    "/repos/{org}/*/environments/{ref}",
+    "/repos/{org}/*/environments/{ref}/deployment-branch-policies",
     "/repos/{org}/*/languages",
     "/repos/{org}/*/readme",
     "/repos/{org}/*/releases",
     "/repos/{org}/*/releases/*",
-    "/repos/{org}/*/releases/tags/*",
+    "/repos/{org}/*/releases/tags/{ref}",
     "/repos/{org}/*/tags",
     "/repos/{org}/*/topics",
 ];
@@ -84,7 +83,9 @@ fn fits(pattern: &str, parts: &[String], state: &AppState) -> bool {
         }
         let Some(part) = parts.next() else { return false };
         let fits = match wanted {
-            "*" => true,
+            // GitHub could decode a slash, and then take this for a longer path.
+            "*" => !part.contains('/'),
+            "{ref}" => true,
             "{org}" => is_served(state, part),
             wanted => part == wanted,
         };

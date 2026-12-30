@@ -3,7 +3,9 @@
 use crate::api::workflows::{InputField, WorkflowInput};
 use indexmap::IndexMap;
 use serde::{Deserialize, Deserializer};
-use serde_json::Value;
+use serde_json::{Value, json};
+
+const LARGEST_FORM: usize = 1024 * 1024;
 
 #[derive(Deserialize)]
 struct File {
@@ -31,14 +33,27 @@ fn present<'de, D: Deserializer<'de>>(
 #[derive(Default, Deserialize)]
 struct Dispatch {
     /// In the order of the file, because the form shows them that way.
-    inputs: Option<IndexMap<String, Option<Input>>>,
+    inputs: Option<IndexMap<Name, Option<Input>>>,
+}
+
+/// GitHub also accepts a name such as `1`, which YAML reads as a number.
+#[derive(PartialEq, Eq, Hash, Deserialize)]
+#[serde(try_from = "Value")]
+struct Name(String);
+
+impl TryFrom<Value> for Name {
+    type Error = &'static str;
+
+    fn try_from(name: Value) -> Result<Self, Self::Error> {
+        as_text(name).map(Self).ok_or("an input has no name")
+    }
 }
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Input {
-    description: Option<String>,
-    required: Option<bool>,
+    description: Value,
+    required: Value,
     r#type: Option<String>,
     default: Value,
     options: Option<Vec<Value>>,
@@ -54,7 +69,10 @@ pub enum Problem {
 
 /// The inputs that the workflow asks for when someone starts it.
 pub fn inputs(text: &str) -> Result<Vec<WorkflowInput>, Problem> {
-    let file: File = serde_saphyr::from_str(text).map_err(|_| Problem::Invalid)?;
+    // Like GitHub, this takes only `true` and `false` as booleans, and `yes` or `on` as text.
+    let options = serde_saphyr::options! { strict_booleans: true };
+    let file: File =
+        serde_saphyr::from_str_with_options(text, options).map_err(|_| Problem::Invalid)?;
     let by_hand = |event: &str| event == "workflow_dispatch";
     let dispatch = match file.on {
         Triggers::One(event) => by_hand(&event).then(Dispatch::default),
@@ -66,7 +84,15 @@ pub fn inputs(text: &str) -> Result<Vec<WorkflowInput>, Problem> {
         }
     };
     let inputs = dispatch.ok_or(Problem::NoTrigger)?.inputs.unwrap_or_default();
-    Ok(inputs.into_iter().map(|(name, input)| input.unwrap_or_default().describe(name)).collect())
+    let inputs: Vec<_> = inputs
+        .into_iter()
+        .map(|(name, input)| input.unwrap_or_default().describe(name.0))
+        .collect();
+    // References inside a file can make a small one very large.
+    if json!(inputs).to_string().len() > LARGEST_FORM {
+        return Err(Problem::Invalid);
+    }
+    Ok(inputs)
 }
 
 /// GitHub passes every value on as text.
@@ -74,6 +100,8 @@ fn as_text(value: Value) -> Option<String> {
     match value {
         Value::Null => None,
         Value::String(text) => Some(text),
+        // Without a `.0` at the end.
+        Value::Number(number) if number.is_f64() => number.as_f64().map(|float| float.to_string()),
         other => Some(other.to_string()),
     }
 }
@@ -95,8 +123,8 @@ impl Input {
         };
         WorkflowInput {
             name,
-            description: self.description,
-            required: self.required.unwrap_or_default(),
+            description: as_text(self.description),
+            required: as_text(self.required).as_deref() == Some("true"),
             field,
         }
     }
@@ -105,7 +133,6 @@ impl Input {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn inputs_keep_their_order_and_kind() {
@@ -153,6 +180,42 @@ jobs: {}
                 },
             ])
         );
+    }
+
+    #[test]
+    fn unusual_values_are_read_like_github_reads_them() {
+        let file = "
+on:
+  workflow_dispatch:
+    inputs:
+      1: { description: 5, required: 'true', type: choice, options: [yes, no, 1e3], default: yes }
+      two: { description: on, default: 007 }
+";
+        assert_eq!(
+            json!(inputs(file).unwrap()),
+            json!([
+                {
+                    "name": "1", "description": "5", "required": true,
+                    "field": {
+                        "type": "choice", "options": ["yes", "no", "1000"], "default": "yes",
+                    },
+                },
+                {
+                    "name": "two", "description": "on", "required": false,
+                    "field": { "type": "string", "default": "7" },
+                },
+            ])
+        );
+    }
+
+    #[test]
+    fn a_small_file_cannot_make_a_huge_form() {
+        let text = "x".repeat(20_000);
+        let mut file = format!("text: &text {text}\non:\n  workflow_dispatch:\n    inputs:\n");
+        for number in 0..100 {
+            file += &format!("      i{number}: {{ description: *text }}\n");
+        }
+        assert!(matches!(inputs(&file), Err(Problem::Invalid)));
     }
 
     #[test]

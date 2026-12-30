@@ -13,6 +13,7 @@ pub mod frontend;
 pub mod github;
 pub mod github_app;
 mod health;
+mod limits;
 pub mod sessions;
 mod vault;
 mod workflow_file;
@@ -22,6 +23,7 @@ use auth::SignInLimit;
 use axum::{Router, extract::Request, routing::get};
 use config::Settings;
 use github::GitHub;
+use limits::Limits;
 use sessions::{AccessChecks, Refreshes};
 use sqlx::{PgPool, migrate::Migrator};
 use std::sync::Arc;
@@ -43,6 +45,7 @@ pub struct AppState {
     access_checks: AccessChecks,
     sign_ins: SignInLimit,
     answers: Answers,
+    limits: Limits,
 }
 
 impl AppState {
@@ -56,6 +59,7 @@ impl AppState {
             access_checks: AccessChecks::default(),
             sign_ins: SignInLimit::default(),
             answers: Answers::default(),
+            limits: Limits::default(),
         }
     }
 

@@ -110,7 +110,7 @@ impl RepoApi {
         for _ in 0..4 {
             let response = self.person.send(Method::GET, &path, None).await?;
             // A renamed repo leads to another path of the API first.
-            if let Some(new_path) = self.person.state.github.moved_to(&response) {
+            if let Some(new_path) = self.person.moved_to(&response).await? {
                 path = new_path;
                 continue;
             }

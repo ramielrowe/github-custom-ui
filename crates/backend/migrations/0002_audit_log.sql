@@ -7,7 +7,7 @@ create table audit_log (
     person_login text not null,
     -- Such as `run.cancel`, as in the API.
     action text not null,
-    -- `owner/name`
+    -- `owner/name` in lower case, because GitHub ignores case here.
     repo text not null,
     -- What the action was about, such as the run.
     details jsonb not null,

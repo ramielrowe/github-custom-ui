@@ -1,6 +1,7 @@
 use super::{
     common::{Link, Name, Page, PageQuery, Person, RepoRef, Sha},
     repo_api::RepoApi,
+    repos::{Access, read_repo},
     session::ActionName,
 };
 use crate::{
@@ -540,7 +541,10 @@ pub async fn get_job_log(person: SignedIn, Path(path): Path<JobPath>) -> ApiResu
         return Ok(Json(JobLog::NeverRan));
     }
     let end = match api.location(&format!("/actions/jobs/{}/logs", path.job_id)).await {
-        Ok(address) => api.person.state.github.download_end(&address, LONGEST_LOG).await?,
+        Ok(address) => {
+            let _permit = api.person.state.limits.download().await;
+            api.person.state.github.download_end(&address, LONGEST_LOG).await?
+        }
         Err(error) if error.code == ErrorCode::NotFound => None,
         Err(error) => return Err(error),
     };
@@ -573,28 +577,50 @@ pub async fn rerun_run(
 ) -> ApiResult<StatusCode> {
     let api = RepoApi::new(person, path.owner, path.name)?;
     let run_id = path.run_id;
-    let (address, details) = match body {
-        RerunBody::All {} => {
-            (format!("/actions/runs/{run_id}/rerun"), json!({ "runId": run_id, "jobs": "all" }))
-        }
+    let (address, job_id, details) = match body {
+        RerunBody::All {} => (
+            format!("/actions/runs/{run_id}/rerun"),
+            None,
+            json!({ "runId": run_id, "jobs": "all" }),
+        ),
         RerunBody::Failed {} => (
             format!("/actions/runs/{run_id}/rerun-failed-jobs"),
+            None,
             json!({ "runId": run_id, "jobs": "failed" }),
         ),
-        RerunBody::One { job_id } => {
+        RerunBody::One { job_id } => (
+            format!("/actions/jobs/{job_id}/rerun"),
+            Some(job_id),
+            json!({ "runId": run_id, "jobs": "one", "jobId": job_id }),
+        ),
+    };
+    let repo = api.clone();
+    let work = async move {
+        if let Some(job_id) = job_id {
             // GitHub looks only at the job, so the run that we record has to be the right one.
             let job: GitHubJob = api.get(&format!("/actions/jobs/{job_id}")).await?;
             if job.run_id != run_id {
                 let message = "This run has no such job";
                 return Err(ApiError::new(ErrorCode::NotFound, message));
             }
-            (
-                format!("/actions/jobs/{job_id}/rerun"),
-                json!({ "runId": run_id, "jobs": "one", "jobId": job_id }),
-            )
+        }
+        match api.send(Method::POST, &address, None).await {
+            // GitHub gives this for a run that is still going too.
+            Err(error) if error.code == ErrorCode::Forbidden => {
+                let run = api.get::<GitHubRun>(&format!("/actions/runs/{run_id}")).await;
+                let access = read_repo(&api).await.map(|repo| repo.access);
+                let going = run.is_ok_and(|run| run.progress.convert().0 != RunState::Completed);
+                if going && access.is_ok_and(|access| access >= Access::Write) {
+                    let message = "This run has not ended yet";
+                    return Err(ApiError::new(ErrorCode::Conflict, message));
+                }
+                Err(error)
+            }
+            answer => answer.map(drop),
         }
     };
-    change(api, ActionName::RunRerun, details, Method::POST, address).await
+    audit::change(&repo, ActionName::RunRerun, details, work).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[utoipa::path(
