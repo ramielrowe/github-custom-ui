@@ -3,7 +3,8 @@
 A self-hosted, customizable interface for GitHub Actions, deployments and environments. People sign in
 with GitHub and act as themselves. Teams add their own React pages and components as a plugin.
 
-**Status:** the foundation only. The backend answers "signed out" and "not implemented".
+**Status:** the foundation, and the frontend with its plugin system. The backend answers "signed out" and
+"not implemented".
 
 ## Run it
 
@@ -29,10 +30,18 @@ Changes to the frontend show at once. Changes to the Rust code restart its servi
 | `crates/github-simulator` | A simulated GitHub for tests and local development                                |
 | `openapi.json`            | The API description, generated from the backend                                   |
 | `packages/sdk`            | What plugins and pages build on. Its API types are generated from `openapi.json`. |
-| `packages/shell`          | The frontend, in React                                                            |
+| `packages/standard-pages` | The standard pages, which are a plugin too                                        |
+| `packages/shell`          | The frontend that runs the plugins, in React                                      |
+| `examples/release-board`  | A sample plugin                                                                   |
+| `custom-ui.json`          | Which plugins are built into the frontend                                         |
 
 The API is defined once, in Rust. After changing it, run `npm run generate` and commit the result. The
 checks fail if you forget.
+
+## Customize it
+
+Teams write plugins that add pages, add to the standard pages, or replace parts of them. See
+[Write a plugin](docs/plugins.md).
 
 ## Check a change
 

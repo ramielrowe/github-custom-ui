@@ -1,40 +1,298 @@
 // @vitest-environment jsdom
-import { createClient, type Session } from "@github-custom-ui/sdk";
-import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, expect, test } from "vitest";
+import releaseBoard from "@github-custom-ui/example-release-board";
+import {
+  definePage,
+  definePlugin,
+  type Plugin,
+  type Repo,
+  type Run,
+  useRuns,
+  useSearchParams,
+  useStartWorkflow,
+} from "@github-custom-ui/sdk";
+import { createClient, createRegistry } from "@github-custom-ui/sdk/shell";
+import standard from "@github-custom-ui/standard-pages";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "../src/app.tsx";
 
-window.scrollTo = () => {};
-afterEach(cleanup);
+const alice = { id: 1, login: "alice", avatarUrl: "https://avatars.githubusercontent.com/u/1" };
+const signedIn = { status: "signed_in", person: alice, organization: "acme", disabledActions: [] };
+const web: Repo = {
+  id: 1,
+  owner: "acme",
+  name: "web",
+  access: "write",
+  archived: false,
+  defaultBranch: "main",
+  private: true,
+  url: "https://github.com/acme/web",
+};
+const run: Run = {
+  id: 7,
+  repo: { owner: "acme", name: "web" },
+  title: "Deploy",
+  state: "completed",
+  conclusion: "failure",
+  attempt: 1,
+  attemptStartedBy: alice,
+  startedBy: alice,
+  branch: "main",
+  createdAt: "2026-12-30T12:00:00Z",
+  startedAt: "2026-12-30T12:00:00Z",
+  completedAt: "2026-12-30T12:01:00Z",
+  event: "push",
+  number: 1,
+  sha: "0123456789012345678901234567890123456789",
+  url: "https://github.com/acme/web/actions/runs/7",
+  workflowId: 3,
+  workflowName: "Deploy",
+};
 
-function open(answer: (request: Request) => Response) {
-  render(<App api={createClient(async (input) => answer(input as Request))} />);
+const page = (...items: unknown[]) => Response.json({ items, nextCursor: null });
+const failure = (code: string, status: number) =>
+  Response.json({ error: { code, message: `Because of ${code}`, retryAt: null } }, { status });
+
+type Backend = Record<string, (request: Request) => Response | Promise<Response>>;
+
+/** Opens the app at an address. The backend answers by method and path, and records what it was asked. */
+function open(address: string, plugins: Plugin[], answers: Backend = {}) {
+  window.history.replaceState(null, "", address);
+  const backend: Backend = {
+    "GET /session": () => Response.json(signedIn),
+    "GET /repos": () => page(web),
+    "GET /repos/acme/web/runs": () => page(run),
+    "GET /repos/acme/web/deployments": () => page(),
+    ...answers,
+  };
+  const requests: Request[] = [];
+  const api = createClient(async (input) => {
+    const request = input as Request;
+    requests.push(request.clone());
+    const name = `${request.method} ${new URL(request.url).pathname.replace("/api/v1", "")}`;
+    return backend[name]?.(request) ?? failure("not_implemented", 501);
+  });
+  render(<App api={api} registry={createRegistry(plugins)} />);
+  const asked = (name: string) =>
+    requests.filter(
+      ({ method, url }) => `${method} ${new URL(url).pathname.replace("/api/v1", "")}` === name,
+    );
+  return { asked };
 }
 
-test("asks the backend who is signed in", async () => {
-  const requests: Request[] = [];
-  open((request) => {
-    requests.push(request);
-    return Response.json({ status: "signed_out" } satisfies Session);
-  });
-  expect(await screen.findByText("You are not signed in.")).toBeTruthy();
-  expect(requests.map((request) => new URL(request.url).pathname)).toEqual(["/api/v1/session"]);
-  expect(requests[0]?.headers.has("x-custom-ui")).toBe(true);
+beforeEach(() => {
+  window.scrollTo = () => {};
+});
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
 });
 
-test("greets the signed-in person", async () => {
-  const session: Session = {
-    status: "signed_in",
-    person: { id: 1, login: "alice", avatarUrl: "https://example.com/a.png" },
-    organization: "acme",
-    disabledActions: [],
-  };
-  open(() => Response.json(session));
-  expect(await screen.findByText("Signed in as alice.")).toBeTruthy();
+test("offers to sign in, and to come back to the same page", async () => {
+  const { asked } = open("/releases?a=b", [standard], {
+    "GET /session": () => Response.json({ status: "signed_out" }),
+  });
+  const link = await screen.findByRole("link", { name: "Sign in with GitHub" });
+  expect(link.getAttribute("href")).toBe("/auth/sign-in?returnTo=%2Freleases%3Fa%3Db");
+  expect(asked("GET /session")[0]?.headers.has("x-custom-ui")).toBe(true);
+  expect(asked("GET /repos")).toEqual([]);
 });
 
 test("says when the backend fails", async () => {
-  const error = { code: "internal", message: "Something went wrong", retryAt: null };
-  open(() => Response.json({ error }, { status: 500 }));
-  expect((await screen.findByRole("alert")).textContent).toBe("The backend cannot be reached.");
+  open("/", [standard], { "GET /session": () => failure("internal", 500) });
+  expect((await screen.findByRole("alert")).textContent).toBe("Because of internal");
+});
+
+test("shows the standard pages", async () => {
+  open("/", [standard]);
+  expect((await screen.findByRole("link", { name: "acme/web" })).getAttribute("href")).toBe(web.url);
+  expect(document.title).toBe("Home · GitHub Custom UI");
+  expect(screen.getByText("alice")).toBeTruthy();
+});
+
+test("a plugin adds a page, fills a slot and replaces a page", async () => {
+  const { asked } = open("/", [standard, releaseBoard]);
+  expect(await screen.findByRole("heading", { name: "Hello alice" })).toBeTruthy();
+  expect(screen.queryByRole("heading", { name: "Repos" })).toBeNull();
+  expect(screen.getByRole("banner").textContent).toContain("acme");
+
+  fireEvent.click(screen.getByRole("link", { name: "Releases" }));
+  expect(await screen.findByText("Failed")).toBeTruthy();
+  expect(screen.getByRole("link", { name: "Releases" }).getAttribute("aria-current")).toBe("page");
+
+  fireEvent.click(screen.getByRole("link", { name: "web" }));
+  expect(await screen.findByRole("heading", { name: "acme/web" })).toBeTruthy();
+  expect(window.location.pathname).toBe("/releases/acme/web");
+  expect(asked("GET /repos/acme/web/runs")).toHaveLength(1);
+});
+
+test("an action is sent, and the data it changed is loaded again", async () => {
+  const { asked } = open("/releases/acme/web", [releaseBoard], {
+    "POST /repos/acme/web/runs/7/rerun": () => new Response(null, { status: 204 }),
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Run again" }));
+  await waitFor(() => expect(asked("GET /repos/acme/web/runs")).toHaveLength(2));
+  const [sent] = asked("POST /repos/acme/web/runs/7/rerun");
+  expect(await sent?.json()).toEqual({ jobs: "all" });
+});
+
+test("an action that fails says why", async () => {
+  open("/releases/acme/web", [releaseBoard], {
+    "POST /repos/acme/web/runs/7/rerun": () => failure("forbidden", 403),
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Run again" }));
+  expect((await screen.findByRole("alert")).textContent).toBe("Because of forbidden");
+});
+
+test("plugins know which actions the operator switched off", async () => {
+  open("/releases/acme/web", [releaseBoard], {
+    "GET /session": () => Response.json({ ...signedIn, disabledActions: ["run.rerun"] }),
+  });
+  expect(await screen.findByText("Failed")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Run again" })).toBeNull();
+});
+
+test("a broken plugin leaves the rest of the page alone", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const broken = definePlugin({
+    id: "broken",
+    slots: {
+      "home.main": [
+        () => {
+          throw new Error("Broken");
+        },
+        () => <p>Still here</p>,
+      ],
+    },
+  });
+  open("/", [standard, broken]);
+  expect((await screen.findByRole("alert")).textContent).toContain("broken");
+  expect(screen.getByText("Still here")).toBeTruthy();
+  expect(await screen.findByRole("link", { name: "acme/web" })).toBeTruthy();
+});
+
+test("a page that failed works again for another address", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const picky = definePlugin({
+    id: "picky",
+    pages: [
+      definePage({
+        path: "/number/$n",
+        title: "Number",
+        component: ({ params }) => {
+          if (params.n === "1") throw new Error("Not this one");
+          return <p>Number {params.n}</p>;
+        },
+      }),
+    ],
+  });
+  open("/number/2", [picky]);
+  expect(await screen.findByText("Number 2")).toBeTruthy();
+  window.history.pushState(null, "", "/number/1");
+  fireEvent.popState(window);
+  expect(await screen.findByRole("alert")).toBeTruthy();
+  window.history.back();
+  expect(await screen.findByText("Number 2")).toBeTruthy();
+});
+
+test("signing out hides the data, and the next person starts without it", async () => {
+  let session: object = signedIn;
+  const { asked } = open("/", [standard], {
+    "GET /session": () => Response.json(session),
+    "DELETE /session": () => new Response(null, { status: 204 }),
+    "GET /repos": () => (session === signedIn ? page(web) : new Promise<Response>(() => {})),
+  });
+  await screen.findByRole("link", { name: "acme/web" });
+
+  // Someone else signed in, in another tab.
+  session = { ...signedIn, person: { ...alice, id: 2, login: "bob" } };
+  fireEvent(window, new Event("visibilitychange"));
+  expect(await screen.findByText("bob")).toBeTruthy();
+  expect(screen.queryByRole("link", { name: "acme/web" })).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+  expect(await screen.findByText("You are not signed in.")).toBeTruthy();
+  expect(asked("DELETE /session")).toHaveLength(1);
+});
+
+test("asks to sign in again when the session has ended", async () => {
+  let session: object = signedIn;
+  open("/", [standard], {
+    "GET /session": () => Response.json(session),
+    "GET /repos": () => {
+      session = { status: "signed_out" };
+      return failure("not_signed_in", 401);
+    },
+  });
+  expect(await screen.findByText("You are not signed in.")).toBeTruthy();
+});
+
+test("a list grows by its next part, with the same filters", async () => {
+  const Runs = () => {
+    const runs = useRuns(web, { branch: "main" });
+    return (
+      <button type="button" onClick={runs.loadMore}>
+        {runs.data?.map(({ title }) => title).join()} {String(runs.hasMore)}
+      </button>
+    );
+  };
+  const { asked } = open(
+    "/list",
+    [{ id: "list", pages: [{ path: "/list", title: "List", component: Runs }] }],
+    {
+      "GET /repos/acme/web/runs": ({ url }) =>
+        new URL(url).searchParams.has("cursor")
+          ? page({ ...run, title: "Second" })
+          : Response.json({ items: [{ ...run, title: "First" }], nextCursor: "next" }),
+    },
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "First true" }));
+  expect(await screen.findByRole("button", { name: "First,Second false" })).toBeTruthy();
+  expect(asked("GET /repos/acme/web/runs").map(({ url }) => new URL(url).search)).toEqual([
+    "?branch=main",
+    "?branch=main&cursor=next",
+  ]);
+});
+
+test("search parameters stay text", async () => {
+  const Filter = () => {
+    const [search, change] = useSearchParams();
+    return (
+      <button type="button" onClick={() => change({ branch: "true", page: undefined })}>
+        {JSON.stringify(search)}
+      </button>
+    );
+  };
+  open("/filter?branch=1&page=2", [
+    { id: "filter", pages: [{ path: "/filter", title: "Filter", component: Filter }] },
+  ]);
+  fireEvent.click(await screen.findByRole("button", { name: '{"branch":"1","page":"2"}' }));
+  expect(await screen.findByRole("button", { name: '{"branch":"true"}' })).toBeTruthy();
+  expect(window.location.search).toBe("?branch=true");
+});
+
+test("each of several actions at once gets its own result", async () => {
+  const results: unknown[] = [];
+  const Start = () => {
+    const start = useStartWorkflow();
+    const all = async () => {
+      const started = [1, 2].map((workflowId) => start.run({ repo: web, workflowId, ref: "main" }));
+      results.push(...(await Promise.all(started)));
+    };
+    return (
+      <button type="button" onClick={all}>
+        Start all
+      </button>
+    );
+  };
+  open("/start", [{ id: "start", pages: [{ path: "/start", title: "Start", component: Start }] }], {
+    "POST /repos/acme/web/workflows/1/dispatch": () => failure("conflict", 409),
+    "POST /repos/acme/web/workflows/2/dispatch": () => Response.json({ runId: 8 }),
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Start all" }));
+  await waitFor(() => expect(results).toHaveLength(2));
+  expect(results).toMatchObject([
+    { ok: false, error: { code: "conflict" } },
+    { ok: true, data: { runId: 8 } },
+  ]);
 });

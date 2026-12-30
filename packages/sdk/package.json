@@ -3,15 +3,25 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "exports": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./preview": "./src/preview.ts",
+    "./shell": "./src/shell.ts"
+  },
   "scripts": {
     "generate": "openapi-typescript ../../openapi.json --output src/api.generated.ts --root-types --root-types-no-schema-prefix",
     "typecheck": "npm run generate -- --check && tsc -p ."
   },
   "dependencies": {
+    "@tanstack/react-query": "^5.109.0",
+    "@tanstack/react-router": "^1.172.1",
     "openapi-fetch": "^0.17.0"
   },
+  "peerDependencies": {
+    "react": "^19.3.1"
+  },
   "devDependencies": {
+    "@types/react": "^19.3.4",
     "openapi-typescript": "^7.13.0"
   }
 }
