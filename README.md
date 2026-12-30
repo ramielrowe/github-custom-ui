@@ -51,11 +51,16 @@ Open the setup link from the log, and follow the steps. GitHub creates an app th
 organization. Only you decide which repos it can see.
 
 GitHub also has to reach your computer, to tell it when something changes. So this opens a tunnel through a
-free service from Cloudflare. You need no account for it. Only messages from GitHub get through the tunnel.
-The page itself stays on your own computer.
+free service from Cloudflare. You need no account for it. The tunnel leads only to the place where the
+server takes these messages. The server checks that each one really comes from GitHub. The page itself stays
+on your own computer.
 
 The tunnel gets a new address each time you start everything. That is fine, because the server tells GitHub
 about it. You don't have to do the setup again.
+
+Sometimes the tunnel does not open. The server then waits for a minute, writes a warning to the log, and
+starts without it. If you see this warning before the setup, please stop everything and start it again. The
+app on GitHub only gets these messages if the tunnel was there during the setup.
 
 If you did the setup before the tunnel was part of this project, please do it once more. How that works is
 below, where it says what to do if you lose the key. You can keep your key.
@@ -112,7 +117,9 @@ server once with the word `forget-app`. In the setup for the real GitHub, the co
 docker compose -f compose.yaml -f compose.github.yaml run --rm backend cargo run -p backend forget-app
 ```
 
-After that, start the server as usual, and open the setup link from the log.
+After that, start the server as usual, and open the setup link from the log. If you don't want to start it
+again, run the same command with `down` at the end, instead of `run` and what follows. This also closes the
+tunnel.
 
 ## Find your way around
 
