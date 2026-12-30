@@ -8,7 +8,7 @@ use crate::{
     access::{self, Access},
     error::ApiError,
     extract::Query,
-    github::{Auth, TokenError},
+    github::{Auth, TokenError, Tokens},
     github_app::GitHubApp,
     sessions::{self, Account},
 };
@@ -91,7 +91,9 @@ pub async fn callback(
     query: Query<CallbackQuery>,
 ) -> (CookieJar, Result<Redirect, Problem>) {
     let (jar, trip) = trips::finish(&state, jar, &query.0.state);
-    match finish(&state, &jar, query.0, trip).await {
+    // In its own task, so that a new token is not forgotten halfway when the browser goes away.
+    let finish = tokio::spawn(finish(state.clone(), jar.clone(), query.0, trip));
+    match finish.await.unwrap_or_else(|panic| Err(ApiError::internal(panic).into())) {
         Ok((session, redirect)) => (cookies::set_session(&state, jar, session), Ok(redirect)),
         Err(problem) => (jar, Err(problem)),
     }
@@ -99,8 +101,8 @@ pub async fn callback(
 
 /// Gives the text for the session's cookie, and where to go.
 async fn finish(
-    state: &AppState,
-    jar: &CookieJar,
+    state: AppState,
+    jar: CookieJar,
     query: CallbackQuery,
     trip: Option<Trip>,
 ) -> Result<(String, Redirect), Problem> {
@@ -111,31 +113,43 @@ async fn finish(
         return Err(refused(query.error.as_deref().unwrap_or("no code")));
     };
 
-    let app = GitHubApp::load(state).await?.ok_or_else(ApiError::not_signed_in)?;
+    let app = GitHubApp::load(&state).await?.ok_or_else(ApiError::not_signed_in)?;
     let form =
-        [("code", &*code), ("code_verifier", &verifier), ("redirect_uri", &callback_url(state))];
+        [("code", &*code), ("code_verifier", &verifier), ("redirect_uri", &callback_url(&state))];
     state.sign_ins.count()?;
-    let tokens = app.exchange(state, &form).await.map_err(|error| match error {
+    let tokens = app.exchange(&state, &form).await.map_err(|error| match error {
         TokenError::Refused(code) => refused(&code),
         TokenError::GitHub(error) => ApiError::from(error).into(),
     })?;
 
+    let token = tokens.access_token.clone();
+    let session = start_session(&state, &jar, &app, tokens).await;
+    if session.is_err() {
+        app.revoke(&state, &token).await;
+    }
+    Ok((session?, Redirect::to(&return_to)))
+}
+
+async fn start_session(
+    state: &AppState,
+    jar: &CookieJar,
+    app: &GitHubApp,
+    tokens: Tokens,
+) -> Result<String, Problem> {
     let person: Account = state
         .github
         .get(Auth::Bearer(&tokens.access_token), "/user")
         .await
         .map_err(ApiError::from)?;
     // Nothing about the person is saved before this.
-    let access = access::check(state, &app, &tokens.access_token).await.map_err(ApiError::from);
-    if !matches!(access, Ok(Access::Allowed)) {
-        app.revoke(state, &tokens.access_token).await;
-        return Err(no_access(state, &person.login, access?));
+    let access = access::check(state, app, &tokens.access_token).await.map_err(ApiError::from)?;
+    if access != Access::Allowed {
+        return Err(no_access(state, &person.login, access));
     }
 
     // The session that this browser had before would otherwise stay open without anyone using it.
     sessions::end(state, jar).await?;
-    let session = sessions::create(state, &app, person, tokens).await?;
-    Ok((session, Redirect::to(&return_to)))
+    Ok(sessions::create(state, app, person, tokens).await?)
 }
 
 /// GitHub allows an app 2,000 token requests an hour. Anyone can cause one here, with a code that they

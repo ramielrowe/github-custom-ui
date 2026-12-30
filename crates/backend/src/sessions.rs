@@ -37,8 +37,11 @@ const REFRESH_EARLY: TimeDelta = TimeDelta::minutes(5);
 /// How long a request waits for GitHub when it can also go on without the answer.
 const PATIENCE: Duration = Duration::from_secs(2);
 
-/// Someone who leaves the organization or the team gets signed out within this time.
+/// Someone who leaves the organization or the team gets signed out within this time, if GitHub answers.
 const CHECK_ACCESS_EVERY: TimeDelta = TimeDelta::minutes(10);
+
+/// The pause after a check to which GitHub gave no answer.
+const RETRY_CHECK_AFTER: TimeDelta = TimeDelta::minutes(1);
 
 /// While GitHub cannot say whether someone still has access, they can stay for this long.
 const TRUST_LAST_CHECK: TimeDelta = TimeDelta::hours(1);
@@ -86,12 +89,12 @@ struct Row {
     content: Vec<u8>,
     access_expires_at: Option<DateTime<Utc>>,
     checked_at: DateTime<Utc>,
+    next_check_at: DateTime<Utc>,
 }
 
 struct Saved {
     content: Content,
     access_expires_at: Option<DateTime<Utc>>,
-    checked_at: DateTime<Utc>,
 }
 
 impl Saved {
@@ -99,13 +102,12 @@ impl Saved {
         let content = state.vault.open(&id.place(), &row.content);
         let content = content.ok_or_else(|| ApiError::internal("a session cannot be opened"))?;
         let content = serde_json::from_str(&content).map_err(ApiError::internal)?;
-        Ok(Self { content, access_expires_at: row.access_expires_at, checked_at: row.checked_at })
+        Ok(Self { content, access_expires_at: row.access_expires_at })
     }
 
-    fn new(person: Account, tokens: Tokens, checked_at: DateTime<Utc>) -> Self {
+    fn new(person: Account, tokens: Tokens) -> Self {
         let lifetime = |seconds: i64| TimeDelta::seconds(seconds.clamp(0, 365 * 24 * 60 * 60));
         Self {
-            checked_at,
             access_expires_at: tokens.expires_in.map(|seconds| Utc::now() + lifetime(seconds)),
             content: Content {
                 person,
@@ -157,9 +159,8 @@ impl SignedIn {
     pub async fn find(state: &AppState, jar: &CookieJar) -> ApiResult<Option<Self>> {
         let Some(cookie) = cookies::session(state, jar) else { return Ok(None) };
         let id = SessionId::of(cookie);
-        let Some(saved) = load(state, &id).await? else { return Ok(None) };
-        let checked_at = saved.checked_at;
-        let account = saved.content.person;
+        let Some(row) = load_row(state, &id).await? else { return Ok(None) };
+        let account = Saved::open(state, &id, &row)?.content.person;
         let person = Person {
             id: account.id,
             login: account.login,
@@ -167,27 +168,27 @@ impl SignedIn {
                 .ok_or_else(|| ApiError::internal("a person's avatar is not a link"))?,
         };
         let signed_in = Self { person, id, state: state.clone() };
-        Ok(signed_in.still_has_access(checked_at).await?.then_some(signed_in))
+        Ok(signed_in.still_has_access(&row).await?.then_some(signed_in))
     }
 
-    async fn still_has_access(&self, checked_at: DateTime<Utc>) -> ApiResult<bool> {
-        let age = Utc::now() - checked_at;
-        if age < CHECK_ACCESS_EVERY {
+    async fn still_has_access(&self, row: &Row) -> ApiResult<bool> {
+        let trusted = Utc::now() - row.checked_at < TRUST_LAST_CHECK;
+        if trusted && Utc::now() < row.next_check_at {
             return Ok(true);
         }
         let check = check_access(self.state.clone(), self.id.clone());
         let check = self.state.access_checks.join(self.id.clone(), check);
-        let result = if age >= TRUST_LAST_CHECK {
-            check.await
-        } else {
-            // The next request tries again.
+        let result = if trusted {
+            // The check goes on, and a later request sees its result.
             let too_slow = |_| Ok(true);
             tokio::time::timeout(PATIENCE, check).await.unwrap_or_else(too_slow)
+        } else {
+            check.await
         };
         match result {
             // There was nothing left to check with.
             Err(error) if error.code == ErrorCode::NotSignedIn => Ok(false),
-            Err(_) if age < TRUST_LAST_CHECK => Ok(true),
+            Err(_) if trusted => Ok(true),
             result => result,
         }
     }
@@ -263,28 +264,54 @@ async fn replace(state: &AppState, id: &SessionId, old: String) -> ApiResult<Str
 
 /// Asks GitHub again whether the person may use this deployment, and signs them out if not.
 async fn check_access(state: AppState, id: SessionId) -> ApiResult<bool> {
-    let Some(app) = GitHubApp::load(&state).await? else { return Ok(false) };
-    let old = token(&state, &id).await?;
-    let mut result = access::check(&state, &app, &old).await;
+    let now = Utc::now();
+    let result = ask_for_access(&state, &id).await;
+    let (checked_at, next_check_at) = match &result {
+        Ok(true) => (Some(now), now + CHECK_ACCESS_EVERY),
+        Ok(false) => return result,
+        Err(error) if error.code == ErrorCode::NotSignedIn => return result,
+        Err(error) => {
+            let retry_at = error.retry_at.unwrap_or(now).min(now + CHECK_ACCESS_EVERY);
+            (None, retry_at.max(now + RETRY_CHECK_AFTER))
+        }
+    };
+    // A refresh can hold the lock for as long as GitHub takes. Waiting for it would use up the
+    // database connections, so then a later request checks again.
+    let saved = sqlx::query(
+        "update sessions set checked_at = coalesce($2, checked_at), next_check_at = $3
+         where id_hash = (select id_hash from sessions where id_hash = $1 for update skip locked)",
+    )
+    .bind(&id.0)
+    .bind(checked_at)
+    .bind(next_check_at)
+    .execute(&state.database)
+    .await;
+    if let Err(error) = saved {
+        tracing::warn!(%error, "could not save when someone's access was checked");
+    }
+    result
+}
+
+async fn ask_for_access(state: &AppState, id: &SessionId) -> ApiResult<bool> {
+    let Some(app) = GitHubApp::load(state).await? else { return Ok(false) };
+    let old = token(state, id).await?;
+    let mut result = access::check(state, &app, &old).await;
     if matches!(result, Err(GitHubError::Unauthorized)) {
-        let new = replace(&state, &id, old).await?;
-        result = access::check(&state, &app, &new).await;
+        let new = replace(state, id, old).await?;
+        result = access::check(state, &app, &new).await;
     }
     match result {
-        Ok(Access::Allowed) => {
-            sqlx::query("update sessions set checked_at = now() where id_hash = $1")
-                .bind(&id.0)
-                .execute(&state.database)
-                .await?;
-            Ok(true)
-        }
+        Ok(Access::Allowed) => Ok(true),
         Ok(refused) => {
             tracing::info!(?refused, "someone lost their access, so their session ends");
-            end_session(&state, &id).await?;
+            // The answer is no, also when this fails. Then the next request asks again.
+            if let Err(error) = end_session(state, id).await {
+                tracing::warn!(%error, "could not end a session");
+            }
             Ok(false)
         }
         Err(GitHubError::Unauthorized) => {
-            delete(&state, &id).await?;
+            delete(state, id).await?;
             Ok(false)
         }
         Err(error) => Err(error.into()),
@@ -292,14 +319,19 @@ async fn check_access(state: AppState, id: SessionId) -> ApiResult<bool> {
 }
 
 async fn load(state: &AppState, id: &SessionId) -> ApiResult<Option<Saved>> {
-    let row: Option<Row> = sqlx::query_as(
-        "select content, access_expires_at, checked_at from sessions
+    let row = load_row(state, id).await?;
+    row.map(|row| Saved::open(state, id, &row)).transpose()
+}
+
+async fn load_row(state: &AppState, id: &SessionId) -> ApiResult<Option<Row>> {
+    let row = sqlx::query_as(
+        "select * from sessions
          where id_hash = $1 and expires_at > now()",
     )
     .bind(&id.0)
     .fetch_optional(&state.database)
     .await?;
-    row.map(|row| Saved::open(state, id, &row)).transpose()
+    Ok(row)
 }
 
 /// The refreshes that this copy of the backend is doing now, by session and old token. Requests that
@@ -374,7 +406,7 @@ async fn refresh(state: &AppState, id: &SessionId, old: &str) -> ApiResult<Strin
     // The lock on the row makes other copies of the backend wait.
     let mut transaction = begin(state).await?;
     let row: Option<Row> = sqlx::query_as(
-        "select content, access_expires_at, checked_at from sessions
+        "select * from sessions
          where id_hash = $1 and expires_at > now() for update",
     )
     .bind(&id.0)
@@ -393,7 +425,7 @@ async fn refresh(state: &AppState, id: &SessionId, old: &str) -> ApiResult<Strin
     };
     match result {
         Ok(tokens) => {
-            let new = Saved::new(saved.content.person, tokens, saved.checked_at);
+            let new = Saved::new(saved.content.person, tokens);
             sqlx::query(
                 "update sessions set content = $2, access_expires_at = $3 where id_hash = $1",
             )
@@ -428,17 +460,19 @@ pub async fn create(
 ) -> ApiResult<String> {
     let cookie = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>());
     let id = SessionId::of(&cookie);
-    let new = Saved::new(person, tokens, Utc::now());
+    let new = Saved::new(person, tokens);
     sqlx::query("delete from sessions where expires_at < now()").execute(&state.database).await?;
     sqlx::query(
-        "insert into sessions (id_hash, app_id, content, access_expires_at, expires_at)
-         values ($1, $2, $3, $4, $5)",
+        "insert into sessions (id_hash, app_id, content, access_expires_at, expires_at,
+            next_check_at)
+         values ($1, $2, $3, $4, $5, $6)",
     )
     .bind(&id.0)
     .bind(app.id)
     .bind(new.seal(state, &id))
     .bind(new.access_expires_at)
     .bind(Utc::now() + LIFETIME)
+    .bind(Utc::now() + CHECK_ACCESS_EVERY)
     .execute(&state.database)
     .await?;
     Ok(cookie)
@@ -462,13 +496,11 @@ async fn end_session(state: &AppState, id: &SessionId) -> ApiResult<()> {
 
 async fn delete(state: &AppState, id: &SessionId) -> ApiResult<Option<Row>> {
     let mut transaction = begin(state).await?;
-    let row = sqlx::query_as(
-        "delete from sessions where id_hash = $1 returning content, access_expires_at, checked_at",
-    )
-    .bind(&id.0)
-    .fetch_optional(&mut *transaction)
-    .await
-    .map_err(lock_error)?;
+    let row = sqlx::query_as("delete from sessions where id_hash = $1 returning *")
+        .bind(&id.0)
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(lock_error)?;
     transaction.commit().await?;
     Ok(row)
 }

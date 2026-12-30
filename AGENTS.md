@@ -57,7 +57,7 @@ It keeps apps and sign-ins in `STATE_FILE`, because the backend's database remem
   or `send`. They refresh the token when needed. Never read tokens from the database yourself.
 - Only active members of the organization get in, or of the team in `GITHUB_TEAM`. `access.rs` checks that before
   anything about a person is saved. `SignedIn` checks again every ten minutes, and gives up an hour after the
-  last good check if GitHub does not answer.
+  last good check if GitHub does not answer. The team is known only by its slug.
 - All windows of a browser share one session. So the SDK sends the ID of the person that it shows, and
   `SignedIn` refuses the request if someone else is signed in. Every handler that changes something has to
   take `SignedIn`.

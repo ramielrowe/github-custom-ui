@@ -26,7 +26,9 @@ create table sessions (
     created_at timestamptz not null default now(),
     expires_at timestamptz not null,
     -- When GitHub last said that the person may use this deployment.
-    checked_at timestamptz not null default now()
+    checked_at timestamptz not null default now(),
+    -- When to ask again. It is sooner after GitHub gave no answer.
+    next_check_at timestamptz not null
 );
 
 create index sessions_expires_at on sessions (expires_at);
