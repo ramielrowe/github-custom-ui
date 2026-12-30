@@ -1,67 +1,59 @@
 # GitHub Custom UI
 
-A self-hosted, customizable interface for GitHub Actions, deployments and environments. People sign in
-with GitHub and act as themselves. Teams add their own React pages and components as a plugin.
+GitHub Custom UI is a web page for your GitHub Actions, deployments and environments. You host it
+yourself, and you can shape it to fit your team. People sign in with their own GitHub account. Teams can
+add their own pages.
 
-**Status:** the foundation only. The backend answers "signed out" and "not implemented".
+The project is still young. Today you can start it and look around, but you can't sign in yet.
 
-## Run it
+## Try it
 
-You need Docker with Compose. In this folder, run:
+You need Docker. Open a terminal in this folder and run:
 
 ```sh
 docker compose up --watch
 ```
 
-The first start compiles the backend, which takes a few minutes. Then open:
+The first start takes a few minutes. When it is ready, open <http://localhost:5173>.
 
-- <http://localhost:5173>: the frontend. It passes API requests on to the backend.
-- <http://localhost:4010/oidc/.well-known/jwks>: a simulated GitHub, with an example organization called
-  `acme`. The backend does not use it yet.
+You don't need a GitHub account for this. The project comes with a small stand-in for GitHub, and it runs
+on your own computer.
 
-Changes to the frontend show at once. Changes to the Rust code restart its services.
+You can leave it running while you work. When you change the code, the page updates by itself.
 
-## What is where
+## Find your way around
 
-| Folder                    | Content                                                                           |
-| ------------------------- | --------------------------------------------------------------------------------- |
-| `crates/backend`          | The backend, in Rust. `src/api` defines the API.                                  |
-| `crates/github-simulator` | A simulated GitHub for tests and local development                                |
-| `openapi.json`            | The API description, generated from the backend                                   |
-| `packages/sdk`            | What plugins and pages build on. Its API types are generated from `openapi.json`. |
-| `packages/shell`          | The frontend, in React                                                            |
+- `packages/shell` is the web page.
+- `packages/sdk` is the toolkit for building your own pages.
+- `crates/backend` is the server behind the page.
+- `crates/github-simulator` is the stand-in for GitHub.
 
-The API is defined once, in Rust. After changing it, run `npm run generate` and commit the result. The
-checks fail if you forget.
+The web page is written in TypeScript. The server is written in Rust.
 
-## Check a change
+## Check your changes
 
-You need the Rust version in `rust-toolchain.toml`, the Node.js version in `.node-version`, and the
-database from the development stack:
+You need Node.js and Rust. The files `.node-version` and `rust-toolchain.toml` tell you which versions.
+
+Install the packages and start the database:
 
 ```sh
 npm ci
 docker compose up --detach database
+```
+
+Then run all the checks:
+
+```sh
 npm run check
 ```
 
-To save Actions minutes, GitHub runs these checks by itself only on `main`. To run them for a pull
-request, add the label `run-ci`. New commits are not checked until you remove the label and add it again.
-GitHub shows the check as passed, though it was skipped, when a pull request gets another label later.
+If you changed the API, run `npm run generate` first. It updates the files that are made from the API.
+Please commit those files too.
 
-## Write a backend test against GitHub
+## Checks on GitHub
 
-Start a simulator, set it up, and point the code under test at `github.urls()`:
+GitHub runs the same checks each time `main` changes.
 
-```rust
-let github = Simulator::start("acme").await;
-github.add_user("alice");
-github.add_repo("web", RepoInput { private: true, access: &[("alice", Role::Write)], files: &[] });
-let app = github.add_app(AppInput::for_tests(callback_url, webhook_url));
-github.install(app.id, "alice", None);
-let tokens = github.sign_in(app.id, "alice");
-```
-
-Runs move only when the test calls `advance`, `finish` or `fail`. Requests that the simulator does not
-support answer 501. It is a model of GitHub, so anything security depends on also has to be tried on
-the real one.
+It does not check pull requests by itself, because that uses up our free minutes. To ask for a check, add
+the label `run-ci` to your pull request. If you push more commits later, remove the label and add it
+again.
