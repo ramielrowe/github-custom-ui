@@ -1,4 +1,6 @@
-import { resolve } from "node:path";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { build, type Rolldown } from "vite";
 import { expect, test } from "vitest";
 import { contentSecurityPolicy, customUi, parseConfig } from "../custom-ui.ts";
@@ -36,6 +38,36 @@ test("builds in only the plugins that the operator lists", { timeout: 60_000 }, 
     `<head><meta http-equiv="Content-Security-Policy" content="${policy}">`,
   );
   expect(standard.html).not.toMatch(/<script(?![^>]*\ssrc=)|<style|nonce/);
+});
+
+test("a plugin that brings its own copies of shared libraries gets the app's", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "copies-"));
+  try {
+    const shared = {
+      "@github-custom-ui/sdk": "definePlugin",
+      "@tanstack/react-query": "QueryClient",
+      "@tanstack/react-router": "useRouter",
+      react: "useState",
+    };
+    const names = Object.values(shared);
+    for (const [name, content] of Object.entries(shared)) {
+      const copy = join(folder, "node_modules", name);
+      mkdirSync(copy, { recursive: true });
+      writeFileSync(join(copy, "package.json"), JSON.stringify({ name, main: "index.js", type: "module" }));
+      writeFileSync(join(copy, "index.js"), `export const ${content} = () => "second copy of ${name}";`);
+    }
+    const imports = Object.entries(shared).map(([name, content]) => `import { ${content} } from "${name}";`);
+    const plugin = `${imports.join("\n")}\nexport default { id: "own-copies", uses: [${names.join()}] };`;
+    writeFileSync(join(folder, "index.js"), plugin);
+    const config = join(folder, "custom-ui.json");
+    writeFileSync(config, JSON.stringify({ plugins: [join(folder, "index.js")], connect: [] }));
+
+    const { code } = await buildWith(config);
+    expect(code).toContain("own-copies");
+    expect(code).not.toContain("second copy");
+  } finally {
+    rmSync(folder, { recursive: true });
+  }
 });
 
 test("the policy allows the services that the operator lists, and inline code only in development", () => {

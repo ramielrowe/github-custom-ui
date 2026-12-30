@@ -1,12 +1,18 @@
 // @vitest-environment jsdom
 import releaseBoard from "@github-custom-ui/example-release-board";
 import {
+  defineFilters,
   definePage,
   definePlugin,
+  Link,
   type Plugin,
+  params,
   type Repo,
   type Run,
   RunStatus,
+  useChange,
+  useFilters,
+  useLoad,
   useRuns,
   useSearchParams,
   useStartWorkflow,
@@ -463,4 +469,105 @@ test("a replacement can fall back to the standard part", async () => {
     },
   ]);
   expect((await screen.findByText("Running")).parentElement?.textContent).toBe("Now: Running");
+});
+
+test("a filter is kept in the address and used for the request", async () => {
+  const { asked } = open("/releases/acme/web", [releaseBoard]);
+  fireEvent.click(await screen.findByRole("checkbox", { name: "Only failed runs" }));
+  await waitFor(() => expect(asked("GET /repos/acme/web/runs")).toHaveLength(2));
+  expect(window.location.search).toBe("?failed=true");
+  expect(new URL(asked("GET /repos/acme/web/runs")[1]?.url ?? "").search).toBe("?status=failure");
+  fireEvent.click(screen.getByRole("checkbox"));
+  await waitFor(() => expect(window.location.search).toBe(""));
+});
+
+test("filters have types, and ignore text that makes no sense", async () => {
+  const filters = defineFilters({
+    branch: params.text(),
+    page: params.number(1),
+    order: params.choice(["new", "old"], "new"),
+  });
+  const seen: unknown[] = [];
+  const Page = () => {
+    const [values, change] = useFilters(filters);
+    seen.push(values);
+    return (
+      <>
+        <p>{JSON.stringify(values)}</p>
+        <button type="button" onClick={() => change({ page: 3 })}>
+          Page 3
+        </button>
+        <Link to="/list" search={filters.write({ branch: "1", page: 1, order: "old" })}>
+          Old
+        </Link>
+      </>
+    );
+  };
+  open("/list?page=many&order=__proto__&other=x", [
+    { id: "list", pages: [{ path: "/list", title: "List", component: Page }] },
+  ]);
+  expect(await screen.findByText('{"page":1,"order":"new"}')).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Page 3" }));
+  expect(await screen.findByText('{"page":3,"order":"new"}')).toBeTruthy();
+  expect(window.location.search).toBe("?page=3&order=__proto__&other=x");
+  fireEvent.click(screen.getByRole("link", { name: "Old" }));
+  expect(await screen.findByText('{"branch":"1","page":1,"order":"old"}')).toBeTruthy();
+  expect(window.location.search).toBe("?branch=1&order=old");
+});
+
+test("a plugin loads and changes its own data, which goes away with the person", async () => {
+  let session: object = signedIn;
+  let version = 1;
+  const loads: string[] = [];
+  const Version = () => {
+    const current = useLoad({
+      key: ["own", "version"],
+      load: async () => {
+        loads.push("version");
+        if (version === 3) throw new Error("No version 3");
+        // The next person has to wait, so that old data would show.
+        return session === signedIn ? version : new Promise<number>(() => {});
+      },
+    });
+    const waiting = useLoad({
+      key: ["own", "waiting"],
+      load: async () => loads.push("waiting"),
+      when: false,
+    });
+    const release = useChange({
+      send: async (next: number) => {
+        version = next;
+        if (next === 3) throw new Error("Not sent");
+      },
+      refreshes: [["own"]],
+    });
+    return (
+      <>
+        <p>
+          Version {current.data} {current.error?.message} {release.error?.message} {String(waiting.isLoading)}
+        </p>
+        <button type="button" onClick={() => release.run(version + 1)}>
+          Release
+        </button>
+      </>
+    );
+  };
+  open("/", [standard, { id: "own", slots: { "home.main": [Version, Version] } }], {
+    "GET /session": () => Response.json(session),
+  });
+  await waitFor(() => expect(screen.getAllByText("Version 1 false")).toHaveLength(2));
+  expect(loads).toEqual(["version"]);
+
+  const release = () => fireEvent.click(screen.getAllByRole("button", { name: "Release" })[0] as HTMLElement);
+  release();
+  await waitFor(() => expect(screen.getAllByText("Version 2 false")).toHaveLength(2));
+  release();
+  expect(await screen.findByText("Version 2 No version 3 Not sent false")).toBeTruthy();
+  expect(loads).toEqual(["version", "version", "version"]);
+
+  session = { ...signedIn, person: { ...alice, id: 2, login: "bob" } };
+  version = 4;
+  fireEvent(window, new Event("visibilitychange"));
+  expect(await screen.findByText("bob")).toBeTruthy();
+  expect(screen.getAllByText("Version false")).toHaveLength(2);
 });

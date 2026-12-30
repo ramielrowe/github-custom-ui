@@ -6,6 +6,7 @@ import {
 } from "@tanstack/react-router";
 import type { AnchorHTMLAttributes } from "react";
 import { RegistryContext, useRequired } from "./context.ts";
+import type { Filters } from "./filters.ts";
 import type { PathParams } from "./plugin.ts";
 
 export type SearchParams = Record<string, string | undefined>;
@@ -42,7 +43,7 @@ export function useNavigate() {
   };
 }
 
-/** What follows `?` in the address, and a function that changes some of it. */
+/** What follows `?` in the address as plain text, and a function that changes some of it. */
 export function useSearchParams(): [SearchParams, (changes: SearchParams) => void] {
   const search = useSearch({ strict: false }) as SearchParams;
   const navigate = useRouterNavigate();
@@ -54,6 +55,17 @@ export function useSearchParams(): [SearchParams, (changes: SearchParams) => voi
       resetScroll: false,
     } as object);
   return [search, change];
+}
+
+/**
+ * What a page keeps in the address, with types, and a function that changes some of it. The person can then
+ * reload the page or share its address. Defaults stay out of the address.
+ */
+export function useFilters<Values extends object>(
+  filters: Filters<Values>,
+): [Values, (changes: Partial<Values>) => void] {
+  const [search, change] = useSearchParams();
+  return [filters.read(search), (changes) => change(filters.write(changes))];
 }
 
 /** The pages to show in the navigation, for a plugin that replaces the layout. */

@@ -26,10 +26,12 @@ export { useSession } from "./context.ts";
 export * from "./data.ts";
 export { ApiError } from "./errors.ts";
 export { replaceable, Slot } from "./extend.tsx";
+export { defineFilters, type Filters, type Param, params } from "./filters.ts";
 export {
   Link,
   type SearchParams,
   type Target,
+  useFilters,
   useNavigate,
   useNavigation,
   useSearchParams,
@@ -44,5 +46,16 @@ export {
   type Replaceables,
   type Slots,
 } from "./plugin.ts";
-export type { Action, Loaded, LoadedList, Result } from "./requests.ts";
+export {
+  type Action,
+  type Change,
+  type ChangeOptions,
+  type DataKey,
+  type Loaded,
+  type LoadedList,
+  type LoadOptions,
+  type Result,
+  useChange,
+  useLoad,
+} from "./requests.ts";
 export { RunStatus } from "./run-status.tsx";
