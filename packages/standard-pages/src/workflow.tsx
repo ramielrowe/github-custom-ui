@@ -4,7 +4,6 @@ import {
   type PageProps,
   params as param,
   type RepoRef,
-  useEnvironments,
   useFilters,
   useGitHub,
   useNavigate,
@@ -35,17 +34,17 @@ export function WorkflowDetails({ params }: PageProps<"/repos/$owner/$name/workf
   const runs = useRuns(repo, { workflowId });
   return (
     <RepoPage repo={repo}>
-      <div className="heading">
+      <div className="std-heading">
         <h1>{workflow?.name ?? "Workflow"}</h1>
         {workflow && <EnableOrDisable workflow={workflow} />}
       </div>
-      <p className="muted">
+      <p className="std-muted">
         {workflow && <a href={workflow.url}>{workflow.path}</a>}
         {workflow?.enabled === false && " This workflow is disabled."}
       </p>
       <Problem error={workflows.error} retry={workflows.refetch} />
 
-      <section className="card">
+      <section className="std-card">
         <h2>Start a run</h2>
         <RefField repo={repo} value={ref ?? form.data?.ref} onChange={(ref) => change({ ref })} />
         <Load from={form}>
@@ -54,7 +53,7 @@ export function WorkflowDetails({ params }: PageProps<"/repos/$owner/$name/workf
               // Another branch can have other fields, so it starts with a new form.
               <StartForm key={form.ref} repo={repo} workflowId={workflowId} form={form} />
             ) : (
-              <p className="muted">{form.canStart.reason}.</p>
+              <p className="std-muted">{form.canStart.reason}.</p>
             )
           }
         </Load>
@@ -68,6 +67,9 @@ export function WorkflowDetails({ params }: PageProps<"/repos/$owner/$name/workf
   );
 }
 
+const onGitHub = ({ owner, name }: RepoRef) =>
+  `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`;
+
 interface RefFieldProps {
   repo: RepoRef;
   value: string | undefined;
@@ -77,12 +79,12 @@ interface RefFieldProps {
 /** Takes one of the first 100 branches from a list, or the name of any branch or tag. */
 function RefField({ repo, value = "", onChange }: RefFieldProps) {
   const [typing, setTyping] = useState(false);
-  const { data } = useGitHub(`/repos/${repo.owner}/${repo.name}/branches?per_page=100`);
+  const { data } = useGitHub(`${onGitHub(repo)}/branches?per_page=100`);
   const branches = Array.isArray(data?.data) ? data.data.map(({ name }: { name: string }) => name) : [];
   if (typing) return <TextFilter label="Branch or tag" value={value} onChange={onChange} />;
   const other = "\n";
   return (
-    <label className="field">
+    <label className="std-field">
       Branch or tag
       <select
         value={value}
@@ -120,7 +122,7 @@ function StartForm({ repo, workflowId, form }: StartFormProps) {
     });
   };
   return (
-    <form className="start" onSubmit={submit}>
+    <form className="std-start" onSubmit={submit}>
       {form.inputs.map((input) => (
         <InputControl key={input.name} repo={repo} input={input} />
       ))}
@@ -143,7 +145,8 @@ export function readInputs(inputs: readonly WorkflowInput[], values: FormData): 
       const text = typeof value === "string" ? value : "";
       // Clearing a field that has a default is a choice too.
       if (text === "" && field.default === null) return [];
-      return [[name, field.type === "number" && text !== "" ? Number(text) : text]];
+      // Numbers stay text, because GitHub takes them that way and a long one would not fit.
+      return [[name, text]];
     }),
   );
 }
@@ -155,12 +158,12 @@ function InputControl({ repo, input }: { repo: RepoRef; input: WorkflowInput }) 
   const label = (
     <span>
       {description || name}
-      {input.required && field.type !== "boolean" && <span className="muted"> (required)</span>}
+      {input.required && field.type !== "boolean" && <span className="std-muted"> (required)</span>}
     </span>
   );
   if (field.type === "boolean") {
     return (
-      <label className="checkbox">
+      <label className="std-checkbox">
         <input type="checkbox" name={name} defaultChecked={field.default} />
         {label}
       </label>
@@ -169,9 +172,15 @@ function InputControl({ repo, input }: { repo: RepoRef; input: WorkflowInput }) 
   const common = { name, required, defaultValue: String(field.default ?? "") };
   return (
     // biome-ignore lint/a11y/noLabelWithoutControl: each kind of field has one
-    <label className="field">
+    <label className="std-field">
       {label}
-      {field.type === "string" && <input type="text" {...common} />}
+      {/* A text field would silently join the lines. */}
+      {field.type === "string" &&
+        (common.defaultValue.includes("\n") ? (
+          <textarea rows={4} {...common} />
+        ) : (
+          <input type="text" {...common} />
+        ))}
       {field.type === "number" && <input type="number" step="any" {...common} />}
       {field.type === "choice" && <Choice options={field.options} {...common} />}
       {field.type === "environment" && <EnvironmentChoice repo={repo} {...common} />}
@@ -198,10 +207,21 @@ function Choice({ options, defaultValue, ...select }: ChoiceProps & { options: r
   );
 }
 
-/** A list of the environments, or a text field when there are too many to load or they cannot be loaded. */
+/**
+ * A list of the environments, or a text field when there are too many or they cannot be loaded. It reads only
+ * their names, because `useEnvironments` asks GitHub for the deployments of each one too.
+ */
 function EnvironmentChoice({ repo, ...choice }: ChoiceProps & { repo: RepoRef }) {
-  const environments = useEnvironments(repo);
-  if (environments.isLoading) return <select disabled aria-busy="true" />;
-  if (!environments.data || environments.hasMore) return <input type="text" {...choice} />;
-  return <Choice options={environments.data.map(({ name }) => name)} {...choice} />;
+  const { data, isLoading } = useGitHub(`${onGitHub(repo)}/environments?per_page=100`);
+  if (isLoading) {
+    // Being required and empty, it keeps the person from starting before it is ready.
+    return (
+      <select required aria-busy="true">
+        <option value="">Loading…</option>
+      </select>
+    );
+  }
+  const list = (data?.data as { environments?: { name: string }[] } | undefined)?.environments;
+  if (!list || data?.nextPath) return <input type="text" {...choice} />;
+  return <Choice options={list.map(({ name }) => name)} {...choice} />;
 }

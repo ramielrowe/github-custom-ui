@@ -207,6 +207,7 @@ async fn people_see_the_repos_that_github_lets_them_see(database: PgPool) {
         "/repos/acme/web/environments".into(),
         "/repos/acme/web/deployments".into(),
         "/github?path=/repos/acme/web".into(),
+        "/github?path=/repos/acme/web/environments".into(),
     ] {
         alice.get(&path).await;
         assert_eq!(eve.refused("GET", &path, None).await, "not_found", "{path}");

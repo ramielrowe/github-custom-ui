@@ -31,6 +31,7 @@ const ALLOWED: &[&str] = &[
     "/repos/{org}/*/contributors",
     "/repos/{org}/*/deployments/*",
     "/repos/{org}/*/deployments/*/statuses",
+    "/repos/{org}/*/environments",
     "/repos/{org}/*/environments/{ref}",
     "/repos/{org}/*/environments/{ref}/deployment-branch-policies",
     "/repos/{org}/*/languages",

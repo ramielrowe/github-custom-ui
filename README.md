@@ -10,8 +10,7 @@ The project is still young. Today you can:
 - see what is deployed where, and what was there before
 - write your own pages
 
-A log appears when its job has ended. Until then, a link takes you to the job on GitHub. The pages don't
-update by themselves yet, so please reload a page to see the latest state.
+A log appears when its job has ended. Until then, a link takes you to the job on GitHub.
 
 ## Try it
 

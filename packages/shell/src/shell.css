@@ -80,6 +80,7 @@
 
   button,
   input,
+  textarea,
   select {
     font: inherit;
     color: inherit;
@@ -87,6 +88,7 @@
 
   button,
   input:not([type="checkbox"]),
+  textarea,
   select {
     box-sizing: border-box;
     max-width: 100%;

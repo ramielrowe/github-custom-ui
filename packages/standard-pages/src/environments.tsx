@@ -16,7 +16,7 @@ export function Environments({ params: repo }: PageProps<"/repos/$owner/$name/en
       <h1>Environments</h1>
       <Items from={useEnvironments(repo)} empty="This repo has no environments yet.">
         {(environments) => (
-          <div className="cards">
+          <div className="std-cards">
             {environments.map((environment) => (
               <EnvironmentCard key={environment.name} environment={environment} />
             ))}
@@ -30,8 +30,8 @@ export function Environments({ params: repo }: PageProps<"/repos/$owner/$name/en
 function EnvironmentCard({ environment }: { environment: Environment }) {
   const { name, repo, latestDeployment: latest } = environment;
   return (
-    <section className="card">
-      <div className="heading">
+    <section className="std-card">
+      <div className="std-heading">
         <h2>{name}</h2>
         {latest && <DeploymentStatus state={latest.state} />}
       </div>
@@ -40,21 +40,21 @@ function EnvironmentCard({ environment }: { environment: Environment }) {
           <p>
             {latest.ref} <Commit repo={repo} sha={latest.sha} />
           </p>
-          <p className="links">
+          <p className="std-links">
             <By person={latest.createdBy} /> <Ago at={latest.createdAt} />
           </p>
         </>
       ) : (
-        <p className="muted">Nothing was deployed here yet.</p>
+        <p className="std-muted">Nothing was deployed here yet.</p>
       )}
-      <p className="links">
+      <p className="std-links">
         {latest && <DeploymentLinks deployment={latest} />}
         <Link to="/repos/$owner/$name/deployments" params={repo} search={{ environment: name }}>
           History
         </Link>
         <a href={environment.url}>View on GitHub</a>
       </p>
-      <Slot name="environment" props={{ environment }} />
+      <Slot name="environment.main" props={{ environment }} />
     </section>
   );
 }

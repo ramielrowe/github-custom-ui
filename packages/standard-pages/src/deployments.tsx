@@ -19,7 +19,7 @@ export function Deployments({ params: repo }: PageProps<"/repos/$owner/$name/dep
   return (
     <RepoPage repo={repo}>
       <h1>Deployments</h1>
-      <div className="filters">
+      <div className="std-filters">
         <TextFilter
           label="Environment"
           value={environment}
@@ -39,11 +39,11 @@ export function Deployments({ params: repo }: PageProps<"/repos/$owner/$name/dep
                   <DeploymentStatus state={deployment.state} />
                 </td>
                 <td>{deployment.environment}</td>
-                <td className="wide">
+                <td className="std-wide">
                   <div>
                     {deployment.ref} <Commit repo={deployment.repo} sha={deployment.sha} />
                   </div>
-                  {deployment.description && <div className="muted">{deployment.description}</div>}
+                  {deployment.description && <div className="std-muted">{deployment.description}</div>}
                 </td>
                 <td>
                   <By person={deployment.createdBy} />
@@ -52,7 +52,7 @@ export function Deployments({ params: repo }: PageProps<"/repos/$owner/$name/dep
                   <Ago at={deployment.createdAt} />
                 </td>
                 <td>
-                  <span className="links">
+                  <span className="std-links">
                     <DeploymentLinks deployment={deployment} />
                   </span>
                 </td>

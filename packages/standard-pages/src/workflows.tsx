@@ -23,7 +23,7 @@ export function Workflows({ params: repo }: PageProps<"/repos/$owner/$name/workf
                   <Link
                     to="/repos/$owner/$name/workflows/$workflowId"
                     params={{ ...workflow.repo, workflowId: String(workflow.id) }}
-                    className="title"
+                    className="std-title"
                   >
                     {workflow.name}
                   </Link>
@@ -31,7 +31,7 @@ export function Workflows({ params: repo }: PageProps<"/repos/$owner/$name/workf
                 <td>
                   <a href={workflow.url}>{workflow.path}</a>
                 </td>
-                <td>{workflow.enabled ? "Enabled" : <span className="muted">Disabled</span>}</td>
+                <td>{workflow.enabled ? "Enabled" : <span className="std-muted">Disabled</span>}</td>
               </tr>
             ))}
           </Table>
@@ -45,9 +45,9 @@ export function Workflows({ params: repo }: PageProps<"/repos/$owner/$name/workf
 export function EnableOrDisable({ workflow }: { workflow: Workflow }) {
   const enable = useEnableWorkflow();
   const disable = useDisableWorkflow();
-  const canWrite = useCanWrite(workflow.repo);
+  const { canWrite, error } = useCanWrite(workflow.repo);
   const target = { repo: workflow.repo, workflowId: workflow.id };
-  if (!canWrite) return null;
+  if (!canWrite) return <Problem error={error} />;
   return (
     <>
       {workflow.enabled && !disable.isSwitchedOff && (

@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
-import type { Deployment, Job, WorkflowForm } from "@github-custom-ui/sdk";
+import { type Deployment, definePlugin, type Job, Link, type WorkflowForm } from "@github-custom-ui/sdk";
 import standard from "@github-custom-ui/standard-pages";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { alice, type Backend, failure, open, page, run, signedIn, web } from "./open.tsx";
 
 const repo = { owner: "acme", name: "web" };
@@ -79,6 +79,16 @@ const form: WorkflowForm = {
 const log = (text: string) => () => Response.json({ status: "available", text, truncated: false });
 const done = () => new Response(null, { status: 204 });
 
+/** What the start form reads from GitHub. */
+function onGitHub({ url }: { url: string }) {
+  const [path] = (new URL(url).searchParams.get("path") ?? "").split("?");
+  if (path === "/repos/acme/web/environments") {
+    return Response.json({ data: { environments: [{ name: "staging" }] }, nextPath: null });
+  }
+  if (path !== "/repos/acme/web/branches") throw new Error(`Unexpected ${path}`);
+  return Response.json({ data: [{ name: "main" }, { name: "fix/1" }], nextPath: null });
+}
+
 const openStandard = (address: string, answers: Backend = {}) =>
   open(address, [standard], {
     "GET /repos/acme/web": () => Response.json(web),
@@ -89,8 +99,7 @@ const openStandard = (address: string, answers: Backend = {}) =>
     "GET /repos/acme/web/jobs/72/log": log("Broken"),
     "GET /repos/acme/web/workflows": () => page(workflow),
     "GET /repos/acme/web/workflows/3/form": () => Response.json(form),
-    "GET /repos/acme/web/environments": () => page(),
-    "GET /github": () => Response.json({ data: [{ name: "main" }, { name: "fix/1" }], nextPath: null }),
+    "GET /github": onGitHub,
     ...answers,
   });
 
@@ -240,33 +249,43 @@ test("a run that ignores a cancel can be stopped by force", async () => {
   expect(await Promise.all(sent)).toEqual([{ force: false }, { force: true }]);
 });
 
-test.each([
+describe.each([
   ["without write access", { "GET /repos/acme/web": () => Response.json({ ...web, access: "triage" }) }],
   ["in an archived repo", { "GET /repos/acme/web": () => Response.json({ ...web, archived: true }) }],
   [
     "when the operator switched it off",
     {
       "GET /session": () =>
-        Response.json({ ...signedIn, disabledActions: ["run.rerun", "workflow.disable"] }),
+        Response.json({
+          ...signedIn,
+          disabledActions: ["run.rerun", "run.cancel", "workflow.disable", "workflow.enable"],
+        }),
     },
   ],
-] as [string, Backend][])("no button to change something %s", async (_, answers) => {
-  openStandard("/repos/acme/web/runs/7", answers);
-  await screen.findByText("Broken");
-  // The link appears once it is known what the person may do.
-  await screen.findByRole("link", { name: run.sha.slice(0, 7) });
-  expect(screen.queryByRole("button", { name: /Re-run/ })).toBeNull();
-  fireEvent.click(screen.getByRole("link", { name: "Workflows" }));
-  fireEvent.click(await screen.findByRole("link", { name: "Deploy" }));
-  await screen.findByRole("heading", { name: "Deploy" });
-  expect(screen.queryByRole("button", { name: "Disable" })).toBeNull();
+] as [string, Backend][])("no button to change something %s", (_, answers) => {
+  test.each([
+    ["ended", "enabled", run],
+    ["running", "disabled", { ...run, state: "running", conclusion: null, completedAt: null }],
+  ])("of a run that is %s and a workflow that is %s", async (_, state, run) => {
+    openStandard("/repos/acme/web/runs/7", {
+      "GET /repos/acme/web/runs/7": () => Response.json(run),
+      "GET /repos/acme/web/workflows": () => page({ ...workflow, enabled: state === "enabled" }),
+      ...answers,
+    });
+    await screen.findByRole("heading", { name: "Deploy" });
+    // The link appears once it is known what the person may do.
+    await screen.findByRole("link", { name: run.sha.slice(0, 7) });
+    expect(screen.queryByRole("button", { name: /Re-run|Cancel/ })).toBeNull();
+    fireEvent.click(screen.getByRole("link", { name: "Workflows" }));
+    fireEvent.click(await screen.findByRole("link", { name: "Deploy" }));
+    await screen.findByRole("heading", { name: "Deploy" });
+    expect(screen.queryByRole("button", { name: /Disable|Enable/ })).toBeNull();
+  });
 });
 
 test("a workflow starts with what the person filled in, and leads to the new run", async () => {
   const { asked } = openStandard("/repos/acme/web/workflows/3", {
     "POST /repos/acme/web/workflows/3/dispatch": () => Response.json({ runId: 7 }),
-    "GET /repos/acme/web/environments": () =>
-      page({ name: "staging", repo, latestDeployment: null, url: web.url }),
   });
   const version = (await screen.findByLabelText("What to deploy (required)")) as HTMLInputElement;
   expect(version.value).toBe("latest");
@@ -285,7 +304,7 @@ test("a workflow starts with what the person filled in, and leads to the new run
   // `note` and `target` have no default and were left empty. `title` was cleared on purpose.
   expect(await asked("POST /repos/acme/web/workflows/3/dispatch")[0]?.json()).toEqual({
     ref: "main",
-    inputs: { version: "v2", title: "", copies: 3, region: "eu", dry_run: false },
+    inputs: { version: "v2", title: "", copies: "3", region: "eu", dry_run: false },
   });
 });
 
@@ -358,4 +377,181 @@ test("every job of a large run is there", async () => {
   });
   expect(await screen.findByRole("button", { name: /^deploy/ })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+});
+
+test("the start button waits for the environments, and lines of a default stay apart", async () => {
+  let answer = (_: Response) => {};
+  const { asked } = openStandard("/repos/acme/web/workflows/3", {
+    "GET /repos/acme/web/workflows/3/form": () =>
+      Response.json({
+        ...form,
+        inputs: [
+          {
+            name: "target",
+            description: null,
+            required: false,
+            field: { type: "environment", default: "staging" },
+          },
+          { name: "notes", description: null, required: false, field: { type: "string", default: "a\nb" } },
+        ],
+      }),
+    "GET /github": (request) =>
+      request.url.includes("branches")
+        ? onGitHub(request)
+        : new Promise<Response>((resolve) => {
+            answer = resolve;
+          }),
+    "POST /repos/acme/web/workflows/3/dispatch": () => Response.json({ runId: 7 }),
+  });
+  const start = (await button("Start on main")) as HTMLButtonElement;
+  expect(start.form?.checkValidity()).toBe(false);
+  await waitFor(() => expect(asked("GET /github")).toHaveLength(2));
+  answer(
+    Response.json({ data: { environments: [{ name: "production" }, { name: "staging" }] }, nextPath: null }),
+  );
+  await screen.findByRole("option", { name: "production" });
+  expect(start.form?.checkValidity()).toBe(true);
+  fireEvent.click(start);
+  await waitFor(() => expect(window.location.pathname).toBe("/repos/acme/web/runs/7"));
+  const sent = await asked("POST /repos/acme/web/workflows/3/dispatch")[0]?.json();
+  expect(sent.inputs).toEqual({ target: "staging", notes: "a\nb" });
+});
+
+test("steps of a running job move on, and the page stays with the job that it shows", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const running: Job = { ...job, state: "running", conclusion: null, completedAt: null };
+  const step = (name: string) => ({ ...job.steps[0], name });
+  let ended = false;
+  openStandard("/repos/acme/web/runs/7", {
+    "GET /repos/acme/web/runs/7": () =>
+      Response.json({ ...run, state: "running", conclusion: null, completedAt: null }),
+    "GET /repos/acme/web/runs/7/jobs": () =>
+      ended
+        ? page({ ...job, steps: [step("Last step")] }, { ...running, id: 72, name: "deploy" })
+        : page({ ...running, steps: [step("First step")] }, { ...job, id: 72, name: "deploy" }),
+  });
+  await screen.findByText("First step");
+  ended = true;
+  await act(() => vi.advanceTimersByTimeAsync(10_000));
+  expect(await screen.findByText("Last step")).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "test" })).toBeTruthy();
+});
+
+test("without the latest attempt, an earlier one offers no re-run, and the page says why", async () => {
+  openStandard("/repos/acme/web/runs/7?attempt=1", {
+    "GET /repos/acme/web/runs/7": ({ url }) =>
+      new URL(url).searchParams.has("attempt") ? Response.json(run) : failure("forbidden", 403),
+  });
+  await screen.findByText("Broken");
+  await screen.findByRole("link", { name: run.sha.slice(0, 7) });
+  expect(screen.getByRole("alert").textContent).toContain("Because of forbidden");
+  expect(screen.queryByRole("button", { name: /Re-run/ })).toBeNull();
+});
+
+test("artifacts can be downloaded until they expire", async () => {
+  const artifact = {
+    id: 9,
+    name: "report",
+    sizeBytes: 48_200,
+    createdAt: null,
+    expiresAt: null,
+    expired: false,
+  };
+  openStandard("/repos/acme/web/runs/7", {
+    "GET /repos/acme/web/runs/7/artifacts": () =>
+      page(
+        { ...artifact, url: "https://github.com/acme/web/actions/runs/7/artifacts/9" },
+        { ...artifact, id: 10, name: "old", expired: true, url: web.url },
+        { ...artifact, id: 11, name: "large", sizeBytes: 2_500_000_000, url: web.url },
+      ),
+  });
+  const link = await screen.findByRole("link", { name: "report" });
+  expect(link.getAttribute("href")).toBe("https://github.com/acme/web/actions/runs/7/artifacts/9");
+  expect(screen.getByText("48 kB")).toBeTruthy();
+  expect(screen.getByText("2.5 GB")).toBeTruthy();
+  expect(screen.getByText("old (expired)")).toBeTruthy();
+  expect(screen.queryByRole("link", { name: "old" })).toBeNull();
+});
+
+test.each([
+  ["never_ran", "This job did not run, so it has no log."],
+  ["expired", "GitHub no longer has this log."],
+])("a log that is %s says so", async (status, message) => {
+  openStandard("/repos/acme/web/runs/7", {
+    "GET /repos/acme/web/jobs/72/log": () => Response.json({ status }),
+  });
+  expect(await screen.findByText(message)).toBeTruthy();
+});
+
+test("a log opens the group with an error, and can show times", async () => {
+  const at = "2026-12-30T12:00:00.0000000Z";
+  const text = [
+    `${at} ##[group]Quiet`,
+    "hidden",
+    "##[endgroup]",
+    "##[group]Loud",
+    "##[error]Boom",
+    "##[endgroup]",
+    `${at} The end`,
+  ].join("\n");
+  openStandard("/repos/acme/web/runs/7", {
+    "GET /repos/acme/web/jobs/72/log": () => Response.json({ status: "available", text, truncated: true }),
+  });
+  expect(await screen.findByText("Boom")).toBeTruthy();
+  expect(screen.queryByText("hidden")).toBeNull();
+  expect(screen.getByText("This log is long, so you see only its end.")).toBeTruthy();
+  fireEvent.click(screen.getByLabelText("Show times"));
+  expect(await screen.findByText(/^2026-12-30 12:00:00\s+The end$/)).toBeTruthy();
+});
+
+test("a rate limit says when to try again", async () => {
+  const retryAt = "2026-12-30T13:00:00Z";
+  openStandard("/", {
+    "GET /repos": () =>
+      Response.json(
+        { error: { code: "rate_limited", message: "Too many requests.", retryAt } },
+        { status: 429 },
+      ),
+  });
+  const time = new Date(retryAt).toLocaleTimeString();
+  expect((await screen.findByRole("alert")).textContent).toContain(`Try again after ${time}.`);
+});
+
+test("plugins fill the slots of the standard pages, and get what the page shows", async () => {
+  const plugin = definePlugin({
+    id: "own",
+    pages: [],
+    slots: {
+      "repo.tabs": [({ repo }) => <Link to="/">Tab {JSON.stringify(repo)}</Link>],
+      "run.actions": [({ run }) => <p>Action {run.attempt}</p>],
+      "run.main": [({ run }) => <p>Main {run.attempt}</p>],
+      "environment.main": [({ environment }) => <p>In {environment.name}</p>],
+    },
+  });
+  open("/repos/acme/web/runs/7?attempt=1", [standard, plugin], {
+    "GET /repos/acme/web": () => Response.json(web),
+    "GET /repos/acme/web/runs/7": ({ url }) =>
+      Response.json({ ...run, attempt: Number(new URL(url).searchParams.get("attempt") ?? 2) }),
+    "GET /repos/acme/web/runs/7/jobs": () => page(),
+    "GET /repos/acme/web/runs/7/artifacts": () => page(),
+    "GET /repos/acme/web/environments": () =>
+      page({ name: "staging", repo, latestDeployment: null, url: web.url }),
+  });
+  expect(await screen.findByText("Action 1")).toBeTruthy();
+  expect(screen.getByText("Main 1")).toBeTruthy();
+  expect(screen.getByRole("link", { name: `Tab ${JSON.stringify(repo)}` })).toBeTruthy();
+  fireEvent.click(screen.getByRole("link", { name: "Environments" }));
+  expect(await screen.findByText("In staging")).toBeTruthy();
+});
+
+test.each([
+  ["page.runs", "/repos/acme/web/runs"],
+  ["page.run", "/repos/acme/web/runs/7"],
+  ["page.workflows", "/repos/acme/web/workflows"],
+  ["page.workflow", "/repos/acme/web/workflows/3"],
+  ["page.environments", "/repos/acme/web/environments"],
+  ["page.deployments", "/repos/acme/web/deployments"],
+] as const)("a plugin can replace %s", async (name, address) => {
+  open(address, [standard, definePlugin({ id: "own", replace: { [name]: () => <p>My {name}</p> } })]);
+  expect(await screen.findByText(`My ${name}`)).toBeTruthy();
 });

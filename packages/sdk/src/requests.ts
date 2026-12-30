@@ -19,6 +19,7 @@ export interface Loaded<T, Failure extends Error = ApiError> {
   /** Why the latest request failed. */
   error: Failure | null;
   isLoading: boolean;
+  /** Loads it again, or waits for a request that is already on its way. */
   refetch: () => void;
 }
 
@@ -53,6 +54,9 @@ interface Request<T> {
   isFinal?: (data: T) => boolean;
 }
 
+/** Repeated calls would otherwise cancel each other, and a slow answer would never arrive. */
+const JOIN = { cancelRefetch: false };
+
 export function useLoaded<T>({ key, load, isFinal }: Request<T>): Loaded<T> {
   const { api, queries } = useRequired(DataContext);
   const { data, error, isPending, refetch } = useQuery<T, ApiError>(
@@ -65,7 +69,7 @@ export function useLoaded<T>({ key, load, isFinal }: Request<T>): Loaded<T> {
     },
     queries,
   );
-  return { data, error, isLoading: isPending, refetch: () => void refetch() };
+  return { data, error, isLoading: isPending, refetch: () => void refetch(JOIN) };
 }
 
 interface Part<T> {
@@ -95,7 +99,7 @@ export function useLoadedList<T>({ key, load }: ListRequest<T>): LoadedList<T> {
     data: list.data,
     error: list.error as ApiError | null,
     isLoading: list.isPending,
-    refetch: () => void list.refetch(),
+    refetch: () => void list.refetch(JOIN),
     hasMore: list.hasNextPage,
     loadMore: async () => {
       const query = queries.getQueryCache().find({ queryKey: key, exact: true });

@@ -9,7 +9,7 @@ export function Home() {
   return (
     <>
       <h1>Repos</h1>
-      <div className="filters">
+      <div className="std-filters">
         <TextFilter label="Find a repo" value={search} onChange={(search) => change({ search })} />
       </div>
       <Items
@@ -28,7 +28,7 @@ export function Home() {
                   <Link to="/repos/$owner/$name/runs" params={{ owner: repo.owner, name: repo.name }}>
                     {repo.owner}/{repo.name}
                   </Link>
-                  {repo.archived && <span className="muted"> Archived</span>}
+                  {repo.archived && <span className="std-muted"> Archived</span>}
                 </td>
                 <td>{repo.private ? "Private" : "Public"}</td>
                 <td>{repo.access.charAt(0).toUpperCase() + repo.access.slice(1)}</td>

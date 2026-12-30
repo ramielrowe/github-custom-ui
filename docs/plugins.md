@@ -31,7 +31,7 @@ export default definePlugin({
   can replace each part. If your `run-status` shows `<RunStatus>`, it gets the standard one, so you can
   change only some cases.
 
-Every standard page can be replaced, and most have slots. For example, `run.actions` adds a button to the
+Every standard page can be replaced, and some have slots. For example, `run.actions` adds a button to the
 page of a run, and `repo.tabs` adds a link beside the tabs of a repo. The names of all slots and parts, with
 the props that they pass, are in [`plugin.ts`](../packages/sdk/src/plugin.ts).
 

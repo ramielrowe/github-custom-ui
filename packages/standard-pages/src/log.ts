@@ -18,7 +18,7 @@ const MARK = /^(?:##\[(group|endgroup|section|command|error|warning|notice|debug
 /** What programs send to a terminal to set colors, or to make a link. */
 const TERMINAL_CODES =
   // biome-ignore lint/suspicious/noControlCharactersInRegex: they are what it looks for
-  /\u001b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\))/g;
+  /\u001b(?:\[[0-?]*[ -/]*[@-~]|[ -/]+[0-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\))/g;
 
 const isKind = (mark: string | undefined): mark is Kind =>
   mark !== undefined && ["command", "error", "warning", "notice", "debug"].includes(mark);

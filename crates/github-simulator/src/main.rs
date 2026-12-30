@@ -112,8 +112,10 @@ fn add_example(github: &Simulator) {
         fail_later(github);
         github.dispatch(repo, files[1].0, "faster-start", "bob");
         play(github);
-
         github.advance_time(Utc::now() - github.now());
+    }
+    // Afterwards, because the history of a repo plays every run that is active.
+    for repo in ["api", "web"] {
         github.push(repo, "faster-start", "bob", "Fix the start", &[("start.sh", "exec ./app\n")]);
     }
 }

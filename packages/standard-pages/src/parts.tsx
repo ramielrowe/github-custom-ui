@@ -53,7 +53,7 @@ export function Items<T>({ from, empty, children }: ItemsProps<T>) {
     <Load from={from}>
       {(items) => (
         <>
-          {items.length > 0 ? children(items) : !from.hasMore && <p className="muted">{empty}</p>}
+          {items.length > 0 ? children(items) : !from.hasMore && <p className="std-muted">{empty}</p>}
           {from.hasMore && (
             <button type="button" onClick={from.loadMore} disabled={from.isLoadingMore}>
               Show more
@@ -68,7 +68,7 @@ export function Items<T>({ from, empty, children }: ItemsProps<T>) {
 /** A table that can be scrolled sideways on a small screen. */
 export function Table({ columns, children }: { columns: readonly string[]; children: ReactNode }) {
   return (
-    <div className="table">
+    <div className="std-table">
       <table>
         <thead>
           <tr>
@@ -102,7 +102,7 @@ export function TextFilter({ label, value = "", onChange, suggestions }: TextFil
   };
   const list = `suggestions-${label.replaceAll(" ", "-").toLowerCase()}`;
   return (
-    <label className="field">
+    <label className="std-field">
       {label}
       <input
         type="search"
@@ -151,7 +151,7 @@ export function Confirm({ action, question, disabled = false, onConfirm }: Confi
   }
   return (
     // biome-ignore lint/a11y/useSemanticElements: a `fieldset` is for the fields of a form
-    <span className="confirm" role="group" aria-label={question}>
+    <span className="std-confirm" role="group" aria-label={question}>
       {question}
       <button ref={first} type="button" onClick={() => setAsking(false)}>
         No
@@ -172,9 +172,9 @@ export function Confirm({ action, question, disabled = false, onConfirm }: Confi
 }
 
 export function By({ person }: { person: Person | null }) {
-  if (!person) return <span className="muted">Deleted account</span>;
+  if (!person) return <span className="std-muted">Deleted account</span>;
   return (
-    <span className="person">
+    <span className="std-person">
       <img src={person.avatarUrl} alt="" width="20" height="20" />
       {person.login}
     </span>
@@ -194,14 +194,14 @@ export function Ago({ at }: { at: string }) {
 /** How long something took, or has been going on when `to` is null. */
 export function Took({ from, to }: { from: string; to: string | null }) {
   const now = useNow(to === null, 1000);
-  return <span className="took">{duration(Date.parse(from), to === null ? now : Date.parse(to))}</span>;
+  return <span className="std-took">{duration(Date.parse(from), to === null ? now : Date.parse(to))}</span>;
 }
 
 export function Commit({ repo, sha }: { repo: RepoRef; sha: string }) {
   const { data } = useRepo(repo);
   const short = <code>{sha.slice(0, 7)}</code>;
   return data ? (
-    <a className="commit" href={`${data.url}/commit/${sha}`}>
+    <a className="std-commit" href={`${data.url}/commit/${sha}`}>
       {short}
     </a>
   ) : (

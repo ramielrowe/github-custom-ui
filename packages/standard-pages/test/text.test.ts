@@ -27,6 +27,11 @@ test("a log has groups, marks and lines", () => {
   expect(parseLog(`${time} a\nb`, true)).toEqual([{ kind: "plain", text: "2026-12-30 12:00:00  a\nb" }]);
 });
 
+test("colors and other terminal codes are left out", () => {
+  const log = "\u001b[38:5:1mred\u001b(B\u001b[m \u001b]8;;https://example.com\u0007link\u001b]8;;\u0007";
+  expect(parseLog(log, false)).toEqual([{ kind: "plain", text: "red link" }]);
+});
+
 test("times read well", () => {
   expect(duration(0, 12_400)).toBe("12s");
   expect(duration(0, 65_000)).toBe("1m 5s");

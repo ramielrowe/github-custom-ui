@@ -14,10 +14,10 @@ export function RepoPage({ repo: { owner, name }, children }: { repo: RepoRef; c
   const repo = { owner, name };
   return (
     <>
-      <p className="repo-name">
+      <p className="std-repo-name">
         <Link to="/">Repos</Link> / {owner}/{name}
       </p>
-      <nav className="tabs" aria-label="Repo">
+      <nav className="std-tabs" aria-label="Repo">
         {TABS.map(([title, to]) => (
           <Link key={to} to={to} params={repo}>
             {title}

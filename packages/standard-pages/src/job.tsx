@@ -7,19 +7,19 @@ import { Load, Took } from "./parts.tsx";
 /** One job: its steps, and its log once it has ended. `children` are its buttons. */
 export function JobDetails({ job, children }: { job: Job; children: ReactNode }) {
   return (
-    <section className="job">
-      <div className="heading">
+    <section>
+      <div className="std-heading">
         <h2>{job.name}</h2>
         <RunStatus state={job.state} conclusion={job.conclusion} />
         <Time of={job} />
       </div>
-      <div className="actions">
+      <div className="std-actions">
         {children}
         <a href={job.url}>View on GitHub</a>
-        {job.runnerName && <span className="muted">Runner: {job.runnerName}</span>}
+        {job.runnerName && <span className="std-muted">Runner: {job.runnerName}</span>}
       </div>
       {job.steps.length > 0 && (
-        <ol className="steps">
+        <ol className="std-steps">
           {job.steps.map((step) => (
             <li key={step.number}>
               <span>{step.name}</span>
@@ -33,7 +33,7 @@ export function JobDetails({ job, children }: { job: Job; children: ReactNode })
       {job.state === "completed" ? (
         <Log job={job} />
       ) : (
-        <p className="muted">
+        <p className="std-muted">
           The log appears here when the job ends. Until then, you can{" "}
           <a href={job.url}>follow it on GitHub</a>.
         </p>
@@ -60,11 +60,11 @@ function LogContent({ log }: { log: JobLog }) {
     case "available":
       return <LogText text={log.text} truncated={log.truncated} />;
     case "not_finished":
-      return <p className="muted">GitHub is still saving the log…</p>;
+      return <p className="std-muted">GitHub is still saving the log…</p>;
     case "never_ran":
-      return <p className="muted">This job did not run, so it has no log.</p>;
+      return <p className="std-muted">This job did not run, so it has no log.</p>;
     case "expired":
-      return <p className="muted">GitHub no longer has this log.</p>;
+      return <p className="std-muted">GitHub no longer has this log.</p>;
   }
 }
 
@@ -79,15 +79,15 @@ function LogText({ text, truncated }: { text: string; truncated: boolean }) {
   }, []);
   return (
     <>
-      <div className="actions">
-        <label className="checkbox">
+      <div className="std-actions">
+        <label className="std-checkbox">
           <input type="checkbox" checked={withTimes} onChange={() => setWithTimes(!withTimes)} />
           Show times
         </label>
-        {truncated && <span className="muted">This log is long, so you see only its end.</span>}
+        {truncated && <span className="std-muted">This log is long, so you see only its end.</span>}
       </div>
       {/* biome-ignore lint/a11y/noNoninteractiveTabindex: without it, the keyboard cannot scroll the log */}
-      <section ref={box} className="log" tabIndex={0} aria-label="Log">
+      <section ref={box} className="std-log" tabIndex={0} aria-label="Log">
         {text === "" && "The log is empty."}
         <LogParts parts={parts} />
       </section>

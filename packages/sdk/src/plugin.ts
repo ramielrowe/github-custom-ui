@@ -18,7 +18,7 @@ export interface Slots {
   /** Below the jobs on the page of a run. */
   "run.main": { run: Run };
   /** In each environment on the page with a repo's environments. */
-  environment: { environment: Environment };
+  "environment.main": { environment: Environment };
 }
 
 /** The parts that a plugin can replace, with the props that each one gets. Plugins can add their own. */

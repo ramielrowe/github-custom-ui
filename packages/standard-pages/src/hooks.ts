@@ -1,9 +1,11 @@
-import { type LoadedList, type RepoRef, useRepo } from "@github-custom-ui/sdk";
+import { type ApiError, type LoadedList, type RepoRef, useRepo } from "@github-custom-ui/sdk";
 import { useEffect, useEffectEvent, useState } from "react";
 
-/** Calls `action` again and again while `active` is true. */
+/** Calls `action` again and again while `active` is true and the person can see the page. */
 export function useRepeat(active: boolean, milliseconds: number, action: () => void): void {
-  const act = useEffectEvent(action);
+  const act = useEffectEvent(() => {
+    if (document.visibilityState === "visible") action();
+  });
   useEffect(() => {
     if (!active) return;
     const timer = setInterval(act, milliseconds);
@@ -22,16 +24,16 @@ export function useNow(active: boolean, milliseconds: number): number {
 export function useAll<T>(list: LoadedList<T>): LoadedList<T> {
   const next = useEffectEvent(list.loadMore);
   const more = list.hasMore && !list.isLoadingMore && !list.error;
-  // `data` is here because `loadMore` does nothing while the list is being loaded again.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: see above
   useEffect(() => {
     if (more) next();
-  }, [more, list.data]);
+  }, [more]);
   return list;
 }
 
 /** Whether this person can start, re-run and cancel runs. False until it is known. */
-export function useCanWrite(repo: RepoRef): boolean {
-  const { data } = useRepo(repo);
-  return data !== undefined && !data.archived && ["write", "maintain", "admin"].includes(data.access);
+export function useCanWrite(repo: RepoRef): { canWrite: boolean; error: ApiError | null } {
+  const { data, error } = useRepo(repo);
+  const canWrite =
+    data !== undefined && !data.archived && ["write", "maintain", "admin"].includes(data.access);
+  return { canWrite, error };
 }

@@ -47,8 +47,8 @@ export function Runs({ params: repo }: PageProps<"/repos/$owner/$name/runs">) {
   return (
     <RepoPage repo={repo}>
       <h1>Runs</h1>
-      <div className="filters">
-        <label className="field">
+      <div className="std-filters">
+        <label className="std-field">
           Workflow
           <select
             value={workflow ?? ""}
@@ -65,7 +65,7 @@ export function Runs({ params: repo }: PageProps<"/repos/$owner/$name/runs">) {
             )}
           </select>
         </label>
-        <label className="field">
+        <label className="std-field">
           Status
           <select
             value={status ?? ""}
@@ -118,15 +118,15 @@ export function RunTable({ runs }: { runs: Run[] }) {
           <td>
             <RunStatus state={run.state} conclusion={run.conclusion} />
           </td>
-          <td className="wide">
+          <td className="std-wide">
             <Link
               to="/repos/$owner/$name/runs/$runId"
               params={{ ...run.repo, runId: String(run.id) }}
-              className="title"
+              className="std-title"
             >
               {run.title}
             </Link>
-            <div className="muted">
+            <div className="std-muted">
               {run.workflowName} #{run.number}
               {run.attempt > 1 && `, attempt ${run.attempt}`}
             </div>
