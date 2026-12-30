@@ -46,8 +46,8 @@ npm run check
 ```
 
 To save Actions minutes, GitHub runs these checks by itself only on `main`. To run them for a pull
-request, open **Actions**, choose **CI** and **Run workflow**, and pick the branch. The result shows on
-the pull request.
+request, add the label `run-ci`. New commits are not checked until you remove the label and add it again.
+GitHub shows the check as passed, though it was skipped, when a pull request gets another label later.
 
 ## Write a backend test against GitHub
 
