@@ -1,72 +1,71 @@
 # GitHub Custom UI
 
-A self-hosted, customizable interface for GitHub Actions, deployments and environments. People sign in
-with GitHub and act as themselves. Teams add their own React pages and components as a plugin.
+GitHub Custom UI will be a web page for your GitHub Actions, deployments and environments. You will host
+it yourself, and shape it to fit your team. People will sign in with their own GitHub account. Teams will
+be able to add their own pages.
 
-**Status:** the foundation, and the frontend with its plugin system. The backend answers "signed out" and
-"not implemented".
+The project is still young. Today you can start it, and you can write your own pages. You can't sign in
+yet, so for now you will only see the sign-in page.
 
-## Run it
+## Try it
 
-You need Docker with Compose. In this folder, run:
+You need Docker, with Docker Compose. Open a terminal in this folder and run:
 
 ```sh
 docker compose up --watch
 ```
 
-The first start compiles the backend, which takes a few minutes. Then open:
+The first start takes a few minutes. When it is ready, open <http://localhost:5173>.
 
-- <http://localhost:5173>: the frontend. It passes API requests on to the backend.
-- <http://localhost:4010/oidc/.well-known/jwks>: a simulated GitHub, with an example organization called
-  `acme`. The backend does not use it yet.
+You don't need a GitHub account for this. The project comes with a small stand-in for GitHub, and it runs
+on your own computer. The page does not use it yet.
 
-Changes to the frontend show at once. Changes to the Rust code restart its services.
+You can leave everything running while you work. When you change the web page, you see the result at once.
+When you change the server, it restarts by itself. That can take a moment.
 
-## What is where
+## Find your way around
 
-| Folder                    | Content                                                                           |
-| ------------------------- | --------------------------------------------------------------------------------- |
-| `crates/backend`          | The backend, in Rust. `src/api` defines the API.                                  |
-| `crates/github-simulator` | A simulated GitHub for tests and local development                                |
-| `openapi.json`            | The API description, generated from the backend                                   |
-| `packages/sdk`            | What plugins and pages build on. Its API types are generated from `openapi.json`. |
-| `packages/standard-pages` | The standard pages, which are a plugin too                                        |
-| `packages/shell`          | The frontend that runs the plugins, in React                                      |
-| `examples/release-board`  | A sample plugin                                                                   |
-| `custom-ui.json`          | Which plugins are built into the frontend                                         |
+- `packages/shell` is the web page.
+- `packages/standard-pages` holds the pages that come with it.
+- `packages/sdk` is the toolkit for building your own pages.
+- `examples/release-board` is a sample of what a team could build.
+- `crates/backend` is the server behind the page.
+- `crates/github-simulator` is the stand-in for GitHub.
 
-The API is defined once, in Rust. After changing it, run `npm run generate` and commit the result. The
-checks fail if you forget.
+The web page is written in TypeScript. The server is written in Rust.
 
-## Customize it
+## Make it yours
 
-Teams write plugins that add pages, add to the standard pages, or replace parts of them. See
-[Write a plugin](docs/plugins.md).
+You can add your own pages. You can also add to the pages that come with it, or replace them. You do this
+with a plugin, which is a small package of React code.
 
-## Check a change
+The guide [Write a plugin](docs/plugins.md) shows you how. The file `custom-ui.json` lists the plugins that
+are in use.
 
-You need the Rust version in `rust-toolchain.toml`, the Node.js version in `.node-version`, and the
-database from the development stack:
+## Check your changes
+
+You need Node.js and Rust. The files `.node-version` and `rust-toolchain.toml` tell you which versions.
+
+Install the packages and start the database:
 
 ```sh
 npm ci
 docker compose up --detach database
+```
+
+Then run all the checks:
+
+```sh
 npm run check
 ```
 
-## Write a backend test against GitHub
+If you changed the API, run `npm run generate` first. It updates the files that are made from the API.
+Please commit those files too.
 
-Start a simulator, set it up, and point the code under test at `github.urls()`:
+## Checks on GitHub
 
-```rust
-let github = Simulator::start("acme").await;
-github.add_user("alice");
-github.add_repo("web", RepoInput { private: true, access: &[("alice", Role::Write)], files: &[] });
-let app = github.add_app(AppInput::for_tests(callback_url, webhook_url));
-github.install(app.id, "alice", None);
-let tokens = github.sign_in(app.id, "alice");
-```
+GitHub runs the same checks each time `main` changes.
 
-Runs move only when the test calls `advance`, `finish` or `fail`. Requests that the simulator does not
-support answer 501. It is a model of GitHub, so anything security depends on also has to be tried on
-the real one.
+It does not check pull requests by itself, because that uses up our free minutes. To ask for a check, add
+the label `run-ci` to your pull request. If you push more commits later, remove the label and add it
+again.

@@ -58,7 +58,8 @@ const Replaced = createContext<readonly string[]>([]);
 
 /**
  * Makes a component that shows `standard`, unless a plugin replaces it. Inside its own replacement it shows
- * `standard`, so a plugin can add to a part or change only some cases.
+ * `standard`, so a plugin can add to a part or change only some cases. That includes what it gets as
+ * `children`, so avoid parts that contain themselves.
  */
 export function replaceable<Name extends keyof Replaceables>(
   name: Name,

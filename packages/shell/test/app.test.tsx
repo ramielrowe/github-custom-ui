@@ -265,7 +265,7 @@ test("a list grows by its next part, with the same filters", async () => {
   ]);
 });
 
-test("search parameters stay text", async () => {
+test("search parameters stay text, and changing them does not scroll", async () => {
   const Filter = () => {
     const [search, change] = useSearchParams();
     return (
@@ -277,9 +277,12 @@ test("search parameters stay text", async () => {
   open("/filter?branch=1&page=2", [
     { id: "filter", pages: [{ path: "/filter", title: "Filter", component: Filter }] },
   ]);
-  fireEvent.click(await screen.findByRole("button", { name: '{"branch":"1","page":"2"}' }));
+  const button = await screen.findByRole("button", { name: '{"branch":"1","page":"2"}' });
+  const scrollTo = vi.spyOn(window, "scrollTo");
+  fireEvent.click(button);
   expect(await screen.findByRole("button", { name: '{"branch":"true"}' })).toBeTruthy();
   expect(window.location.search).toBe("?branch=true");
+  expect(scrollTo).not.toHaveBeenCalled();
 });
 
 test("each of several actions at once gets its own result", async () => {
@@ -364,20 +367,24 @@ test("a check that was on its way does not undo signing out", async () => {
   expect(screen.getByText("You are not signed in.")).toBeTruthy();
 });
 
-test("notices when another tab signs in as someone else", async () => {
+test("tabs tell each other who is signed in", async () => {
+  const heard: unknown[] = [];
+  const otherTab = new BroadcastChannel("custom-ui-session");
+  otherTab.onmessage = ({ data }) => heard.push(data);
   let session: object = signedIn;
   open("/", [standard], { "GET /session": () => Response.json(session) });
   await screen.findByText("alice");
   session = { ...signedIn, person: { ...alice, id: 2, login: "bob" } };
-  const otherTab = new BroadcastChannel("custom-ui-session");
   otherTab.postMessage(2);
   expect(await screen.findByText("bob")).toBeTruthy();
+  // Each tab says whom it shows, so that the others can do the same.
+  await waitFor(() => expect(heard).toEqual([1, 2]));
   otherTab.close();
 });
 
 test("a plugin's own queries never reach the shell's", async () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
-  const Own = () => <p>{useQuery({ queryKey: ["session"], queryFn: () => "mine" }).data}</p>;
+  const Own = () => <p>{useQuery({ queryKey: ["mine"], queryFn: () => "mine" }).data}</p>;
   const WithProvider = () => {
     const [client] = useState(() => new QueryClient());
     return (
