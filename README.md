@@ -59,8 +59,12 @@ The tunnel gets a new address each time you start everything. That is fine, beca
 about it. You don't have to do the setup again.
 
 Sometimes the tunnel does not open. The server then waits for a minute, writes a warning to the log, and
-starts without it. If you see this warning before the setup, please stop everything and start it again. The
-app on GitHub only gets these messages if the tunnel was there during the setup.
+starts without it. If you see this warning before the setup, please stop everything and start it again.
+GitHub only sends these messages if the tunnel was there during the setup. If the tunnel never opens, you can
+still do the setup. You then see changes when you load the page again.
+
+The tunnel can also break later. If open pages stop updating by themselves, stop everything and start it
+again.
 
 If you did the setup before the tunnel was part of this project, please do it once more. How that works is
 below, where it says what to do if you lose the key. You can keep your key.

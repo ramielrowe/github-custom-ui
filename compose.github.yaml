@@ -72,7 +72,7 @@ configs:
         sleep 1
       done
       echo "WARNING: There is no tunnel, so GitHub cannot send webhooks and open pages do not update by themselves."
-      echo "The log of the service 'tunnel' says why. If you have not done the setup yet, start everything again first."
+      echo "The log of the service 'tunnel' says why. Start everything again to try once more, best before you do the setup."
       export WEBHOOK_URL=
       exec "$$@"
 
