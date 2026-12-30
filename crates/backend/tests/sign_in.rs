@@ -25,6 +25,7 @@ use sqlx::{PgPool, postgres::PgPoolOptions};
 use std::{
     collections::BTreeMap,
     fs,
+    os::unix::fs::symlink,
     path::PathBuf,
     sync::{
         Arc,
@@ -1005,4 +1006,28 @@ async fn nobody_gets_the_frontend_when_sessions_cannot_be_checked(database: PgPo
         assert_eq!(page.status, StatusCode::INTERNAL_SERVER_ERROR);
         assert!(!page.text.contains("lugin"));
     }
+}
+
+#[sqlx::test(migrator = "backend::MIGRATIONS")]
+async fn a_new_frontend_can_be_published_by_switching_a_link(database: PgPool) {
+    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("frontend-link");
+    let _ = fs::remove_dir_all(&folder);
+    let link = folder.join("current");
+    let publish = |version: &str| {
+        fs::create_dir_all(folder.join(version)).unwrap();
+        fs::write(folder.join(version).join("index.html"), version).unwrap();
+        let _ = fs::remove_file(&link);
+        symlink(folder.join(version), &link).unwrap();
+    };
+    publish("first");
+
+    let github = github().await;
+    registered(&github, &database).await;
+    let settings =
+        Settings { frontend: Some(Frontend::open(&link).unwrap()), ..settings(&github) };
+    let mut browser = Browser::new(&AppState::new(database, settings));
+    browser.sign_in("alice", "/auth/sign-in").await;
+    assert_eq!(browser.get("/").await.text, "first");
+    publish("second");
+    assert_eq!(browser.get("/").await.text, "second");
 }
