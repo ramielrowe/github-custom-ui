@@ -45,6 +45,10 @@ docker compose up --detach database
 npm run check
 ```
 
+To save Actions minutes, GitHub runs these checks by itself only on `main`. To run them for a pull
+request, open **Actions**, choose **CI** and **Run workflow**, and pick the branch. The result shows on
+the pull request.
+
 ## Write a backend test against GitHub
 
 Start a simulator, set it up, and point the code under test at `github.urls()`:

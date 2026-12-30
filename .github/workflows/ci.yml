@@ -1,7 +1,9 @@
 name: CI
 
+# Actions minutes are limited, so a pull request is checked only when someone asks: open the Actions
+# tab, choose CI and "Run workflow", and pick the branch. The result shows on the pull request.
 on:
-  pull_request:
+  workflow_dispatch:
   push:
     branches: [main]
 
@@ -10,12 +12,15 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
+    env:
+      # Compiles faster and keeps the cache small.
+      CARGO_PROFILE_DEV_DEBUG: 0
     services:
       database:
         image: postgres:18
@@ -31,5 +36,9 @@ jobs:
         with:
           node-version-file: .node-version
           cache: npm
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Other branches can read what main saved.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: npm ci
       - run: npm run check
