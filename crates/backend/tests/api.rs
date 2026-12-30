@@ -1,0 +1,114 @@
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    http::{Request, StatusCode},
+    response::Response,
+};
+use backend::{AppState, app};
+use serde_json::{Value, json};
+use sqlx::{PgPool, postgres::PgPoolOptions};
+use std::time::Duration;
+use tower::ServiceExt;
+
+/// A backend whose database does not exist, for tests that never reach it.
+fn without_database() -> Router {
+    let database = PgPoolOptions::new()
+        .acquire_timeout(Duration::from_millis(200))
+        .connect_lazy("postgres://127.0.0.1:1/none")
+        .unwrap();
+    app(AppState { database })
+}
+
+async fn send(app: Router, method: &str, path: &str, body: Option<(&str, String)>) -> Response {
+    let mut request = Request::builder().method(method).uri(path);
+    if let Some((content_type, _)) = &body {
+        request = request.header("content-type", *content_type);
+    }
+    let body = body.map_or_else(Body::empty, |(_, text)| Body::from(text));
+    app.oneshot(request.body(body).unwrap()).await.unwrap()
+}
+
+async fn json_of(response: Response) -> Value {
+    serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn nobody_is_signed_in_yet() {
+    let response = send(without_database(), "GET", "/api/v1/session", None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    assert_eq!(json_of(response).await, json!({ "status": "signed_out" }));
+}
+
+#[tokio::test]
+async fn planned_routes_say_that_they_are_not_implemented() {
+    let sha = "a".repeat(40);
+    let json = |value: Value| Some(("application/json", value.to_string()));
+    for (method, path, body) in [
+        ("DELETE", "/session", None),
+        ("GET", "/repos?search=web", None),
+        ("GET", "/repos/acme/web/runs?status=timed_out&workflowId=3", None),
+        ("GET", "/approvals?state=requested&state=approved&repo=acme/web&canApprove=true", None),
+        (
+            "POST",
+            "/repos/acme/web/workflows/3/dispatch",
+            json(json!({ "ref": "main", "inputs": { "dry": true } })),
+        ),
+        ("POST", "/repos/acme/web/runs/3/rerun", json(json!({ "jobs": "failed" }))),
+        ("POST", "/approvals/x/approve", json(json!({ "sha": sha }))),
+    ] {
+        let response = send(without_database(), method, &format!("/api/v1{path}"), body).await;
+        assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED, "{method} {path}");
+    }
+}
+
+#[tokio::test]
+async fn bad_input_is_refused_in_the_api_error_format() {
+    let dispatch = "/repos/acme/web/workflows/3/dispatch";
+    for (method, path, body) in [
+        ("GET", "/repos/acme/web/runs?brnach=main", None),
+        ("GET", "/repos/acme/web/runs?status=nope", None),
+        ("GET", "/repos/acme/web/runs/abc", None),
+        ("GET", "/repos/acme/a%2Fb", None),
+        ("GET", "/repos/../web", None),
+        ("POST", dispatch, None),
+        ("POST", dispatch, Some(("text/plain", r#"{"ref":"main"}"#.to_owned()))),
+        ("POST", dispatch, Some(("application/json", "{".to_owned()))),
+        (
+            "POST",
+            dispatch,
+            Some(("application/json", json!({ "ref": "x".repeat(300_000) }).to_string())),
+        ),
+        (
+            "POST",
+            "/approvals/x/approve",
+            Some(("application/json", json!({ "sha": "main" }).to_string())),
+        ),
+    ] {
+        let response = send(without_database(), method, &format!("/api/v1{path}"), body).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{method} {path}");
+        assert_eq!(json_of(response).await["error"]["code"], "invalid_request", "{method} {path}");
+    }
+}
+
+#[tokio::test]
+async fn unknown_routes_use_the_api_error_format() {
+    for (method, path) in [("GET", "/nope"), ("PUT", "/session")] {
+        let response = send(without_database(), method, &format!("/api/v1{path}"), None).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(json_of(response).await["error"]["code"], "not_found");
+    }
+}
+
+#[tokio::test]
+async fn health_reports_a_missing_database() {
+    let response = send(without_database(), "GET", "/health", None).await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
+
+/// Uses the development stack's database. `.cargo/config.toml` says where it is.
+#[sqlx::test]
+async fn health_is_fine_with_a_database(database: PgPool) {
+    let response = send(app(AppState { database }), "GET", "/health", None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+}

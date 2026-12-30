@@ -1,0 +1,173 @@
+use crate::{
+    Simulator,
+    state::{Commit, Environment, Repo, Role, State, User, Workflow, random_hex},
+    workflow_file::{WorkflowFile, is_workflow_path},
+};
+use std::collections::BTreeMap;
+
+pub struct RepoInput<'a> {
+    pub private: bool,
+    /// Login and role. The first person is the author of the first commit.
+    pub access: &'a [(&'a str, Role)],
+    /// Path and content.
+    pub files: &'a [(&'a str, &'a str)],
+}
+
+impl Simulator {
+    /// Adds a member of the organization.
+    pub fn add_user(&self, login: &str) {
+        self.with(|state| {
+            let id = state.new_id();
+            state.users.insert(login.to_owned(), User { id, login: login.to_owned() });
+        });
+    }
+
+    /// Creates a team in the organization, or replaces its members.
+    pub fn set_team(&self, slug: &str, logins: &[&str]) {
+        self.with(|state| {
+            let members = logins.iter().map(|login| state.user(login).login.clone()).collect();
+            state.teams.insert(slug.to_owned(), members);
+        });
+    }
+
+    /// Adds a repo whose default branch is `main`.
+    pub fn add_repo(&self, name: &str, input: RepoInput) {
+        self.with(|state| {
+            let author = state.user(input.access.first().expect("someone with access").0).clone();
+            let access = input
+                .access
+                .iter()
+                .map(|(login, role)| (state.user(login).login.clone(), *role))
+                .collect();
+            let repo = Repo {
+                id: state.new_id(),
+                name: name.to_owned(),
+                private: input.private,
+                default_branch: "main".into(),
+                created_at: state.now(),
+                access,
+                commits: Default::default(),
+                branches: Default::default(),
+                workflows: Default::default(),
+                environments: Default::default(),
+                deployments: Vec::new(),
+                artifacts: Vec::new(),
+            };
+            state.repos.insert(name.to_owned(), repo);
+            state.commit(name, "main", author, "Initial commit", input.files);
+        });
+    }
+
+    /// Changes what a person may do in a repo, or removes them from it.
+    pub fn set_access(&self, repo: &str, login: &str, role: Option<Role>) {
+        self.with(|state| {
+            let login = state.user(login).login.clone();
+            let access = &mut state.repo_mut(repo).access;
+            match role {
+                Some(role) => access.insert(login, role),
+                None => access.remove(&login),
+            };
+        });
+    }
+
+    /// Limits an environment to some branches, or to none for any branch.
+    pub fn add_environment(&self, repo: &str, name: &str, branches: Option<&[&str]>) {
+        self.with(|state| {
+            let branches =
+                branches.map(|names| names.iter().map(|&name| name.to_owned()).collect());
+            state.add_environment(repo, name, branches);
+        });
+    }
+
+    /// Adds a commit, and starts the workflows that listen for pushes. A new branch starts from the
+    /// default one. Gives the SHA.
+    pub fn push(
+        &self,
+        repo: &str,
+        branch: &str,
+        by: &str,
+        message: &str,
+        files: &[(&str, &str)],
+    ) -> String {
+        self.with(|state| {
+            let author = state.user(by).clone();
+            let commit = state.commit(repo, branch, author.clone(), message, files);
+            for (path, text) in commit.files.iter().filter(|(path, _)| is_workflow_path(path)) {
+                let file = WorkflowFile::parse(path, text);
+                if file.starts_on_push(branch) {
+                    state.create_run(repo, path, &file, branch, &commit, &author, "push");
+                }
+            }
+            commit.sha
+        })
+    }
+
+    pub fn head(&self, repo: &str, branch: &str) -> String {
+        self.with(|state| state.repo(repo).branches[branch].clone())
+    }
+
+    /// The ID of the workflow in a file on the default branch.
+    pub fn workflow_id(&self, repo: &str, path: &str) -> u64 {
+        self.with(|state| state.repo(repo).workflows[path].id)
+    }
+}
+
+impl State {
+    pub fn add_environment(&mut self, repo: &str, name: &str, branches: Option<Vec<String>>) {
+        let environment = Environment {
+            id: self.new_id(),
+            name: name.to_owned(),
+            branches,
+            created_at: self.now(),
+        };
+        self.repo_mut(repo).environments.insert(name.to_owned(), environment);
+    }
+
+    fn commit(
+        &mut self,
+        repo: &str,
+        branch: &str,
+        author: User,
+        message: &str,
+        files: &[(&str, &str)],
+    ) -> Commit {
+        let date = self.now();
+        let repo_name = repo;
+        let repo = self.repo_mut(repo);
+        let parent = repo.commit(branch).or_else(|| repo.commit(&repo.default_branch));
+        let mut all_files: BTreeMap<_, _> =
+            parent.map(|commit| commit.files.clone()).unwrap_or_default();
+        all_files.extend(files.iter().map(|(path, text)| (path.to_string(), text.to_string())));
+        let commit = Commit {
+            sha: random_hex(40),
+            parent: parent.map(|commit| commit.sha.clone()),
+            message: message.to_owned(),
+            author,
+            date,
+            files: all_files,
+        };
+        repo.branches.insert(branch.to_owned(), commit.sha.clone());
+        repo.commits.insert(commit.sha.clone(), commit.clone());
+        if branch == repo.default_branch {
+            for (path, text) in commit.files.iter().filter(|(path, _)| is_workflow_path(path)) {
+                self.register_workflow(repo_name, path, &WorkflowFile::parse(path, text));
+            }
+        }
+        commit
+    }
+
+    /// GitHub keeps a workflow's ID for as long as its path stays the same.
+    pub fn register_workflow(&mut self, repo: &str, path: &str, file: &WorkflowFile) -> Workflow {
+        let name = file.name.clone().unwrap_or_else(|| path.to_owned());
+        let new = Workflow {
+            id: self.new_id(),
+            path: path.to_owned(),
+            name: name.clone(),
+            enabled: true,
+            created_at: self.now(),
+        };
+        let workflow = self.repo_mut(repo).workflows.entry(path.to_owned()).or_insert(new);
+        workflow.name = name;
+        workflow.clone()
+    }
+}

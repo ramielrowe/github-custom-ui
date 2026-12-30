@@ -1,0 +1,79 @@
+# The development stack: `docker compose up --watch`, then open http://localhost:5173.
+# It has no secrets, and its ports are for this machine only.
+
+# Both Rust services share one cargo home, so its locks keep them out of each other's way.
+x-cargo: &cargo
+  CARGO_HOME: /cargo
+
+x-rust: &rust
+  image: rust:1.100.1-slim
+  working_dir: /app
+  init: true
+  volumes:
+    - ./Cargo.toml:/app/Cargo.toml:ro
+    - ./Cargo.lock:/app/Cargo.lock:ro
+    - ./crates:/app/crates:ro
+    - ./openapi.json:/app/openapi.json:ro
+    - cargo:/cargo
+    - target:/app/target
+  develop:
+    watch:
+      - { action: restart, path: ./crates }
+      - { action: restart, path: ./Cargo.lock }
+
+services:
+  shell:
+    image: node:26-slim
+    working_dir: /app
+    # Installs into a volume, so the packages on your own machine are left alone.
+    command: sh -c "npm ci --no-audit --no-fund && npm run dev -w @github-custom-ui/shell -- --host"
+    environment:
+      BACKEND_URL: http://backend:4000
+    ports: ["127.0.0.1:5173:5173"]
+    volumes:
+      - ./package.json:/app/package.json:ro
+      - ./package-lock.json:/app/package-lock.json:ro
+      - ./packages:/app/packages:ro
+      - node_modules:/app/node_modules
+    init: true
+    develop:
+      watch:
+        - { action: restart, path: ./package-lock.json }
+
+  backend:
+    <<: *rust
+    command: cargo run --locked -p backend
+    environment:
+      DATABASE_URL: postgres://postgres:dev@database/postgres
+      RUST_LOG: info
+      <<: *cargo
+    ports: ["127.0.0.1:4000:4000"]
+    depends_on:
+      database: { condition: service_healthy }
+
+  # A simulated GitHub with example repos. Its pages are at http://localhost:4010.
+  github:
+    <<: *rust
+    command: cargo run --locked -p github-simulator
+    environment:
+      INTERNAL_URL: http://github:4010
+      RUST_LOG: info
+      <<: *cargo
+    ports: ["127.0.0.1:4010:4010"]
+
+  database:
+    image: postgres:18
+    environment:
+      POSTGRES_PASSWORD: dev
+    ports: ["127.0.0.1:5432:5432"]
+    volumes: ["database:/var/lib/postgresql"]
+    healthcheck:
+      test: pg_isready -U postgres
+      interval: 2s
+      retries: 30
+
+volumes:
+  cargo:
+  target:
+  node_modules:
+  database:

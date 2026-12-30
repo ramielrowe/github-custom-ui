@@ -1,0 +1,90 @@
+//! A simulated GitHub with some example content, for local development.
+
+use anyhow::Context;
+use github_simulator::{RepoInput, Role, Simulator, Urls};
+use std::{env, time::Duration};
+use tokio::net::TcpListener;
+
+const CI: &str = "name: CI
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  test:
+    steps:
+      - run: npm ci
+      - run: npm test
+  lint:
+    steps:
+      - run: npm run lint
+";
+
+const DEPLOY: &str = "name: Deploy
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: What to deploy
+        required: true
+        default: latest
+      region:
+        type: choice
+        options: [us, eu]
+        default: us
+      dry_run:
+        type: boolean
+        default: false
+jobs:
+  staging:
+    environment: staging
+    steps:
+      - name: Deploy to staging
+        run: ./deploy.sh staging
+  production:
+    environment: production
+    steps:
+      - name: Deploy to production
+        run: ./deploy.sh production
+";
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    tracing_subscriber::fmt::init();
+    let port: u16 =
+        env::var("PORT").unwrap_or("4010".into()).parse().context("PORT is not a port")?;
+    let base = format!("http://localhost:{port}");
+    let for_programs = env::var("INTERNAL_URL").unwrap_or(base.clone());
+    let listener = TcpListener::bind(("0.0.0.0", port)).await.context("the port is in use")?;
+    let github = Simulator::serve("acme", listener, Urls::new(&base, &for_programs));
+    add_example(&github);
+    tracing::info!("simulated GitHub at {base}");
+
+    // Runs that people start should get somewhere.
+    let mut ticks = tokio::time::interval(Duration::from_secs(2));
+    loop {
+        ticks.tick().await;
+        for run in github.active_runs() {
+            github.advance(run);
+        }
+    }
+}
+
+fn add_example(github: &Simulator) {
+    for login in ["alice", "bob", "carol"] {
+        github.add_user(login);
+    }
+    github.set_team("release-approvers", &["alice", "bob"]);
+    let files = [(".github/workflows/ci.yml", CI), (".github/workflows/deploy.yml", DEPLOY)];
+    let access = [("alice", Role::Admin), ("bob", Role::Write), ("carol", Role::Read)];
+    for repo in ["api", "web"] {
+        github.add_repo(repo, RepoInput { private: true, access: &access, files: &files });
+        github.add_environment(repo, "staging", None);
+        github.add_environment(repo, "production", Some(&["main"]));
+        github.finish(github.dispatch(repo, files[1].0, "main", "alice"));
+        github.push(repo, "main", "bob", "Describe the setup", &[("docs/setup.md", "Run it.\n")]);
+        github.push(repo, "faster-start", "bob", "Start faster", &[("start.sh", "exec app\n")]);
+    }
+    if let Some(run) = github.active_runs().first() {
+        github.fail(*run);
+    }
+}
