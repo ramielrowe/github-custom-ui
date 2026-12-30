@@ -66,6 +66,8 @@ only need this list when you host it yourself.
 - `ENCRYPTION_KEY` protects what the server stores. Keep it safe, and keep it apart from the database.
 - `DATABASE_URL` is the address of your PostgreSQL database.
 - `WEBHOOK_URL` is where GitHub sends its updates. You can usually leave it out.
+- `FRONTEND_DIR` is the folder with the finished web page. You make it with `npm run build`, and find it in
+  `packages/shell/dist`. Only people who are signed in can load the files in it.
 - `PORT` is the port that the server listens on. It is 4000 if you leave it out.
 
 GitHub remembers `PUBLIC_URL` and `WEBHOOK_URL` from the setup. If you change one of them later, please

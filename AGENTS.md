@@ -19,8 +19,11 @@ of date.
   their next major version must not break plugins. Approvals go in `src/preview.ts`, which can still change.
 - `refresh` in `packages/sdk/src/keys.ts` turns a `ChangeSignal` into the queries to load again. Most actions
   use it now, and live updates should too.
-- The content security policy is in `packages/shell/custom-ui.ts` and also holds in development. The server
-  that will serve the built page has to add the header in `docs/plugins.md`.
+- The content security policy is in `packages/shell/custom-ui.ts` and also holds in development. The part
+  that only works as a header is in `crates/backend/src/frontend.rs`.
+- Nobody may get any part of the built frontend without a session, or learn what is in it. `frontend.rs`
+  sees to that. So the sign-in page is plain HTML from the backend, and plugins cannot change it. Never put
+  the names of plugins or pages in anything that is public, such as `/health` or an error.
 - Data of one person must not outlive them: keep it in the client from `DataContext`.
 
 ## Checks

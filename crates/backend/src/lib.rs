@@ -5,6 +5,7 @@ mod auth;
 pub mod config;
 pub mod error;
 mod extract;
+pub mod frontend;
 pub mod github;
 pub mod github_app;
 mod health;
@@ -60,7 +61,7 @@ pub fn app(state: AppState) -> Router {
         .route("/health", get(health::health))
         .nest(API_BASE_PATH, api::router())
         .nest("/auth", auth::router(&state))
-        .fallback(api::no_route)
+        .fallback(frontend::serve)
         // Without the query, because it can hold a sign-in code.
         .layer(TraceLayer::new_for_http().make_span_with(|request: &Request| {
             tracing::debug_span!("request", method = %request.method(), path = request.uri().path())

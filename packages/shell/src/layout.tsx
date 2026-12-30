@@ -33,14 +33,3 @@ export const Layout = replaceable("layout", ({ children }) => (
     <main>{children}</main>
   </>
 ));
-
-export const SignIn = replaceable("page.sign-in", ({ signInUrl }) => (
-  <main className="sign-in">
-    <title>Sign in · GitHub Custom UI</title>
-    <h1>GitHub Custom UI</h1>
-    <p>You are not signed in.</p>
-    <a className="button" href={signInUrl}>
-      Sign in with GitHub
-    </a>
-  </main>
-));

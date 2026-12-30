@@ -99,11 +99,16 @@ The backend can sign people in, but it does not have any data yet. The tests in
 A plugin can do anything in the app that the person viewing the page can do, so review it like any other
 production code.
 
-## Serve the built page
+## Who can see your plugin
 
-The built page contains its own content security policy. A policy inside a page cannot stop other sites from
-showing it in a frame, so the server has to send this header with it:
+`npm run build` puts the finished frontend in `packages/shell/dist`. Set `FRONTEND_DIR` to that folder, and
+the backend serves it, but only to people who are signed in.
 
-```
-Content-Security-Policy: frame-ancestors 'none'
-```
+Everyone else gets a small sign-in page from the backend. It has no JavaScript, and nothing from a plugin.
+Every other address of the frontend leads to that page, whether it exists or not. So nobody can find out
+which plugins or pages there are. Browsers and proxies are told not to keep a copy of any file.
+
+Don't serve that folder from anywhere else, such as a web server or a content delivery network. It would
+give the files to everyone.
+
+The development server gives its files to everyone who can reach it. It is for your own computer only.

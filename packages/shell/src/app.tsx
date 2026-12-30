@@ -1,8 +1,8 @@
 import type { ApiClient, Registry } from "@github-custom-ui/sdk/shell";
 import { PluginBoundary, SdkProvider } from "@github-custom-ui/sdk/shell";
 import { createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from "@tanstack/react-router";
-import { type ComponentType, useState } from "react";
-import { Layout, SignIn } from "./layout.tsx";
+import { type ComponentType, useEffect, useState } from "react";
+import { Layout } from "./layout.tsx";
 
 type Page = Registry["pages"][number];
 
@@ -47,15 +47,28 @@ function createAppRouter(pages: readonly Page[]) {
   });
 }
 
-/** Comes back to this page after signing in. */
-function SignInHere() {
-  const { pathname, search } = window.location;
-  // Two slashes at the start would mean another site.
-  const returnTo = pathname.replace(/^\/+/, "/") + search;
-  return <SignIn signInUrl={`/auth/sign-in?${new URLSearchParams({ returnTo })}`} />;
+/**
+ * Leaves for the backend's sign-in page. The backend gives this app only to signed-in people, so nothing
+ * of it may stay on screen.
+ */
+function SignedOut({ leaveFor }: { leaveFor: (address: string) => void }) {
+  useEffect(() => {
+    const { pathname, search } = window.location;
+    // Two slashes at the start would mean another site.
+    const returnTo = pathname.replace(/^\/+/, "/") + search;
+    leaveFor(`/auth/signed-out?${new URLSearchParams({ returnTo })}`);
+  }, [leaveFor]);
+  return <p>You are signed out.</p>;
 }
 
-export function App({ api, registry }: { api: ApiClient; registry: Registry }) {
+interface AppProps {
+  api: ApiClient;
+  registry: Registry;
+  /** Opens an address of the backend instead of this page. */
+  leaveFor: (address: string) => void;
+}
+
+export function App({ api, registry, leaveFor }: AppProps) {
   const [router] = useState(() => createAppRouter(registry.pages));
   return (
     <SdkProvider
@@ -63,7 +76,7 @@ export function App({ api, registry }: { api: ApiClient; registry: Registry }) {
       registry={registry}
       loading={<p>Loading…</p>}
       failed={(error) => <p role="alert">{error.message}</p>}
-      signedOut={<SignInHere />}
+      signedOut={<SignedOut leaveFor={leaveFor} />}
     >
       <RouterProvider router={router} />
     </SdkProvider>

@@ -17,6 +17,7 @@ fn state(database: PgPool) -> AppState {
         organization: "acme".to_owned().try_into().unwrap(),
         encryption_key: [1; 32],
         github: GitHubUrls::default(),
+        frontend: None,
     };
     AppState::new(database, settings)
 }
