@@ -409,7 +409,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Follow changes as server-sent events. The data of each event is one `ChangeSignal`. */
+        /**
+         * Follow changes as server-sent events. The data of each event is one `ChangeSignal`. The stream
+         *     says nothing about changes from before it opened.
+         */
         get: operations["stream_signals"];
         put?: never;
         post?: never;

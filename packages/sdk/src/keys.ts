@@ -1,4 +1,4 @@
-import type { QueryClient, QueryKey } from "@tanstack/react-query";
+import { partialMatchKey, type QueryClient, type QueryKey } from "@tanstack/react-query";
 import type { ChangeSignal, RepoRef } from "./api.generated.ts";
 
 // GitHub ignores case in these names, so links with a different case share their data.
@@ -19,6 +19,9 @@ export const keys = {
   github: ["github"],
 } as const;
 
+/** The start of the keys for what plugins load themselves. Changes on GitHub do not concern it. */
+export const PLUGIN = "plugin";
+
 function affected(change: ChangeSignal): QueryKey[] {
   switch (change.type) {
     case "run":
@@ -35,7 +38,17 @@ function affected(change: ChangeSignal): QueryKey[] {
   }
 }
 
-/** Asks again for the data that a change affects, if a page is showing it. */
-export async function refresh(queries: QueryClient, change: ChangeSignal): Promise<void> {
-  await Promise.all(affected(change).map((queryKey) => queries.invalidateQueries({ queryKey })));
+/**
+ * Asks again for the data that some changes affect, if a page is showing it. Each request is sent only once,
+ * and requests that are already on their way start again unless `cancelRefetch` is false.
+ */
+export async function refresh(
+  queries: QueryClient,
+  changes: readonly ChangeSignal[],
+  options?: { cancelRefetch: boolean },
+): Promise<void> {
+  const keys = changes.flatMap(affected);
+  const predicate = ({ queryKey }: { queryKey: QueryKey }) =>
+    queryKey[0] !== PLUGIN && keys.some((key) => partialMatchKey(queryKey, key));
+  await queries.invalidateQueries({ predicate }, options);
 }

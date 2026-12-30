@@ -48,6 +48,9 @@ const runs = useRuns({ owner: "acme", name: "web" }, { branch: "main" });
 `runs.data` is undefined while loading. `runs.error` says why the latest request failed, and its `message`
 can be shown to the person. Lists come in parts: call `runs.loadMore()` while `runs.hasMore` is true.
 
+The hooks also load again by themselves when something changes on GitHub, so a page needs no timer for that.
+GitHub does not report the steps of a running job.
+
 Hooks such as `useRerun` change something. `run` never throws, so check its result:
 
 ```tsx

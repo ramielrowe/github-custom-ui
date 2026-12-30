@@ -171,6 +171,14 @@ impl SignedIn {
         Ok(signed_in.still_has_access(&row).await?.then_some(signed_in))
     }
 
+    /// For work that goes on after the request was checked.
+    pub async fn is_still_signed_in(&self) -> ApiResult<bool> {
+        match load_row(&self.state, &self.id).await? {
+            Some(row) => self.still_has_access(&row).await,
+            None => Ok(false),
+        }
+    }
+
     async fn still_has_access(&self, row: &Row) -> ApiResult<bool> {
         let trusted = Utc::now() - row.checked_at < TRUST_LAST_CHECK;
         if trusted && Utc::now() < row.next_check_at {

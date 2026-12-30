@@ -89,7 +89,7 @@ export function useApprove(): Action<Decision, Approval> {
         }),
       ),
     (queries, { approval }) =>
-      refresh(queries, { type: "approval", repo: approval.repo, approvalId: approval.id }),
+      refresh(queries, [{ type: "approval", repo: approval.repo, approvalId: approval.id }]),
   );
 }
 
@@ -104,7 +104,7 @@ export function useReject(): Action<Decision, Approval> {
         }),
       ),
     (queries, { approval }) =>
-      refresh(queries, { type: "approval", repo: approval.repo, approvalId: approval.id }),
+      refresh(queries, [{ type: "approval", repo: approval.repo, approvalId: approval.id }]),
   );
 }
 
@@ -120,6 +120,6 @@ export function useCancelApproval(): Action<Decision, Approval> {
         }),
       ),
     (queries, { approval }) =>
-      refresh(queries, { type: "approval", repo: approval.repo, approvalId: approval.id }),
+      refresh(queries, [{ type: "approval", repo: approval.repo, approvalId: approval.id }]),
   );
 }

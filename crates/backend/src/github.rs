@@ -180,6 +180,15 @@ impl GitHub {
         path.starts_with('/').then(|| path.to_owned())
     }
 
+    /// The path to the next part of a list, if there is one.
+    pub fn next_page(&self, response: &Response) -> Option<String> {
+        let links = response.headers().get("link")?.to_str().ok()?;
+        let next = links.split(',').find(|link| link.contains("rel=\"next\""))?;
+        let (address, _) = next.trim().strip_prefix('<')?.split_once('>')?;
+        let path = address.strip_prefix(&self.urls.api)?;
+        path.starts_with('/').then(|| path.to_owned())
+    }
+
     pub async fn get<T: DeserializeOwned>(
         &self,
         auth: Auth<'_>,

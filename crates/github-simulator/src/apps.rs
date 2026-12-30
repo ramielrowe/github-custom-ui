@@ -44,7 +44,8 @@ impl AppInput {
             ("deployments", Level::Read),
             ("members", Level::Read),
         ];
-        let events = ["workflow_run", "workflow_job", "deployment", "deployment_status"];
+        let events =
+            ["workflow_run", "workflow_job", "deployment", "deployment_status", "repository"];
         Self {
             name: "Custom UI".into(),
             url: "https://custom-ui.example".into(),

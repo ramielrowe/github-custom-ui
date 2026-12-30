@@ -9,6 +9,7 @@ import type { ActionName } from "./api.generated.ts";
 import type { ApiClient } from "./client.ts";
 import { DataContext, SessionContext, useRequired } from "./context.ts";
 import type { ApiError } from "./errors.ts";
+import { PLUGIN } from "./keys.ts";
 
 // These types and options are the SDK's own, so that a new version of TanStack Query does not break plugins.
 
@@ -169,7 +170,7 @@ async function withRealErrors<T>(run: () => Promise<T>): Promise<T> {
 }
 
 // Apart from the SDK's own data, whatever a plugin calls itself.
-const ownKey = (key: DataKey): QueryKey => ["plugin", ...key];
+const ownKey = (key: DataKey): QueryKey => [PLUGIN, ...key];
 
 export interface LoadOptions<T> {
   /** Has to contain everything that `load` depends on. Components with the same key share one request. */

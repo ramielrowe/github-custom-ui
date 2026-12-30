@@ -4,6 +4,7 @@ import type { Session } from "./api.generated.ts";
 import type { ApiClient } from "./client.ts";
 import { DataContext, RegistryContext, SessionContext } from "./context.ts";
 import { ApiError, unwrap } from "./errors.ts";
+import { followChanges } from "./live.ts";
 import type { Registry } from "./registry.ts";
 
 const SESSION = ["session"];
@@ -86,24 +87,26 @@ function PersonData(props: {
 }) {
   const { personId, onPersonGone, children } = props;
   const [api] = useState(() => props.api.as(personId));
-  const [queries] = useState(() => {
-    const onError = (error: unknown) => {
-      if (isCode(error, "not_signed_in", "person_changed")) onPersonGone();
-    };
-    return new QueryClient({
-      queryCache: new QueryCache({ onError }),
-      mutationCache: new MutationCache({ onError }),
-      defaultOptions: {
-        queries: {
-          // Each answer can cost the person some of GitHub's hourly limit.
-          staleTime: 30_000,
-          retry: (failures, error) => failures < 2 && isCode(error, "unreachable", "github_unavailable"),
-        },
-        // The browser can wrongly report that it is offline, and a paused change would be sent much later.
-        mutations: { networkMode: "always" },
-      },
-    });
+  const [onError] = useState(() => (error: unknown) => {
+    if (isCode(error, "not_signed_in", "person_changed")) onPersonGone();
   });
+  const [queries] = useState(
+    () =>
+      new QueryClient({
+        queryCache: new QueryCache({ onError }),
+        mutationCache: new MutationCache({ onError }),
+        defaultOptions: {
+          queries: {
+            // Each answer can cost the person some of GitHub's hourly limit.
+            staleTime: 30_000,
+            retry: (failures, error) => failures < 2 && isCode(error, "unreachable", "github_unavailable"),
+          },
+          // The browser can wrongly report that it is offline, and a paused change would be sent much later.
+          mutations: { networkMode: "always" },
+        },
+      }),
+  );
   useMounted(queries);
+  useEffect(() => followChanges({ api, queries, onError }), [api, queries, onError]);
   return <DataContext value={{ api, queries }}>{children}</DataContext>;
 }
