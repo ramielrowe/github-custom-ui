@@ -48,9 +48,11 @@ where
         let flight = {
             let mut flights = self.lock();
             let start = || {
-                let landing = Landing { flights: self.clone(), key: key.clone() };
+                let (flights, key) = (self.clone(), key.clone());
                 let task = tokio::spawn(async move {
-                    let _landing = landing;
+                    // Not made earlier: a runtime that is stopping drops this at once, and the
+                    // lock is still held then.
+                    let _landing = Landing { flights, key };
                     work.await
                 });
                 task.map(|result| result.unwrap_or_else(|panic| Err(ApiError::internal(panic))))
@@ -92,5 +94,20 @@ mod tests {
         assert!(flights.join("a", async { panic!("on purpose") }).await.is_err());
         assert_eq!(flights.join("a", async { Ok(3) }).await.unwrap(), 3);
         assert!(flights.lock().is_empty());
+    }
+
+    #[test]
+    fn nothing_hangs_when_the_backend_stops() {
+        let (done, wait) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            let handle = runtime.handle().clone();
+            drop(runtime);
+            let _entered = handle.enter();
+            let flights = Flights::default();
+            let flight = flights.join("a", async { Ok(1) });
+            done.send(flight.now_or_never().unwrap().is_err()).unwrap();
+        });
+        assert!(wait.recv_timeout(std::time::Duration::from_secs(5)).unwrap());
     }
 }

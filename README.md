@@ -74,8 +74,11 @@ only need this list when you host it yourself.
   the web page on its own.
 - `PORT` is the port that the server listens on. It is 4000 if you leave it out.
 
-Only members of your organization can sign in. If someone leaves, they lose their access here within ten
-minutes. If GitHub is down, it can take up to an hour.
+Only members of your organization can sign in. If you set `GITHUB_TEAM`, only members of that team can.
+People in the teams below it count too. Someone who leaves loses their access here after about ten minutes.
+If GitHub is down, it can take up to an hour.
+
+Did you rename the team on GitHub? Then please change `GITHUB_TEAM` too.
 
 GitHub remembers `PUBLIC_URL` and `WEBHOOK_URL` from the setup. If you change one of them later, please
 change it in the settings of your app on GitHub too.

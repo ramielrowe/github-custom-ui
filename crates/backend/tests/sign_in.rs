@@ -18,6 +18,7 @@ use backend::{
     sessions::SignedIn,
 };
 use chrono::TimeDelta;
+use futures_util::future::join_all;
 use github_simulator::{App, AppInput, Membership, RepoInput, Role, Simulator};
 use reqwest::{Client, redirect::Policy};
 use serde_json::{Value, json};
@@ -28,7 +29,7 @@ use std::{
     os::unix::fs::symlink,
     path::PathBuf,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
@@ -117,6 +118,64 @@ impl TokenGate {
         while self.calls.load(Ordering::Relaxed) == 0 {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
+    }
+}
+
+/// Stands between the backend and GitHub's API, to cause trouble there.
+#[derive(Clone)]
+struct ApiGate {
+    url: String,
+    trouble: Arc<Mutex<Option<Trouble>>>,
+    calls: Arc<AtomicUsize>,
+}
+
+/// The path that has trouble, and the answer to it. Without an answer, it stays silent.
+type Trouble = (&'static str, Option<Answer>);
+type Answer = (u16, &'static str);
+
+const MEMBERSHIP: &str = "/user/memberships/orgs/acme";
+
+impl ApiGate {
+    async fn start(github: &Simulator) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gate = Self {
+            url: format!("http://{}", listener.local_addr().unwrap()),
+            trouble: Arc::default(),
+            calls: Arc::default(),
+        };
+        let (this, api) = (gate.clone(), github.urls().api);
+        let forward = async move |request: Request<Body>| {
+            let (mut parts, body) = request.into_parts();
+            let trouble = *this.trouble.lock().unwrap();
+            if let Some((_, answer)) = trouble.filter(|(path, _)| *path == parts.uri.path()) {
+                this.calls.fetch_add(1, Ordering::Relaxed);
+                let Some((status, text)) = answer else { return std::future::pending().await };
+                return (StatusCode::from_u16(status).unwrap(), text.to_owned());
+            }
+            parts.headers.remove("host");
+            let body = to_bytes(body, usize::MAX).await.unwrap();
+            let request = github_client().request(parts.method, format!("{api}{}", parts.uri));
+            let answer = request.headers(parts.headers).body(body).send().await.unwrap();
+            (answer.status(), answer.text().await.unwrap())
+        };
+        let router = Router::new().fallback(forward);
+        tokio::spawn(async move { axum::serve(listener, router).await });
+        gate
+    }
+
+    fn cause(&self, path: &'static str, answer: Option<Answer>) {
+        *self.trouble.lock().unwrap() = Some((path, answer));
+        self.calls.store(0, Ordering::Relaxed);
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::Relaxed)
+    }
+
+    fn backend(&self, github: &Simulator, database: &PgPool) -> AppState {
+        let mut settings = settings(github);
+        settings.github.api = self.url.clone();
+        AppState::new(database.clone(), settings)
     }
 }
 
@@ -452,7 +511,6 @@ async fn a_refused_sign_in_leaves_nothing_behind(database: PgPool) {
     let team =
         Settings { team: Some("deployers".to_owned().try_into().unwrap()), ..settings(&github) };
     let with_team = AppState::new(database.clone(), team);
-    let gate = TokenGate::start(&github).await;
 
     let before = everything_in(&database).await;
     for (state, login, membership, reason) in [
@@ -462,14 +520,11 @@ async fn a_refused_sign_in_leaves_nothing_behind(database: PgPool) {
         // Bob has not accepted the invitation to the team.
         (&with_team, "bob", Membership::Active, "the team <strong>deployers"),
         (&with_team, "eve", Membership::None, "Only members of <strong>acme"),
-        // Nobody gets in when GitHub does not answer.
-        (&gate.backend(&github, &database), "alice", Membership::Active, ""),
     ] {
-        gate.failing.store(true, Ordering::Relaxed);
         github.set_membership(login, membership);
         let mut browser = Browser::new(state);
         let page = browser.sign_in(login, "/auth/sign-in").await;
-        assert!(matches!(page.status.as_u16(), 403 | 502), "{login} {membership:?}");
+        assert_eq!(page.status, StatusCode::FORBIDDEN, "{login} {membership:?}");
         assert!(page.text.contains(reason), "{login} {membership:?}: {}", page.text);
         assert!(browser.cookies.is_empty());
         assert_eq!(everything_in(&database).await, before, "{login} {membership:?}");
@@ -479,6 +534,70 @@ async fn a_refused_sign_in_leaves_nothing_behind(database: PgPool) {
     let mut browser = Browser::new(&with_team);
     assert_eq!(browser.sign_in("alice", "/auth/sign-in").await.location(), "/");
     assert_ne!(everything_in(&database).await, before);
+}
+
+#[sqlx::test(migrator = "backend::MIGRATIONS")]
+async fn nobody_gets_in_without_a_clear_answer(database: PgPool) {
+    let github = github().await;
+    registered(&github, &database).await;
+    let gate = ApiGate::start(&github).await;
+    let state = gate.backend(&github, &database);
+    let before = everything_in(&database).await;
+    for (path, trouble, status) in [
+        ("/user", (503, ""), 502),
+        (MEMBERSHIP, (503, ""), 502),
+        (MEMBERSHIP, (429, "{}"), 429),
+        (MEMBERSHIP, (200, "{}"), 500),
+        // An organization can block an app, or ask for single sign-on first.
+        (MEMBERSHIP, (403, r#"{ "message": "Resource protected by organization SAML" }"#), 403),
+    ] {
+        gate.cause(path, Some(trouble));
+        let mut browser = Browser::new(&state);
+        let page = browser.sign_in("alice", "/auth/sign-in").await;
+        assert_eq!(page.status, status, "{path} {trouble:?}: {}", page.text);
+        assert_eq!(gate.calls(), 1);
+        assert!(browser.cookies.is_empty());
+        assert_eq!(everything_in(&database).await, before, "{path} {trouble:?}");
+        assert_eq!(github.sign_in_count(), 0, "{path} {trouble:?}");
+    }
+
+    // The browser goes away while GitHub is slow.
+    gate.cause(MEMBERSHIP, None);
+    let mut browser = Browser::new(&state);
+    let sign_in = tokio::spawn(async move { browser.sign_in("alice", "/auth/sign-in").await });
+    while gate.calls() == 0 {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    assert_eq!(github.sign_in_count(), 1);
+    sign_in.abort();
+    let forgotten = async {
+        while github.sign_in_count() > 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(15), forgotten).await.unwrap();
+    assert_eq!(everything_in(&database).await, before);
+}
+
+#[sqlx::test(migrator = "backend::MIGRATIONS")]
+async fn another_organization_with_the_same_name_does_not_count(database: PgPool) {
+    let github = github().await;
+    let (state, _) = registered(&github, &database).await;
+    let query = "update github_app set organization_id = organization_id + 1";
+    sqlx::query(query).execute(&database).await.unwrap();
+    let page = Browser::new(&state).sign_in("alice", "/auth/sign-in").await;
+    assert_eq!(page.status, StatusCode::FORBIDDEN);
+    assert_eq!((session_count(&database).await, github.sign_in_count()), (0, 0));
+}
+
+#[sqlx::test(migrator = "backend::MIGRATIONS")]
+async fn a_session_that_cannot_be_saved_leaves_no_token(database: PgPool) {
+    let github = github().await;
+    let (state, _) = registered(&github, &database).await;
+    sqlx::query("alter table sessions rename to gone").execute(&database).await.unwrap();
+    let page = Browser::new(&state).sign_in("alice", "/auth/sign-in").await;
+    assert_eq!(page.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(github.sign_in_count(), 0);
 }
 
 /// Every row of every table, with the transaction that wrote it. Also how many rows were ever added,
@@ -509,7 +628,8 @@ async fn everything_in(database: &PgPool) -> Vec<String> {
 
 /// Makes the last check of everyone's access older.
 async fn age_checks(database: &PgPool, age: &str) {
-    let query = format!("update sessions set checked_at = now() - interval '{age}'");
+    let query =
+        format!("update sessions set checked_at = now() - interval '{age}', next_check_at = now()");
     sqlx::query(sqlx::AssertSqlSafe(query)).execute(database).await.unwrap();
 }
 
@@ -542,6 +662,37 @@ async fn people_who_lose_access_are_signed_out(database: PgPool) {
         github.set_membership("bob", Membership::Active);
         github.set_team("deployers", &["alice", "bob"]);
     }
+}
+
+#[sqlx::test(migrator = "backend::MIGRATIONS")]
+async fn a_check_without_an_answer_signs_nobody_out(database: PgPool) {
+    let github = github().await;
+    registered(&github, &database).await;
+    let gate = ApiGate::start(&github).await;
+    let mut browser = Browser::new(&gate.backend(&github, &database));
+    browser.sign_in("alice", "/auth/sign-in").await;
+    for trouble in [Some((503, "")), Some((429, "{}")), None] {
+        gate.cause(MEMBERSHIP, trouble);
+        age_checks(&database, "11 minutes").await;
+        // GitHub gets a pause after an error, and one question at a time while it is slow.
+        for _ in 0..3 {
+            assert_eq!(browser.session().await["status"], "signed_in", "{trouble:?}");
+        }
+        assert_eq!(gate.calls(), 1, "{trouble:?}");
+    }
+}
+
+#[sqlx::test(migrator = "backend::MIGRATIONS")]
+async fn a_no_counts_even_if_the_session_cannot_be_deleted(database: PgPool) {
+    let github = github().await;
+    let (state, _) = registered(&github, &database).await;
+    let mut browser = Browser::new(&state);
+    browser.sign_in("bob", "/auth/sign-in").await;
+    github.set_membership("bob", Membership::None);
+    age_checks(&database, "11 minutes").await;
+    let query = "create rule keep as on delete to sessions do instead select 1 / 0";
+    sqlx::query(query).execute(&database).await.unwrap();
+    assert_eq!(browser.session().await["status"], "signed_out");
 }
 
 #[sqlx::test(migrator = "backend::MIGRATIONS")]
@@ -663,6 +814,33 @@ async fn a_slow_github_leaves_database_connections_for_others(database: PgPool) 
 }
 
 #[sqlx::test(migrator = "backend::MIGRATIONS")]
+async fn access_checks_do_not_wait_for_a_slow_refresh(database: PgPool) {
+    let github = github().await;
+    let (state, _) = registered(&github, &database).await;
+    let gate = TokenGate::start(&github).await;
+    let options = PgPoolOptions::new().max_connections(5).acquire_timeout(Duration::from_secs(2));
+    let small = options.connect_with((*database.connect_options()).clone()).await.unwrap();
+    let copy = gate.backend(&github, &small);
+    let mut browsers = Vec::new();
+    for _ in 0..4 {
+        let mut browser = Browser::new(&state);
+        browser.sign_in("alice", "/auth/sign-in").await;
+        browsers.push(browser);
+    }
+    expire_tokens(&database).await;
+    age_checks(&database, "11 minutes").await;
+    gate.open.forget_permits(1000);
+
+    // Each refresh holds a connection. The check goes on with the old token after two seconds.
+    join_all(browsers.iter().map(|browser| signed_in(&copy, browser))).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(gate.calls(), 4);
+    let health = Browser::new(&copy).get("/health").await;
+    assert_eq!(health.status, StatusCode::OK);
+    gate.open.add_permits(1000);
+}
+
+#[sqlx::test(migrator = "backend::MIGRATIONS")]
 async fn a_token_that_github_refuses_early_is_refreshed(database: PgPool) {
     let github = github().await;
     let (state, app) = registered(&github, &database).await;
@@ -673,7 +851,7 @@ async fn a_token_that_github_refuses_early_is_refreshed(database: PgPool) {
     // Our clock says that the token is still good.
     github.advance_time(TimeDelta::hours(9));
     let requests = [login(&person), login(&person), login(&person)];
-    for result in futures_join(requests).await {
+    for result in join_all(requests).await {
         assert_eq!(result.unwrap(), "alice");
     }
 
@@ -681,12 +859,6 @@ async fn a_token_that_github_refuses_early_is_refreshed(database: PgPool) {
     github.revoke_authorization(app.id, "alice");
     assert_eq!(login(&person).await, Err(ErrorCode::NotSignedIn));
     assert_eq!(browser.session().await["status"], "signed_out");
-}
-
-async fn futures_join<T>(futures: [impl Future<Output = T>; 3]) -> [T; 3] {
-    let [a, b, c] = futures;
-    let (a, b, c) = tokio::join!(a, b, c);
-    [a, b, c]
 }
 
 #[sqlx::test(migrator = "backend::MIGRATIONS")]
@@ -1023,8 +1195,7 @@ async fn a_new_frontend_can_be_published_by_switching_a_link(database: PgPool) {
 
     let github = github().await;
     registered(&github, &database).await;
-    let settings =
-        Settings { frontend: Some(Frontend::open(&link).unwrap()), ..settings(&github) };
+    let settings = Settings { frontend: Some(Frontend::open(&link).unwrap()), ..settings(&github) };
     let mut browser = Browser::new(&AppState::new(database, settings));
     browser.sign_in("alice", "/auth/sign-in").await;
     assert_eq!(browser.get("/").await.text, "first");
