@@ -145,8 +145,9 @@ export function readInputs(inputs: readonly WorkflowInput[], values: FormData): 
       const text = typeof value === "string" ? value : "";
       // Clearing a field that has a default is a choice too.
       if (text === "" && field.default === null) return [];
-      // GitHub still knows the exact default, but JavaScript rounds long numbers.
-      if (field.type === "number" && text === String(field.default)) return [];
+      // JavaScript rounds long numbers, but GitHub still knows the exact default.
+      const isRounded = Math.abs(Number(text)) > Number.MAX_SAFE_INTEGER && text === String(field.default);
+      if (field.type === "number" && isRounded) return [];
       // Numbers stay text, because GitHub takes them that way and a long one would not fit.
       return [[name, text]];
     }),

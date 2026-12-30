@@ -62,6 +62,7 @@ const form: WorkflowForm = {
       required: true,
       field: { type: "string", default: "latest" },
     },
+    { name: "parts", description: null, required: false, field: { type: "number", default: 4 } },
     { name: "note", description: null, required: false, field: { type: "string", default: null } },
     { name: "title", description: null, required: false, field: { type: "string", default: "None" } },
     {
@@ -310,7 +311,7 @@ test("a workflow starts with what the person filled in, and leads to the new run
   // `size` keeps its default. `note` and `target` have no default and were left empty. `title` was cleared on purpose.
   expect(await asked("POST /repos/acme/web/workflows/3/dispatch")[0]?.json()).toEqual({
     ref: "main",
-    inputs: { version: "v2", title: "", copies: "3", region: "eu", dry_run: false },
+    inputs: { version: "v2", parts: "4", title: "", copies: "3", region: "eu", dry_run: false },
   });
 });
 
