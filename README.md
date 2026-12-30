@@ -1,8 +1,8 @@
 # GitHub Custom UI
 
 GitHub Custom UI will be a web page for your GitHub Actions, deployments and environments. You will host
-it yourself, and shape it to fit your team. People will sign in with their own GitHub account. Teams will
-be able to add their own pages.
+it yourself, and shape it to fit your team. People will sign in with their own GitHub account. Teams can
+add their own pages.
 
 The project is still young. Today you can start it, and you can write your own pages. You can't sign in
 yet, so for now you will only see the sign-in page.
