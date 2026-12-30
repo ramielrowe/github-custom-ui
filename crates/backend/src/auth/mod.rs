@@ -7,6 +7,9 @@ mod setup;
 mod sign_in;
 mod trips;
 
+pub use setup::setup_code;
+pub use sign_in::SignInLimit;
+
 use crate::AppState;
 use axum::{
     Router,

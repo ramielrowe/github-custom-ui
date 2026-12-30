@@ -8,13 +8,17 @@ use crate::{
     error::ApiError,
     extract::Query,
     github::{Auth, TokenError},
-    github_app::{Account, GitHubApp},
-    sessions::{self, NewPerson},
+    github_app::{GitHubApp, Owner},
+    sessions::{self, Account},
 };
 use axum::{extract::State, http::StatusCode, response::Redirect};
 use axum_extra::extract::CookieJar;
 use maud::html;
 use serde::Deserialize;
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 use url::Url;
 
 #[derive(Deserialize)]
@@ -53,6 +57,9 @@ fn callback_url(state: &AppState) -> String {
     state.settings.public_url.join("/auth/callback").expect("a plain path").into()
 }
 
+/// Browsers and servers refuse long cookies, and this goes into one.
+const LONGEST_PAGE: usize = 1000;
+
 /// Gives the path and query to return to. Anything that leads elsewhere becomes the first page.
 fn local_page(public_url: &Url, wanted: Option<&str>) -> String {
     let url = wanted
@@ -63,7 +70,9 @@ fn local_page(public_url: &Url, wanted: Option<&str>) -> String {
         .filter(|url| !url.path().starts_with("//"))
         // Signing in must not lead back to signing in.
         .filter(|url| !url.path().starts_with("/auth/"));
-    url.map_or("/".into(), |url| url[url::Position::BeforePath..].to_owned())
+    url.map(|url| url[url::Position::BeforePath..].to_owned())
+        .filter(|page| page.len() <= LONGEST_PAGE)
+        .unwrap_or("/".into())
 }
 
 #[derive(Deserialize)]
@@ -79,9 +88,21 @@ pub async fn callback(
     State(state): State<AppState>,
     jar: CookieJar,
     query: Query<CallbackQuery>,
-) -> Result<(CookieJar, Redirect), Problem> {
-    let query = query.0;
-    let (jar, trip) = trips::finish(&state, jar, &query.state);
+) -> (CookieJar, Result<Redirect, Problem>) {
+    let (jar, trip) = trips::finish(&state, jar, &query.0.state);
+    match finish(&state, &jar, query.0, trip).await {
+        Ok((session, redirect)) => (cookies::set_session(&state, jar, session), Ok(redirect)),
+        Err(problem) => (jar, Err(problem)),
+    }
+}
+
+/// Gives the text for the session's cookie, and where to go.
+async fn finish(
+    state: &AppState,
+    jar: &CookieJar,
+    query: CallbackQuery,
+    trip: Option<Trip>,
+) -> Result<(String, Redirect), Problem> {
     let Some(Trip::SignIn { verifier, return_to }) = trip else {
         return Err(Problem::lost("/auth/sign-in"));
     };
@@ -89,25 +110,54 @@ pub async fn callback(
         return Err(refused(query.error.as_deref().unwrap_or("no code")));
     };
 
-    let app = GitHubApp::load(&state).await?.ok_or_else(ApiError::not_signed_in)?;
+    let app = GitHubApp::load(state).await?.ok_or_else(ApiError::not_signed_in)?;
     let form =
-        [("code", &*code), ("code_verifier", &verifier), ("redirect_uri", &callback_url(&state))];
-    let tokens = app.exchange(&state, &form).await.map_err(|error| match error {
+        [("code", &*code), ("code_verifier", &verifier), ("redirect_uri", &callback_url(state))];
+    state.sign_ins.count()?;
+    let tokens = app.exchange(state, &form).await.map_err(|error| match error {
         TokenError::Refused(code) => refused(&code),
         TokenError::GitHub(error) => ApiError::from(error).into(),
     })?;
 
     let token = Auth::Bearer(&tokens.access_token);
-    let person: NewPerson = state.github.get(token, "/user").await.map_err(ApiError::from)?;
-    if !can_see_organization(&state, &app, token).await? {
-        app.revoke(&state, &tokens.access_token).await;
-        return Err(no_access(&state, &person.login));
+    let person: Account = state.github.get(token, "/user").await.map_err(ApiError::from)?;
+    if !can_see_organization(state, &app, token).await? {
+        app.revoke(state, &tokens.access_token).await;
+        return Err(no_access(state, &person.login));
     }
 
     // The session that this browser had before would otherwise stay open without anyone using it.
-    sessions::end(&state, &jar).await?;
-    let session = sessions::create(&state, &person, &tokens).await?;
-    Ok((cookies::set_session(&state, jar, session), Redirect::to(&return_to)))
+    sessions::end(state, jar).await?;
+    let session = sessions::create(state, &app, person, tokens).await?;
+    Ok((session, Redirect::to(&return_to)))
+}
+
+/// GitHub allows an app 2,000 token requests an hour. Anyone can cause one here, with a code that they
+/// made up. This keeps the rest for refreshing the tokens of people who are signed in.
+#[derive(Clone, Default)]
+pub struct SignInLimit(Arc<Mutex<Option<(Instant, u32)>>>);
+
+impl SignInLimit {
+    /// For each copy of the backend.
+    const PER_HOUR: u32 = 600;
+
+    fn count(&self) -> Result<(), Problem> {
+        let mut window = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (since, count) = window
+            .take()
+            .filter(|(since, _)| since.elapsed() < Duration::from_secs(3600))
+            .unwrap_or_else(|| (Instant::now(), 0));
+        *window = Some((since, count + 1));
+        if count < Self::PER_HOUR {
+            return Ok(());
+        }
+        tracing::warn!("too many sign-ins in this hour");
+        Err(Problem::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many sign-ins",
+            html! { p { "Too many people are signing in right now. Try again in an hour." } },
+        ))
+    }
 }
 
 /// GitHub lists the app's installation only to people who can see at least one of its repos.
@@ -118,7 +168,7 @@ async fn can_see_organization(
 ) -> Result<bool, ApiError> {
     #[derive(Deserialize)]
     struct Installation {
-        account: Account,
+        account: Owner,
     }
     #[derive(Deserialize)]
     struct Installations {
@@ -179,6 +229,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn made_up_codes_cannot_use_up_githubs_limit() {
+        let limit = SignInLimit::default();
+        for _ in 0..SignInLimit::PER_HOUR {
+            assert!(limit.count().is_ok());
+        }
+        assert!(limit.count().is_err());
+        *limit.0.lock().unwrap() = Instant::now()
+            .checked_sub(Duration::from_secs(3601))
+            .map(|since| (since, SignInLimit::PER_HOUR));
+        assert!(limit.count().is_ok());
+    }
+
+    #[test]
     fn signing_in_returns_only_to_pages_of_this_app() {
         let public_url = Url::parse("https://ci.example.com").unwrap();
         let page = |wanted: &str| local_page(&public_url, Some(wanted));
@@ -200,5 +263,6 @@ mod tests {
         ] {
             assert_eq!(page(bad), "/", "{bad}");
         }
+        assert_eq!(page(&format!("/{}", "a".repeat(1000))), "/");
     }
 }

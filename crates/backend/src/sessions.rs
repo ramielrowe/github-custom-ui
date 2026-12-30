@@ -7,7 +7,7 @@ use crate::{
     AppState,
     api::common::{Link, Person},
     auth::cookies,
-    error::{ApiError, ApiResult},
+    error::{ApiError, ApiResult, ErrorCode},
     github::{Auth, GitHubError, TokenError, Tokens},
     github_app::GitHubApp,
 };
@@ -15,10 +15,19 @@ use axum::{extract::FromRequestParts, http::request::Parts};
 use axum_extra::extract::CookieJar;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, TimeDelta, Utc};
+use futures_util::{
+    FutureExt,
+    future::{BoxFuture, Shared},
+};
 use reqwest::{Method, Response};
-use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
+use tokio::sync::Semaphore;
 
 /// After this, people sign in again. It is well within the six months that a refresh token lasts.
 pub const LIFETIME: TimeDelta = TimeDelta::days(30);
@@ -29,8 +38,12 @@ const REFRESH_EARLY: TimeDelta = TimeDelta::minutes(5);
 /// GitHub's code for a refresh token that was used, expired or revoked.
 const BAD_REFRESH_TOKEN: &str = "bad_refresh_token";
 
+/// Each running refresh holds a database connection while it waits for GitHub. This leaves most of
+/// the connections for everything else.
+const MOST_REFRESHES: usize = 4;
+
 /// The hash of a session's cookie.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 struct SessionId(Vec<u8>);
 
 impl SessionId {
@@ -38,9 +51,66 @@ impl SessionId {
         Self(Sha256::digest(cookie).to_vec())
     }
 
-    /// Ties an encrypted token to its session.
-    fn place(&self, token: &str) -> String {
-        format!("{token} token of session {}", URL_SAFE_NO_PAD.encode(&self.0))
+    /// Ties the encrypted content to its session.
+    fn place(&self) -> String {
+        format!("session {}", URL_SAFE_NO_PAD.encode(&self.0))
+    }
+}
+
+/// GitHub's description of a person.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Account {
+    pub id: u64,
+    pub login: String,
+    pub avatar_url: String,
+}
+
+/// What the database keeps encrypted.
+#[derive(Serialize, Deserialize)]
+struct Content {
+    person: Account,
+    access_token: String,
+    refresh_token: Option<String>,
+}
+
+#[derive(sqlx::FromRow)]
+struct Row {
+    content: Vec<u8>,
+    access_expires_at: Option<DateTime<Utc>>,
+}
+
+struct Saved {
+    content: Content,
+    access_expires_at: Option<DateTime<Utc>>,
+}
+
+impl Saved {
+    fn open(state: &AppState, id: &SessionId, row: &Row) -> ApiResult<Self> {
+        let content = state.vault.open(&id.place(), &row.content);
+        let content = content.ok_or_else(|| ApiError::internal("a session cannot be opened"))?;
+        let content = serde_json::from_str(&content).map_err(ApiError::internal)?;
+        Ok(Self { content, access_expires_at: row.access_expires_at })
+    }
+
+    fn new(person: Account, tokens: Tokens) -> Self {
+        let lifetime = |seconds: i64| TimeDelta::seconds(seconds.clamp(0, 365 * 24 * 60 * 60));
+        Self {
+            access_expires_at: tokens.expires_in.map(|seconds| Utc::now() + lifetime(seconds)),
+            content: Content {
+                person,
+                access_token: tokens.access_token,
+                refresh_token: tokens.refresh_token,
+            },
+        }
+    }
+
+    fn seal(&self, state: &AppState, id: &SessionId) -> Vec<u8> {
+        let content = serde_json::to_string(&self.content).expect("plain data");
+        state.vault.seal(&id.place(), &content)
+    }
+
+    fn lasts(&self, at_least: TimeDelta) -> bool {
+        self.access_expires_at.is_none_or(|expires_at| expires_at > Utc::now() + at_least)
     }
 }
 
@@ -50,28 +120,6 @@ pub struct SignedIn {
     id: SessionId,
     state: AppState,
 }
-
-#[derive(sqlx::FromRow)]
-struct TokenRow {
-    access_token: Vec<u8>,
-    access_expires_at: Option<DateTime<Utc>>,
-    refresh_token: Option<Vec<u8>>,
-}
-
-struct SavedTokens {
-    access: String,
-    access_expires_at: Option<DateTime<Utc>>,
-    refresh: Option<String>,
-}
-
-impl SavedTokens {
-    fn lasts(&self, at_least: TimeDelta) -> bool {
-        self.access_expires_at.is_none_or(|expires_at| expires_at > Utc::now() + at_least)
-    }
-}
-
-const SELECT_TOKENS: &str = "select access_token, access_expires_at, refresh_token
-    from sessions where id_hash = $1 and expires_at > now()";
 
 impl FromRequestParts<AppState> for SignedIn {
     type Rejection = ApiError;
@@ -86,19 +134,13 @@ impl SignedIn {
     pub async fn find(state: &AppState, jar: &CookieJar) -> ApiResult<Option<Self>> {
         let Some(cookie) = cookies::session(state, jar) else { return Ok(None) };
         let id = SessionId::of(cookie);
-        let row: Option<(i64, String, String)> = sqlx::query_as(
-            "select person_id, login, avatar_url from sessions
-             where id_hash = $1 and expires_at > now()",
-        )
-        .bind(&id.0)
-        .fetch_optional(&state.database)
-        .await?;
-        let Some((person_id, login, avatar_url)) = row else { return Ok(None) };
+        let Some(saved) = load(state, &id).await? else { return Ok(None) };
+        let account = saved.content.person;
         let person = Person {
-            id: person_id.unsigned_abs(),
-            login,
-            avatar_url: Link::new(&avatar_url)
-                .ok_or_else(|| ApiError::internal("a saved avatar is not a link"))?,
+            id: account.id,
+            login: account.login,
+            avatar_url: Link::new(&account.avatar_url)
+                .ok_or_else(|| ApiError::internal("a person's avatar is not a link"))?,
         };
         Ok(Some(Self { person, id, state: state.clone() }))
     }
@@ -129,77 +171,138 @@ impl SignedIn {
         }
     }
 
+    /// Reads JSON, and follows GitHub when something has moved, such as a renamed repo.
     pub async fn get<T: DeserializeOwned>(&self, path: &str) -> ApiResult<T> {
-        let response = self.send(Method::GET, path, None).await?;
+        let mut response = self.send(Method::GET, path, None).await?;
+        for _ in 0..3 {
+            let Some(path) = self.state.github.moved_to(&response) else { break };
+            response = self.send(Method::GET, &path, None).await?;
+        }
+        if !response.status().is_success() {
+            let status = response.status();
+            return Err(ApiError::internal(format!("GitHub answered {status} instead of data")));
+        }
         Ok(response.json().await.map_err(GitHubError::from)?)
     }
 
     async fn token(&self) -> ApiResult<String> {
-        let row = sqlx::query_as(SELECT_TOKENS).bind(&self.id.0);
-        let row = row.fetch_optional(&self.state.database).await?;
-        let tokens = open(&self.state, &self.id, row.ok_or_else(ApiError::not_signed_in)?)?;
-        if tokens.lasts(REFRESH_EARLY) {
-            return Ok(tokens.access);
+        let saved = load(&self.state, &self.id).await?.ok_or_else(ApiError::not_signed_in)?;
+        if saved.lasts(REFRESH_EARLY) {
+            return Ok(saved.content.access_token);
         }
-        self.replace(tokens.access).await
+        let still_good = saved.lasts(TimeDelta::zero());
+        let old = saved.content.access_token;
+        match self.replace(old.clone()).await {
+            Err(error)
+                if still_good
+                    && matches!(
+                        error.code,
+                        ErrorCode::GithubUnavailable | ErrorCode::RateLimited
+                    ) =>
+            {
+                Ok(old)
+            }
+            result => result,
+        }
     }
 
     /// Gives a newer access token than `old`.
     async fn replace(&self, old: String) -> ApiResult<String> {
-        // GitHub accepts a refresh token once. This runs to its end even when the browser goes away
-        // and the request is dropped, or the new tokens would be lost.
-        let refresh = refresh(self.state.clone(), self.id.clone(), old);
-        tokio::spawn(refresh).await.map_err(ApiError::internal)?
+        self.state.refreshes.join(&self.state, &self.id, old).await
     }
 }
 
-fn open(state: &AppState, id: &SessionId, row: TokenRow) -> ApiResult<SavedTokens> {
-    let open = |token: &str, sealed: &[u8]| {
-        let wrong_key = || ApiError::internal("a saved token cannot be opened");
-        state.vault.open(&id.place(token), sealed).ok_or_else(wrong_key)
-    };
-    Ok(SavedTokens {
-        access: open("access", &row.access_token)?,
-        access_expires_at: row.access_expires_at,
-        refresh: row.refresh_token.map(|sealed| open("refresh", &sealed)).transpose()?,
-    })
+async fn load(state: &AppState, id: &SessionId) -> ApiResult<Option<Saved>> {
+    let row: Option<Row> = sqlx::query_as(
+        "select content, access_expires_at from sessions
+         where id_hash = $1 and expires_at > now()",
+    )
+    .bind(&id.0)
+    .fetch_optional(&state.database)
+    .await?;
+    row.map(|row| Saved::open(state, id, &row)).transpose()
 }
 
-async fn refresh(state: AppState, id: SessionId, old: String) -> ApiResult<String> {
-    // The app is loaded first, so that this never waits for a second connection with the lock held.
-    let app = GitHubApp::load(&state).await?.ok_or_else(ApiError::not_signed_in)?;
+type Refresh = Shared<BoxFuture<'static, ApiResult<String>>>;
 
-    // The lock on the row makes other requests wait, also those in other copies of the backend.
+/// The refreshes that this copy of the backend is doing now, by session and old token. Requests that
+/// need the same one share its result, also when it fails, and take no database connection.
+#[derive(Clone)]
+pub struct Refreshes {
+    running: Arc<Mutex<HashMap<(SessionId, String), Refresh>>>,
+    slots: Arc<Semaphore>,
+}
+
+impl Default for Refreshes {
+    fn default() -> Self {
+        Self { running: Arc::default(), slots: Arc::new(Semaphore::new(MOST_REFRESHES)) }
+    }
+}
+
+impl Refreshes {
+    async fn join(&self, state: &AppState, id: &SessionId, old: String) -> ApiResult<String> {
+        let key = (id.clone(), old);
+        let refresh = {
+            let mut running = self.running.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            running.entry(key.clone()).or_insert_with(|| self.start(state.clone(), key)).clone()
+        };
+        refresh.await
+    }
+
+    /// GitHub accepts a refresh token once. This runs to its end even when the browser goes away and
+    /// the request is dropped, or the new tokens would be lost.
+    fn start(&self, state: AppState, key: (SessionId, String)) -> Refresh {
+        let this = self.clone();
+        let task = tokio::spawn(async move {
+            let result = match this.slots.acquire().await {
+                Ok(_slot) => refresh(&state, &key.0, &key.1).await,
+                Err(closed) => Err(ApiError::internal(closed)),
+            };
+            this.running.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&key);
+            result
+        });
+        task.map(|result| result.unwrap_or_else(|panic| Err(ApiError::internal(panic))))
+            .boxed()
+            .shared()
+    }
+}
+
+async fn refresh(state: &AppState, id: &SessionId, old: &str) -> ApiResult<String> {
+    // The app is loaded first, so that this never waits for a second connection with the lock held.
+    let app = GitHubApp::load(state).await?.ok_or_else(ApiError::not_signed_in)?;
+
+    // The lock on the row makes other copies of the backend wait.
     let mut transaction = state.database.begin().await?;
-    let row = sqlx::query_as(sqlx::AssertSqlSafe(format!("{SELECT_TOKENS} for update")))
-        .bind(&id.0)
-        .fetch_optional(&mut *transaction)
-        .await?;
-    let saved = open(&state, &id, row.ok_or_else(ApiError::not_signed_in)?)?;
-    if saved.access != old {
-        return Ok(saved.access);
+    let row: Option<Row> = sqlx::query_as(
+        "select content, access_expires_at from sessions
+         where id_hash = $1 and expires_at > now() for update",
+    )
+    .bind(&id.0)
+    .fetch_optional(&mut *transaction)
+    .await?;
+    let saved = Saved::open(state, id, &row.ok_or_else(ApiError::not_signed_in)?)?;
+    if saved.content.access_token != old {
+        return Ok(saved.content.access_token);
     }
 
     let form = |token| [("grant_type", "refresh_token"), ("refresh_token", token)];
-    let result = match &saved.refresh {
-        Some(token) => app.exchange(&state, &form(token)).await,
+    let result = match &saved.content.refresh_token {
+        Some(token) => app.exchange(state, &form(token)).await,
         None => Err(TokenError::Refused(BAD_REFRESH_TOKEN.into())),
     };
     match result {
-        Ok(new) => {
+        Ok(tokens) => {
+            let new = Saved::new(saved.content.person, tokens);
             sqlx::query(
-                "update sessions
-                 set access_token = $2, access_expires_at = $3, refresh_token = $4
-                 where id_hash = $1",
+                "update sessions set content = $2, access_expires_at = $3 where id_hash = $1",
             )
             .bind(&id.0)
-            .bind(state.vault.seal(&id.place("access"), &new.access_token))
-            .bind(expiry(&new))
-            .bind(seal_refresh(&state, &id, &new))
+            .bind(new.seal(state, id))
+            .bind(new.access_expires_at)
             .execute(&mut *transaction)
             .await?;
             transaction.commit().await?;
-            Ok(new.access_token)
+            Ok(new.content.access_token)
         }
         Err(TokenError::Refused(code)) if code == BAD_REFRESH_TOKEN => {
             sqlx::query("delete from sessions where id_hash = $1")
@@ -211,50 +314,33 @@ async fn refresh(state: AppState, id: SessionId, old: String) -> ApiResult<Strin
         }
         // The operator can fix this, so the session stays.
         Err(error @ TokenError::Refused(_)) => Err(ApiError::internal(error)),
-        // The old token may still work for a few minutes.
-        Err(TokenError::GitHub(_)) if saved.lasts(TimeDelta::zero()) => Ok(old),
         Err(TokenError::GitHub(error)) => Err(error.into()),
     }
 }
 
-fn expiry(tokens: &Tokens) -> Option<DateTime<Utc>> {
-    tokens.expires_in.map(|seconds| Utc::now() + TimeDelta::seconds(seconds.clamp(0, 31_536_000)))
-}
-
-fn seal_refresh(state: &AppState, id: &SessionId, tokens: &Tokens) -> Option<Vec<u8>> {
-    let token = tokens.refresh_token.as_ref()?;
-    Some(state.vault.seal(&id.place("refresh"), token))
-}
-
 /// Starts a session and gives the text for its cookie.
-pub async fn create(state: &AppState, person: &NewPerson, tokens: &Tokens) -> ApiResult<String> {
+pub async fn create(
+    state: &AppState,
+    app: &GitHubApp,
+    person: Account,
+    tokens: Tokens,
+) -> ApiResult<String> {
     let cookie = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>());
     let id = SessionId::of(&cookie);
+    let new = Saved::new(person, tokens);
     sqlx::query("delete from sessions where expires_at < now()").execute(&state.database).await?;
     sqlx::query(
-        "insert into sessions (id_hash, person_id, login, avatar_url, access_token,
-            access_expires_at, refresh_token, expires_at)
-         values ($1, $2, $3, $4, $5, $6, $7, $8)",
+        "insert into sessions (id_hash, app_id, content, access_expires_at, expires_at)
+         values ($1, $2, $3, $4, $5)",
     )
     .bind(&id.0)
-    .bind(person.id)
-    .bind(&person.login)
-    .bind(&person.avatar_url)
-    .bind(state.vault.seal(&id.place("access"), &tokens.access_token))
-    .bind(expiry(tokens))
-    .bind(seal_refresh(state, &id, tokens))
+    .bind(app.id)
+    .bind(new.seal(state, &id))
+    .bind(new.access_expires_at)
     .bind(Utc::now() + LIFETIME)
     .execute(&state.database)
     .await?;
     Ok(cookie)
-}
-
-/// GitHub's description of a person.
-#[derive(serde::Deserialize)]
-pub struct NewPerson {
-    pub id: i64,
-    pub login: String,
-    pub avatar_url: String,
 }
 
 /// Signs out: forgets the session, then asks GitHub to forget its token too.
@@ -262,20 +348,17 @@ pub async fn end(state: &AppState, jar: &CookieJar) -> ApiResult<()> {
     let Some(cookie) = cookies::session(state, jar) else { return Ok(()) };
     let id = SessionId::of(cookie);
     let Some(row) = delete(state, &id).await? else { return Ok(()) };
-    if let Ok(tokens) = open(state, &id, row)
+    if let Ok(saved) = Saved::open(state, &id, &row)
         && let Some(app) = GitHubApp::load(state).await?
     {
-        app.revoke(state, &tokens.access).await;
+        app.revoke(state, &saved.content.access_token).await;
     }
     Ok(())
 }
 
-async fn delete(state: &AppState, id: &SessionId) -> Result<Option<TokenRow>, sqlx::Error> {
-    sqlx::query_as(
-        "delete from sessions where id_hash = $1
-         returning access_token, access_expires_at, refresh_token",
-    )
-    .bind(&id.0)
-    .fetch_optional(&state.database)
-    .await
+async fn delete(state: &AppState, id: &SessionId) -> Result<Option<Row>, sqlx::Error> {
+    sqlx::query_as("delete from sessions where id_hash = $1 returning content, access_expires_at")
+        .bind(&id.0)
+        .fetch_optional(&state.database)
+        .await
 }

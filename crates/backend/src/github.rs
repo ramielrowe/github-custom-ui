@@ -60,14 +60,18 @@ pub enum GitHubError {
     Unauthorized,
     #[error("GitHub's rate limit is used up until {retry_at}")]
     RateLimited { retry_at: DateTime<Utc> },
+    #[error("GitHub's answer was not understood: {0}")]
+    Unexpected(String),
     #[error("GitHub answered {status}: {message}")]
     Refused { status: StatusCode, message: String },
 }
 
 impl From<reqwest::Error> for GitHubError {
     fn from(error: reqwest::Error) -> Self {
+        let not_understood = error.is_decode();
         // Some addresses hold a code. The debug form also gives the cause, such as a timeout.
-        Self::Unavailable(format!("{:?}", error.without_url()))
+        let cause = format!("{:?}", error.without_url());
+        if not_understood { Self::Unexpected(cause) } else { Self::Unavailable(cause) }
     }
 }
 
@@ -84,9 +88,10 @@ impl From<GitHubError> for ApiError {
                 tracing::warn!(%cause, "GitHub is unavailable");
                 return Self::new(ErrorCode::GithubUnavailable, "GitHub cannot be reached");
             }
+            GitHubError::Unexpected(_) => return Self::internal(error),
             GitHubError::Refused { status, .. } => match *status {
                 StatusCode::FORBIDDEN => ErrorCode::Forbidden,
-                StatusCode::NOT_FOUND => ErrorCode::NotFound,
+                StatusCode::NOT_FOUND | StatusCode::GONE => ErrorCode::NotFound,
                 StatusCode::CONFLICT => ErrorCode::Conflict,
                 StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY => {
                     ErrorCode::InvalidRequest
@@ -126,7 +131,7 @@ impl GitHub {
     pub fn new(urls: GitHubUrls) -> Self {
         let http = Client::builder()
             .user_agent("github-custom-ui")
-            .timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(10))
             .connect_timeout(Duration::from_secs(5))
             // A redirect could take a token to another address.
             .redirect(Policy::none())
@@ -163,6 +168,16 @@ impl GitHub {
             return Ok(response);
         }
         Err(failure(response).await)
+    }
+
+    /// The path to try instead, when GitHub answers that something has moved within the API.
+    pub fn moved_to(&self, response: &Response) -> Option<String> {
+        if !matches!(response.status().as_u16(), 301 | 302 | 307 | 308) {
+            return None;
+        }
+        let location = response.headers().get("location")?.to_str().ok()?;
+        let path = location.strip_prefix(&self.urls.api)?;
+        path.starts_with('/').then(|| path.to_owned())
     }
 
     pub async fn get<T: DeserializeOwned>(
@@ -276,6 +291,7 @@ mod tests {
                 ErrorCode::RateLimited,
             ),
             (404, vec![], r#"{"message":"Not Found"}"#, ErrorCode::NotFound),
+            (410, vec![], r#"{"message":"Gone"}"#, ErrorCode::NotFound),
             (409, vec![], r#"{"message":"Wrong state"}"#, ErrorCode::Conflict),
             (422, vec![], r#"{"message":"No"}"#, ErrorCode::InvalidRequest),
             (418, vec![], "teapot", ErrorCode::Internal),

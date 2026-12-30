@@ -46,14 +46,14 @@ pub fn challenge(verifier: &str) -> String {
 /// Gives the `state` that goes along to GitHub and comes back.
 pub fn start(state: &AppState, mut jar: CookieJar, trip: Trip) -> (CookieJar, String) {
     let names = jar.iter().map(|cookie| cookie.name().trim_start_matches("__Host-").to_owned());
-    let old: Vec<_> = names.filter(|name| name.starts_with(COOKIE)).collect();
-    if old.len() >= MOST_AT_ONCE {
-        for name in old {
-            jar = cookies::remove(state, jar, &name);
-        }
+    let mut old: Vec<_> = names.filter(|name| name.starts_with(COOKIE)).collect();
+    // The time in the name puts the oldest first.
+    old.sort();
+    for name in old.iter().take((old.len() + 1).saturating_sub(MOST_AT_ONCE)) {
+        jar = cookies::remove(state, jar, name);
     }
 
-    let id = random_text();
+    let id = format!("{:x}-{}", Utc::now().timestamp_millis(), random_text());
     // GitHub's codes last this long too.
     let lifetime = match trip {
         Trip::Register => TimeDelta::hours(1),

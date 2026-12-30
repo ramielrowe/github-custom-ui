@@ -3,7 +3,7 @@
 -- The one GitHub App that this deployment uses.
 create table github_app (
     only_one boolean primary key default true check (only_one),
-    id bigint not null,
+    id bigint not null unique,
     slug text not null,
     client_id text not null,
     client_secret bytea not null,
@@ -18,13 +18,11 @@ create table github_app (
 create table sessions (
     -- SHA-256 of the cookie, so that a copy of this table does not let anyone in.
     id_hash bytea primary key,
-    person_id bigint not null,
-    login text not null,
-    avatar_url text not null,
-    access_token bytea not null,
+    app_id bigint not null references github_app (id) on delete cascade,
+    -- The person and their tokens. They are together, so that nobody can swap one of them.
+    content bytea not null,
     -- Null when GitHub gave a token that does not expire.
     access_expires_at timestamptz,
-    refresh_token bytea,
     created_at timestamptz not null default now(),
     expires_at timestamptz not null
 );

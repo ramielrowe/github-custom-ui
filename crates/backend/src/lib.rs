@@ -11,9 +11,11 @@ mod health;
 pub mod sessions;
 mod vault;
 
+use auth::SignInLimit;
 use axum::{Router, extract::Request, routing::get};
 use config::Settings;
 use github::GitHub;
+use sessions::Refreshes;
 use sqlx::{PgPool, migrate::Migrator};
 use std::sync::Arc;
 use tower_http::trace::TraceLayer;
@@ -30,6 +32,8 @@ pub struct AppState {
     pub settings: Arc<Settings>,
     pub github: GitHub,
     vault: Vault,
+    refreshes: Refreshes,
+    sign_ins: SignInLimit,
 }
 
 impl AppState {
@@ -39,7 +43,15 @@ impl AppState {
             github: GitHub::new(settings.github.clone()),
             vault: Vault::new(&settings.encryption_key),
             settings: Arc::new(settings),
+            refreshes: Refreshes::default(),
+            sign_ins: SignInLimit::default(),
         }
+    }
+
+    /// The operator finds this in the log. It proves that they are the operator.
+    pub fn setup_link(&self) -> String {
+        let code = auth::setup_code(&self.settings);
+        format!("{}auth/setup?setupCode={code}", self.settings.public_url)
     }
 }
 

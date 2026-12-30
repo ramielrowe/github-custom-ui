@@ -1,4 +1,4 @@
-use anyhow::{Context, ensure};
+use anyhow::Context;
 use backend::{AppState, MIGRATIONS, api, app, config::Config, github_app::GitHubApp};
 use sqlx::postgres::PgPoolOptions;
 use std::time::Duration;
@@ -40,14 +40,9 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let state = AppState::new(database, config.settings);
-    if let Some(app) = GitHubApp::load(&state).await? {
-        ensure!(
-            app.organization.eq_ignore_ascii_case(&state.settings.organization),
-            "the saved GitHub App belongs to {}, but GITHUB_ORG is {}. To start over, run \
-             `backend forget-app`",
-            app.organization,
-            &*state.settings.organization
-        );
+    match GitHubApp::load(&state).await? {
+        Some(app) => app.check_organization(&state).await?,
+        None => info!("to set up the app, open {}", state.setup_link()),
     }
     let listener = TcpListener::bind(("0.0.0.0", config.port))
         .await

@@ -5,6 +5,7 @@ use crate::{
     error::ApiError,
     github::{Auth, GitHubError, TokenError, Tokens},
 };
+use anyhow::ensure;
 use chrono::Utc;
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use reqwest::Method;
@@ -52,11 +53,12 @@ pub struct Registration {
     pub client_secret: String,
     pub pem: String,
     pub webhook_secret: Option<String>,
-    pub owner: Account,
+    pub owner: Owner,
 }
 
+/// An organization, as GitHub describes it.
 #[derive(Deserialize)]
-pub struct Account {
+pub struct Owner {
     pub id: i64,
     pub login: String,
 }
@@ -121,13 +123,8 @@ impl GitHubApp {
 
     /// Forgets the app and signs everyone out. Gives the app's slug if there was one.
     pub async fn forget(database: &PgPool) -> Result<Option<String>, sqlx::Error> {
-        let mut transaction = database.begin().await?;
-        sqlx::query("delete from sessions").execute(&mut *transaction).await?;
-        let slug = sqlx::query_scalar("delete from github_app returning slug")
-            .fetch_optional(&mut *transaction)
-            .await?;
-        transaction.commit().await?;
-        Ok(slug)
+        // The database deletes the sessions along with their app.
+        sqlx::query_scalar("delete from github_app returning slug").fetch_optional(database).await
     }
 
     /// A token that proves to GitHub that we are the app. It lasts nine minutes.
@@ -139,11 +136,37 @@ impl GitHubApp {
         jsonwebtoken::encode(&Header::new(Algorithm::RS256), &claims, &key)
     }
 
+    /// Checks that the app belongs to the organization in the settings, also when that got another
+    /// name on GitHub since.
+    pub async fn check_organization(&self, state: &AppState) -> anyhow::Result<()> {
+        #[derive(Deserialize)]
+        struct App {
+            owner: Owner,
+        }
+        let wanted = &*state.settings.organization;
+        if self.organization.eq_ignore_ascii_case(wanted) {
+            return Ok(());
+        }
+        let token = self.sign_token()?;
+        let app: App = state.github.get(Auth::Bearer(&token), "/app").await?;
+        ensure!(
+            app.owner.id == self.organization_id && app.owner.login.eq_ignore_ascii_case(wanted),
+            "the saved GitHub App belongs to {}, but GITHUB_ORG is {wanted}. To start over, run \
+             `backend forget-app`",
+            app.owner.login
+        );
+        sqlx::query("update github_app set organization = $1")
+            .bind(&app.owner.login)
+            .execute(&state.database)
+            .await?;
+        Ok(())
+    }
+
     /// Asks GitHub whether the organization has installed the app, and remembers a yes.
     pub async fn check_installed(&mut self, state: &AppState) -> Result<bool, ApiError> {
         #[derive(Deserialize)]
         struct Installation {
-            account: Account,
+            account: Owner,
         }
         let token = self.sign_token().map_err(ApiError::internal)?;
         let installations: Vec<Installation> =
@@ -168,8 +191,8 @@ impl GitHubApp {
         state.github.exchange(&[&app, form].concat()).await
     }
 
-    /// Makes GitHub forget a person's token. Failing is no problem for the person, so it is only
-    /// logged. The token has expired already, or does so within hours.
+    /// Makes GitHub forget a person's token. Failing is only logged, because we have deleted our
+    /// copy by then, and nobody else has one.
     pub async fn revoke(&self, state: &AppState, access_token: &str) {
         let path = format!("/applications/{}/token", self.client_id);
         let auth = Auth::Client(&self.client_id, &self.client_secret);

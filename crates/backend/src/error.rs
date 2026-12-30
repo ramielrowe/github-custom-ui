@@ -53,7 +53,7 @@ pub struct ErrorResponse {
     pub error: ErrorDetail,
 }
 
-#[derive(Debug, thiserror::Error, Serialize, ToSchema)]
+#[derive(Clone, Debug, thiserror::Error, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 #[error("{message}")]
 pub struct ErrorDetail {

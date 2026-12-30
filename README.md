@@ -1,108 +1,118 @@
 # GitHub Custom UI
 
-A self-hosted, customizable interface for GitHub Actions, deployments and environments. People sign in
-with GitHub and act as themselves. Teams add their own React pages and components as a plugin.
+GitHub Custom UI will be a web page for your GitHub Actions, deployments and environments. You will host
+it yourself, and shape it to fit your team. People will sign in with their own GitHub account. Teams will
+be able to add their own pages.
 
-**Status:** people can register the GitHub App and sign in. Everything else answers "not implemented".
+The project is still young. Today you can start it and sign in, but the page is nearly empty. You can't add
+pages yet.
 
-## Run it
+## Try it
 
-You need Docker with Compose. In this folder, run:
+You need Docker, with Docker Compose. Open a terminal in this folder and run:
 
 ```sh
 docker compose up --watch
 ```
 
-The first start compiles the backend, which takes a few minutes. Then open:
+The first start takes a few minutes. When it is ready, the log shows a link that starts the setup. Open it,
+and follow the steps. You register an app, install it, and then sign in.
 
-- <http://localhost:5173>: the frontend. It passes API requests on to the backend.
-- <http://localhost:5173/auth/setup>: the setup, which comes first. It registers and installs the GitHub App,
-  then lets you sign in.
+You don't need a GitHub account for this. The project comes with a small stand-in for GitHub, and it runs
+on your own computer. It lets you sign in as Alice, Bob or Carol, without a password.
 
-The stack uses a simulated GitHub at <http://localhost:4010>, with an example organization called `acme`.
-There you can sign in as `alice`, `bob` or `carol` without a password.
+You can leave everything running while you work. When you change the web page, you see the result at once.
+When you change the server, it restarts by itself. That can take a moment.
 
-Changes to the frontend show at once. Changes to the Rust code restart its services.
+## Try it with the real GitHub
 
-### With the real GitHub
+For this you need a GitHub organization, and you need to be one of its owners.
 
-You need to be an owner of a GitHub organization. Put these in a file called `.env` in this folder, which
-Git ignores:
+First, make a secret key. This command prints one:
+
+```sh
+openssl rand -base64 32
+```
+
+Next, create a file called `.env` in this folder. Put in the name of your organization and your key:
 
 ```sh
 GITHUB_ORG=your-organization
-ENCRYPTION_KEY=the output of: openssl rand -base64 32
+ENCRYPTION_KEY=your-key
 ```
 
-Then start the stack with both files, and open <http://localhost:5173/auth/setup>:
+Then start everything with this command:
 
 ```sh
 docker compose -f compose.yaml -f compose.github.yaml up --watch
 ```
 
-This registers a private GitHub App in your organization. To remove everything again, delete the app on
-GitHub and run the same command with `down --volumes` instead of `up --watch`.
+Open the setup link from the log, and follow the steps. GitHub creates an app that belongs to your
+organization. Only you decide which repos it can see.
 
-## Settings of the backend
+When you are done, you can remove everything again. Delete the app on GitHub, and then run:
 
-| Variable         | Meaning                                                                                                               |
-| ---------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `PUBLIC_URL`     | Where browsers reach the app, such as `https://ci.example.com`. It needs https, except on localhost.                  |
-| `GITHUB_ORG`     | The one GitHub organization that this deployment serves                                                               |
-| `ENCRYPTION_KEY` | Protects the GitHub tokens and the app's private key in the database. Keep it away from the database and its backups. |
-| `DATABASE_URL`   | A PostgreSQL address                                                                                                  |
-| `WEBHOOK_URL`    | Where GitHub sends webhooks. Normally left out, which means `/webhooks/github` on `PUBLIC_URL`.                       |
-| `PORT`           | 4000 if left out                                                                                                      |
+```sh
+docker compose -f compose.yaml -f compose.github.yaml down --volumes
+```
 
-Without the key, the saved app and sign-ins are lost. To start over, delete the app on GitHub, run
-`backend forget-app`, and open `/auth/setup` again. If `PUBLIC_URL` changes, change the callback URL and
-the setup URL in the app's settings on GitHub too.
+## Settings for the server
 
-## How signing in works
+The server reads its settings from environment variables. The commands above already set them for you. You
+only need this list when you host it yourself.
 
-- `/auth/sign-in?returnTo=/some/page` sends the browser to GitHub, and back to that page. GitHub lets only
-  members of the organization authorize the app. They also need access to a repo that it is installed on.
-- The browser gets a random cookie that lasts 30 days. The GitHub tokens stay in the backend, encrypted.
-- A backend handler takes a `SignedIn` argument and calls GitHub as that person with `get` or `send`.
-  Those refresh the token when needed, once, even with several copies of the backend.
+- `PUBLIC_URL` is the address that people open, like `https://ci.example.com`.
+- `GITHUB_ORG` is the name of your GitHub organization.
+- `ENCRYPTION_KEY` protects what the server stores. Keep it safe, and keep it apart from the database.
+- `DATABASE_URL` is the address of your PostgreSQL database.
+- `WEBHOOK_URL` is where GitHub sends its updates. You can usually leave it out.
+- `PORT` is the port that the server listens on. It is 4000 if you leave it out.
 
-## What is where
+GitHub remembers `PUBLIC_URL` and `WEBHOOK_URL` from the setup. If you change one of them later, please
+change it in the settings of your app on GitHub too.
 
-| Folder                    | Content                                                                           |
-| ------------------------- | --------------------------------------------------------------------------------- |
-| `crates/backend`          | The backend, in Rust. `src/api` defines the API.                                  |
-| `crates/github-simulator` | A simulated GitHub for tests and local development                                |
-| `openapi.json`            | The API description, generated from the backend                                   |
-| `packages/sdk`            | What plugins and pages build on. Its API types are generated from `openapi.json`. |
-| `packages/shell`          | The frontend, in React                                                            |
+If you lose the key, you have to do the setup again. Delete the app on GitHub, set a new key, and run the
+server once with the word `forget-app`. In the setup for the real GitHub, the command is:
 
-The API is defined once, in Rust. After changing it, run `npm run generate` and commit the result. The
-checks fail if you forget.
+```sh
+docker compose -f compose.yaml -f compose.github.yaml run --rm backend cargo run -p backend forget-app
+```
 
-## Check a change
+After that, start the server as usual, and open the setup link from the log.
 
-You need the Rust version in `rust-toolchain.toml`, the Node.js version in `.node-version`, and the
-database from the development stack:
+## Find your way around
+
+- `packages/shell` is the web page.
+- `packages/sdk` is the toolkit for building your own pages.
+- `crates/backend` is the server behind the page.
+- `crates/github-simulator` is the stand-in for GitHub.
+
+The web page is written in TypeScript. The server is written in Rust.
+
+## Check your changes
+
+You need Node.js and Rust. The files `.node-version` and `rust-toolchain.toml` tell you which versions.
+
+Install the packages and start the database:
 
 ```sh
 npm ci
 docker compose up --detach database
+```
+
+Then run all the checks:
+
+```sh
 npm run check
 ```
 
-## Write a backend test against GitHub
+If you changed the API, run `npm run generate` first. It updates the files that are made from the API.
+Please commit those files too.
 
-Start a simulator, set it up, and point the code under test at `github.urls()`:
+## Checks on GitHub
 
-```rust
-let github = Simulator::start("acme").await;
-github.add_user("alice");
-github.add_repo("web", RepoInput { private: true, access: &[("alice", Role::Write)], files: &[] });
-let app = github.add_app(AppInput::for_tests(callback_url, webhook_url));
-github.install(app.id, "alice", None);
-let tokens = github.sign_in(app.id, "alice");
-```
+GitHub runs the same checks each time `main` changes.
 
-Runs move only when the test calls `advance`, `finish` or `fail`. Requests that the simulator does not
-support answer 501. It is a model of GitHub, so anything security depends on also has to be tried on
-the real one.
+It does not check pull requests by itself, because that uses up our free minutes. To ask for a check, add
+the label `run-ci` to your pull request. If you push more commits later, remove the label and add it
+again.

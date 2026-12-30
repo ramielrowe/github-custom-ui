@@ -1,7 +1,9 @@
 name: CI
 
+# Actions minutes are limited, so a pull request is checked only when it gets the label `run-ci`.
 on:
   pull_request:
+    types: [labeled]
   push:
     branches: [main]
 
@@ -9,13 +11,18 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # With the label's name, because another label must not cancel a run.
+  group: ci-${{ github.ref }}-${{ github.event.label.name }}
+  cancel-in-progress: true
 
 jobs:
   check:
+    if: github.event_name == 'push' || github.event.label.name == 'run-ci'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
+    env:
+      # Compiles faster and keeps the cache small.
+      CARGO_PROFILE_DEV_DEBUG: 0
     services:
       database:
         image: postgres:18
@@ -31,5 +38,9 @@ jobs:
         with:
           node-version-file: .node-version
           cache: npm
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Pull requests can read what main saved.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: npm ci
       - run: npm run check
