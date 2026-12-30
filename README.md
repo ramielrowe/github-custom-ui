@@ -1,11 +1,16 @@
 # GitHub Custom UI
 
-GitHub Custom UI will be a web page for your GitHub Actions, deployments and environments. You will host
-it yourself, and shape it to fit your team. People will sign in with their own GitHub account. Teams can
-add their own pages.
+GitHub Custom UI is a web page for your GitHub Actions, deployments and environments. You host it yourself,
+and shape it to fit your team. People sign in with their own GitHub account. Teams can add their own pages.
 
-The project is still young. Today you can start it, sign in, and write your own pages. The standard pages
-for runs and deployments are not there yet.
+The project is still young. Today you can:
+
+- find a run, and see its jobs, steps and logs
+- start a workflow, run it again, or cancel it
+- see what is deployed where, and what was there before
+- write your own pages
+
+A log appears when its job has ended. Until then, a link takes you to the job on GitHub.
 
 ## Try it
 

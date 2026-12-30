@@ -1,6 +1,7 @@
 //! A simulated GitHub with some example content, for local development.
 
 use anyhow::Context;
+use chrono::{TimeDelta, Utc};
 use github_simulator::{RepoInput, Role, Simulator, Urls};
 use std::{env, fs, time::Duration};
 use tokio::net::TcpListener;
@@ -90,14 +91,51 @@ fn add_example(github: &Simulator) {
     let files = [(".github/workflows/ci.yml", CI), (".github/workflows/deploy.yml", DEPLOY)];
     let access = [("alice", Role::Admin), ("bob", Role::Write), ("carol", Role::Read)];
     for repo in ["api", "web"] {
+        // Some history, so that the pages have something to show.
+        github.advance_time(TimeDelta::days(-3));
         github.add_repo(repo, RepoInput { private: true, access: &access, files: &files });
         github.add_environment(repo, "staging", None);
         github.add_environment(repo, "production", Some(&["main"]));
-        github.finish(github.dispatch(repo, files[1].0, "main", "alice"));
+        github.push(repo, "main", "alice", "Add a start page", &[("index.html", "Hello\n")]);
+        play(github);
+        github.dispatch(repo, files[1].0, "main", "alice");
+        play(github);
+
+        github.advance_time(TimeDelta::days(1));
         github.push(repo, "main", "bob", "Describe the setup", &[("docs/setup.md", "Run it.\n")]);
+        for run in github.active_runs() {
+            github.add_artifact(run, "test-report", 48_200);
+        }
+        play(github);
+        // GitHub allows only `main` in production, so the second job fails.
         github.push(repo, "faster-start", "bob", "Start faster", &[("start.sh", "exec app\n")]);
+        fail_later(github);
+        github.dispatch(repo, files[1].0, "faster-start", "bob");
+        play(github);
+        github.advance_time(Utc::now() - github.now());
     }
-    if let Some(run) = github.active_runs().first() {
-        github.fail(*run);
+    // Afterwards, because the history of a repo plays every run that is active.
+    for repo in ["api", "web"] {
+        github.push(repo, "faster-start", "bob", "Fix the start", &[("start.sh", "exec ./app\n")]);
+    }
+}
+
+/// Plays the active runs to their end, as if each step took a while.
+fn play(github: &Simulator) {
+    for run in github.active_runs() {
+        while github.advance(run) {
+            github.advance_time(TimeDelta::seconds(7));
+        }
+    }
+}
+
+/// Lets the active runs fail in the middle of their first job.
+fn fail_later(github: &Simulator) {
+    for run in github.active_runs() {
+        for _ in 0..3 {
+            github.advance(run);
+            github.advance_time(TimeDelta::seconds(9));
+        }
+        github.fail(run);
     }
 }

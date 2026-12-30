@@ -386,7 +386,20 @@ async fn logs_appear_when_the_job_ends_and_need_no_token() {
     assert_eq!(response.status(), StatusCode::FOUND);
     let address = response.headers()["location"].to_str().unwrap();
     let log = client().get(address).send().await.unwrap().text().await.unwrap();
-    assert!(log.contains("Run make"), "{log}");
+    let (time, first) = log.lines().next().unwrap().split_once(' ').unwrap();
+    assert_eq!((time.len(), first), (28, "##[group]Set up job"), "{log}");
+    assert!(log.contains("##[group]Run make"), "{log}");
+    assert!(!log.contains("##[error]"), "{log}");
+
+    let run = github.dispatch("web", DEPLOY, "main", "alice");
+    github.fail(run);
+    let job = github.run(run).attempts[0].jobs[0].id;
+    let failed = bob
+        .call(Method::GET, &format!("/repos/acme/web/actions/jobs/{job}/logs"), Value::Null)
+        .await;
+    let failed = client().get(failed.headers()["location"].to_str().unwrap()).send().await.unwrap();
+    let failed = failed.text().await.unwrap();
+    assert!(failed.ends_with(" ##[error]Process completed with exit code 1.\n"), "{failed}");
 
     github.advance_time(TimeDelta::minutes(2));
     assert_eq!(client().get(address).send().await.unwrap().status(), StatusCode::FORBIDDEN);

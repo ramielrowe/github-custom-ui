@@ -15,6 +15,13 @@ of date.
 
 - Standard pages use only what `@github-custom-ui/sdk` exports, like any plugin. If a page needs more, add it
   to the SDK. New slots and replaceable parts go in `packages/sdk/src/plugin.ts`.
+- Standard pages load data only through the SDK's hooks and do not poll, because change signals refresh those.
+  The exceptions are what GitHub does not report: the steps of a running job, and a new attempt or a log that
+  GitHub shows a moment later.
+- A change that stops, repeats or switches off something asks first, with `Confirm`. Its button is there only when the person has
+  write access and the operator has not switched the action off.
+- The CSS classes of the standard pages start with `std-`, so that they don't meet those of plugins.
+- The tests in `packages/shell/test` use `open` from `open.tsx`, which shows the app with a pretend backend.
 - Keep types of TanStack Query and Router out of what the SDK exports. Its version 1 will be frozen, and
   their next major version must not break plugins. Approvals go in `src/preview.ts`, which can still change.
 - When a plugin needs something from those libraries, add a small hook or option of our own to the SDK, like
