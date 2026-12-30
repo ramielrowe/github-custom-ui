@@ -1,68 +1,48 @@
-import { randomBytes } from "node:crypto";
-import { readFileSync, statSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
-import { parseArgs } from "node:util";
-import { Proof } from "./proof.ts";
+import { setTimeout as sleep } from "node:timers/promises";
+import { Gate } from "./gate.ts";
 import { pageServer, publicServer } from "./server.ts";
+import { tunnelUrl } from "./tunnel.ts";
 
 const PUBLIC_PORT = 8787;
 const PAGE_PORT = 8788;
 
-const { values } = parseArgs({
-  options: {
-    org: { type: "string" },
-    "app-id": { type: "string" },
-    "client-id": { type: "string" },
-    "public-url": { type: "string" },
-    repo: { type: "string", multiple: true, default: ["custom-ui-test"] },
-    credentials: { type: "string", default: join(homedir(), ".config", "gate-test") },
-  },
-});
+function setting(name: string): string {
+  const value = process.env[name];
+  if (!value) throw new Error(`Missing ${name}. Start this with docker compose, as README.md describes.`);
+  return value;
+}
 
-function fail(message: string): never {
-  console.error(message);
+const metrics = setting("TUNNEL_METRICS");
+console.log("Waiting for the tunnel...");
+let publicUrl: string | undefined;
+while (!(publicUrl = await tunnelUrl(metrics))) await sleep(1_000);
+
+const gate = new Gate({
+  org: setting("GATE_ORG"),
+  repo: setting("GATE_REPO"),
+  dataDir: setting("DATA_DIR"),
+  publicUrl,
+});
+try {
+  await gate.resume();
+} catch (error) {
+  console.error(`Could not use the saved app: ${(error as Error).message}`);
+  console.error("If you deleted the app on GitHub, run: docker compose down --volumes");
   process.exit(1);
 }
 
-function required(name: "org" | "app-id" | "client-id" | "public-url"): string {
-  return values[name] ?? fail(`Missing --${name}. See README.md.`);
-}
-
-function secret(name: string): string {
-  const path = join(values.credentials, name);
-  try {
-    if (process.platform !== "win32" && statSync(path).mode & 0o077) {
-      fail(`Other users on this machine can read ${path}. Run: chmod 600 "${path}"`);
-    }
-    return readFileSync(path, "utf8").trim();
-  } catch (error) {
-    return fail(`Could not read ${path}: ${(error as NodeJS.ErrnoException).code}`);
-  }
-}
-
-const publicUrl = new URL(required("public-url"));
-if (publicUrl.protocol !== "https:") fail("--public-url must start with https://");
-
-const proof = new Proof({
-  org: required("org"),
-  appId: required("app-id"),
-  clientId: required("client-id"),
-  publicUrl: publicUrl.origin,
-  privateKey: secret("private-key.pem"),
-  clientSecret: secret("client-secret"),
-  webhookSecret: randomBytes(32).toString("hex"),
-  repos: values.repo,
+// Inside the container only. compose.yaml publishes the page to this machine and nothing else.
+publicServer(gate).listen(PUBLIC_PORT, "0.0.0.0");
+pageServer(gate, PAGE_PORT).listen(PAGE_PORT, "0.0.0.0", () => {
+  console.log(`\nReady. Open http://127.0.0.1:${PAGE_PORT}\n`);
 });
 
-publicServer(proof).listen(PUBLIC_PORT, "127.0.0.1", async () => {
-  try {
-    await proof.connectWebhook();
-  } catch (error) {
-    fail(`Could not set up webhooks: ${(error as Error).message}`);
+// A restarted tunnel gets a new address, which the app and the repo do not know about yet.
+while (true) {
+  await sleep(15_000);
+  const current = await tunnelUrl(metrics);
+  if (current && current !== publicUrl) {
+    console.error("The tunnel has a new address. Restarting.");
+    process.exit(1);
   }
-  pageServer(proof, PAGE_PORT).listen(PAGE_PORT, "127.0.0.1", () => {
-    console.log(`\nSet BACKEND_URL to ${publicUrl.origin} in: ${proof.repos.join(", ")}`);
-    console.log(`Then open http://127.0.0.1:${PAGE_PORT}\n`);
-  });
-});
+}

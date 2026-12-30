@@ -1,86 +1,77 @@
 # Live test for the approval design
 
-A throwaway program that checks the GitHub behavior the design depends on: signing in as a person,
+A throwaway stack that checks the GitHub behavior the design depends on: signing in as a person,
 starting workflows, approving a deploy from outside GitHub, webhooks and logs. It is not the start of
 the real backend.
 
 It has only been run against a simulated GitHub so far (`npm test`).
 
-## What you need
-
-- Node.js 22.18 or newer. The program has no other runtime dependencies.
-- A GitHub organization with a public test repo that holds only dummy content.
-- A GitHub App registered in that organization, with its private key and client secret saved in
-  `~/.config/gate-test` as `private-key.pem` and `client-secret`.
-- `cloudflared`, or another way to give port 8787 a public HTTPS address.
-
-Never commit the key or the secret, or paste them into a chat.
-
-## Prepare GitHub
-
-These have to exist before the first run. GitHub creates a missing environment by itself with no
-protection, which would make the results look like failures of the design.
-
-**Team:** `test-approvers`, with yourself in it and write access to the test repo.
-
-**Environment** in the public repo: `test-production`, with deployment branches limited to `main` and an
-*environment* secret called `DUMMY_SECRET` holding any made-up value.
-
-**GitHub App**, installed on the test repo:
-
-| Setting | Value |
-| --- | --- |
-| Callback URL | `http://127.0.0.1:8788/auth/callback` |
-| Webhook | Active, at the tunnel address plus `/webhooks/github` |
-| Repository permissions | Actions: read and write. Checks, Contents and Deployments: read-only |
-| Organization permissions | Members: read-only |
-| Events | Workflow run, Workflow job, Deployment, Deployment status |
-
-**Credentials:** run `chmod 600` on both files in `~/.config/gate-test`.
-
-## Prepare the test repo
-
-Copy everything in `repo-files/public` to the root of the public test repo, including the `.github`
-folder, and push it to `main`. If you also have a private test repo, use `repo-files/private` for that
-one. GitHub Free has no environments on private repos, so its copy leaves them out and the check does not
-compare environments there.
-
 ## Run it
 
-```bash
-cloudflared tunnel --url http://127.0.0.1:8787
-```
-
-In a second terminal, in this folder:
+You need Docker with Compose, and to be an owner of the test organization. In this folder:
 
 ```bash
-npm start -- \
-  --org ramielrowe-test-org \
-  --repo custom-ui-test \
-  --app-id 123456 \
-  --client-id Iv23example \
-  --public-url https://example.trycloudflare.com
+docker compose up --build
 ```
 
-Repeat `--repo` to test more than one repo. Then:
+Open <http://127.0.0.1:8788> when the log says that it is ready. The page takes you through four steps,
+then one button runs every check:
 
-1. Set the repository variable `BACKEND_URL` to the tunnel address, with no slash at the end.
-2. Open <http://127.0.0.1:8788> and sign in.
+1. **Create the app.** GitHub shows a form that is already filled in. Confirm it.
+2. **Install the app** on the test repo only.
+3. **Sign in.** The checks run as you.
+4. **Set up the test repo.** Paste a one-day token from a GitHub form that is already filled in. You only
+   choose the repo.
 
-| Check | How to run it |
+The checks take about five minutes. The page then shows results to copy, which hold no secrets.
+
+To use another repo, set `GATE_ORG` and `GATE_REPO`. It must be a public repo that holds the files in
+`repo-files` on `main`, and a branch called `not-main` that holds them too. GitHub Free has no environment or
+branch rules on private repos.
+
+## What it changes on GitHub
+
+| What | Changed by | Access |
+| --- | --- | --- |
+| A private GitHub App called `gate-test-…` | You, in step 1 | Actions: write. Checks, Contents, Deployments and Members: read |
+| Team `test-approvers`, with you in it and write access to the repo | Your token | Members: write |
+| Environment `test-production`, limited to `main`, with a random `DUMMY_SECRET` | Your token | Administration and Environments: write |
+| Repository variable `BACKEND_URL` | Your token | Variables: write |
+| Ruleset that requires a pull request for changes to `main` | Your token | Administration: write |
+
+The token is not part of what is being tested. It is separate so that the app keeps only the access that
+the design gives it.
+
+## What the button does
+
+| Check | How |
 | --- | --- |
-| Approved run, identity, webhooks, logs | Request `test-production`, then approve it. Use an older commit to prove that it deploys that one. |
-| Re-run is stopped | When that run finishes, choose **Re-run without approval**. |
-| Run without approval is stopped | Choose **Start without approval**. |
-| Self-approval is refused | Request `test-locked`, then try to approve it. That environment is only for this check and never deploys. |
-| Another branch cannot use the environment | Create a branch called `try-secret` from `main` on GitHub. |
-| Missed webhooks can be replayed | Stop this program but not the tunnel, start a run on GitHub, start this program again, and choose **Replay missed webhooks**. |
-
-`info` means the run did not settle the question, so look at it on GitHub. Results appear on the page. Restarting clears them, and also cancels unfinished approvals.
+| Self-approval is refused | Requests `test-locked`, then tries to approve it as the same person. It never deploys. |
+| Approved run, identity, webhooks, logs | Requests and approves `test-production` for the commit before the newest one, to show that the approved commit is the one used. |
+| Re-run is stopped | Re-runs that deploy without a new approval. |
+| Run without approval is stopped | Starts the workflow directly. |
+| Missed webhook can be replayed | Refuses one webhook on purpose during that run, then asks GitHub to send it again. |
+| Another branch cannot use the environment | Starts a workflow that uses `test-production` from the `not-main` branch. |
 
 ## How it is kept safe
 
 - The tunnel reaches port 8787 only, which has two routes. Webhooks need a valid signature, and the
-  approval check needs a token signed by GitHub.
-- The page is on port 8788, on this machine only. Do not put that port behind the tunnel.
-- User tokens stay in memory. The webhook secret is new on every start.
+  approval check needs a token signed by GitHub. Traffic passes through Cloudflare.
+- The page on port 8788 is published to this machine only.
+- The app's private key and client secret are in a Docker volume. Your setup token and sign-in are kept in
+  memory only, and the setup token is forgotten after step 4.
+
+## Stop and clean up
+
+`Ctrl+C` stops it. Starting it again keeps the app. If the tunnel gets a new address, step 4 comes back,
+because the repo variable has to change.
+
+To remove everything:
+
+1. Run `docker compose down --volumes`.
+2. Delete the token, if it has not expired, and the app on GitHub.
+3. Delete the test repo and the team, or the whole test organization.
+
+## Work on it
+
+Needs Node.js 22.18 or newer. Run `npm ci`, then `npm run typecheck` and `npm test`.

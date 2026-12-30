@@ -1,8 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { GitHubError } from "./github.ts";
-import { mainPage, signInPage } from "./page.ts";
-import { UserError, type Proof, type User } from "./proof.ts";
+import type { Gate } from "./gate.ts";
+import { checksPage, createAppPage, installPage, setupPage, signInPage } from "./page.ts";
+import { UserError, type User } from "./proof.ts";
 import { validSignature } from "./webhooks.ts";
 
 const MAX_BODY = 5 * 1024 * 1024;
@@ -33,11 +33,13 @@ function handler(run: (request: IncomingMessage, response: ServerResponse) => Pr
 }
 
 /** The only server that the tunnel exposes. It has two routes and no sign-in. */
-export function publicServer(proof: Proof): Server {
+export function publicServer(gate: Gate): Server {
   let lastRejection = 0;
   return createServer(
     handler(async (request, response) => {
       const route = `${request.method} ${request.url}`;
+      const proof = gate.proof;
+      if (!proof) return void response.writeHead(503).end();
       if (route === "POST /webhooks/github") {
         const body = await readBody(request);
         const signature = request.headers["x-hub-signature-256"];
@@ -50,12 +52,12 @@ export function publicServer(proof: Proof): Server {
           }
           return;
         }
-        // Answer first: GitHub counts anything over 10 seconds as a failure.
-        response.writeHead(202).end();
         const event = String(request.headers["x-github-event"]);
+        if (proof.shouldMiss(event)) return void response.writeHead(503).end();
+        response.writeHead(202).end();
         const delivery = String(request.headers["x-github-delivery"]);
         try {
-          await proof.onWebhook(event, delivery, JSON.parse(body.toString()));
+          proof.onWebhook(event, delivery, JSON.parse(body.toString()));
         } catch (error) {
           proof.note(`Could not process ${event}: ${(error as Error).message}`);
         }
@@ -74,12 +76,13 @@ export function publicServer(proof: Proof): Server {
   );
 }
 
-/** The page. It listens on this machine only and must never be put behind the tunnel. */
-export function pageServer(proof: Proof, port: number): Server {
+/** The page. It is published to this machine only and must never be put behind the tunnel. */
+export function pageServer(gate: Gate, port: number): Server {
   const origin = `http://127.0.0.1:${port}`;
   const redirectUri = `${origin}/auth/callback`;
   const sessions = new Map<string, User>();
-  const signIns = new Map<string, string>();
+  /** Trips to GitHub that have not come back yet: the state, and the sign-in verifier if it is a sign-in. */
+  const trips = new Map<string, string | undefined>();
 
   return createServer(
     handler(async (request, response) => {
@@ -90,77 +93,105 @@ export function pageServer(proof: Proof, port: number): Server {
       const setCookie = (name: string, value: string, age: number) =>
         response.appendHeader("Set-Cookie", `${name}=${value}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${age}`);
       const html = (status: number, text: string) =>
-        response
+        void response
           .writeHead(status, {
             "Content-Type": "text/html; charset=utf-8",
             "Content-Security-Policy":
-              "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+              "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://github.com; frame-ancestors 'none'; base-uri 'none'",
             "Cache-Control": "no-store",
           })
           .end(text);
-      const redirect = (location: string) => response.writeHead(303, { Location: location }).end();
+      const redirect = (location: string) => void response.writeHead(303, { Location: location }).end();
+      const startTrip = (verifier?: string) => {
+        const state = randomBytes(24).toString("base64url");
+        trips.set(state, verifier);
+        setCookie("gate_state", state, 3600);
+        return state;
+      };
+      /** Gives the code that GitHub sent back, if this browser is the one that left. */
+      const endTrip = (): { code: string; verifier: string | undefined } | undefined => {
+        const state = url.searchParams.get("state") ?? "";
+        const code = url.searchParams.get("code");
+        if (!code || !trips.has(state) || cookies.gate_state !== state) return undefined;
+        const verifier = trips.get(state);
+        trips.delete(state);
+        return { code, verifier };
+      };
 
       // Stops other websites from reaching this page through the browser.
       if (request.headers.host !== `127.0.0.1:${port}`) return void response.writeHead(421).end();
       if (request.method === "POST" && request.headers.origin !== origin) return void response.writeHead(403).end();
 
       const route = `${request.method} ${url.pathname}`;
+      const proof = gate.proof;
+      if (!proof) {
+        const createApp = (status: number, error = "") => html(status, createAppPage(gate, origin, startTrip(), error));
+        if (route === "GET /app/created") {
+          const trip = endTrip();
+          if (!trip) return createApp(400, "That did not match this browser. Try again.");
+          try {
+            await gate.createApp(trip.code);
+            return redirect("/");
+          } catch (error) {
+            return createApp(502, (error as Error).message);
+          }
+        }
+        return route === "GET /" ? createApp(200) : void response.writeHead(404).end();
+      }
+
       if (route === "GET /auth/start") {
-        const state = randomBytes(24).toString("base64url");
         const verifier = randomBytes(48).toString("base64url");
-        signIns.set(state, verifier);
-        setCookie("gate_state", state, 600);
         const query = new URLSearchParams({
           client_id: proof.config.clientId,
           redirect_uri: redirectUri,
-          state,
+          state: startTrip(verifier),
           code_challenge: createHash("sha256").update(verifier).digest("base64url"),
           code_challenge_method: "S256",
         });
-        return void redirect(`https://github.com/login/oauth/authorize?${query}`);
+        return redirect(`https://github.com/login/oauth/authorize?${query}`);
       }
       if (route === "GET /auth/callback") {
-        const state = url.searchParams.get("state") ?? "";
-        const verifier = signIns.get(state);
-        signIns.delete(state);
-        const code = url.searchParams.get("code");
-        if (!verifier || !code || cookies.gate_state !== state) {
-          return void html(400, signInPage("Sign-in did not match this browser. Try again."));
-        }
+        const trip = endTrip();
+        if (!trip?.verifier) return html(400, signInPage("Sign-in did not match this browser. Try again."));
         try {
           const session = randomBytes(32).toString("base64url");
-          sessions.set(session, await proof.signIn(code, verifier, redirectUri));
+          sessions.set(session, await proof.signIn(trip.code, trip.verifier, redirectUri));
           setCookie("gate_session", session, 8 * 60 * 60);
-          return void redirect("/");
+          return redirect("/");
         } catch (error) {
-          return void html(502, signInPage((error as Error).message));
+          return html(502, signInPage((error as Error).message));
         }
       }
 
       const user = sessions.get(cookies.gate_session ?? "");
-      if (!user) return void html(route === "GET /" ? 200 : 401, signInPage());
-      if (route === "GET /") return void html(200, mainPage(proof, user));
-      if (route === "GET /results.json") return sendJson(response, 200, proof.results);
-
-      const form = new URLSearchParams((await readBody(request)).toString());
-      const field = (name: string) => form.get(name) ?? "";
-      const actions: Record<string, () => Promise<unknown>> = {
-        "POST /request": () => proof.request(user, field("repo"), field("environment"), field("commit")),
-        "POST /approve": () => proof.approve(user, field("id")),
-        "POST /direct": () => proof.startWithoutApproval(user, field("repo")),
-        "POST /rerun": () => proof.rerun(user, field("id")),
-        "POST /replay": () => proof.replayMissed(),
-      };
-      const action = Object.hasOwn(actions, route) ? actions[route] : undefined;
-      if (!action) return void response.writeHead(404).end();
-      try {
-        await action();
-        redirect("/");
-      } catch (error) {
-        const message = (error as Error).message;
-        proof.note(`Refused: ${message}`);
-        html(error instanceof UserError ? 403 : error instanceof GitHubError ? 502 : 500, mainPage(proof, user, message));
+      if (!user) {
+        if (route !== "GET /") return html(401, signInPage());
+        try {
+          return html(200, (await proof.isInstalled()) ? signInPage() : installPage(gate));
+        } catch (error) {
+          return html(502, installPage(gate, (error as Error).message));
+        }
       }
+
+      const main = (status: number, error = "") =>
+        html(status, gate.isSetUp() ? checksPage(proof, user, error) : setupPage(gate, user, error));
+      if (route === "GET /") return main(200);
+      const form = new URLSearchParams((await readBody(request)).toString());
+      try {
+        if (route === "POST /setup") {
+          await gate.setUp(user, (form.get("token") ?? "").trim());
+          return redirect("/");
+        }
+        if (route === "POST /run") {
+          if (!gate.isSetUp()) throw new UserError("Set up the repo first");
+          if (proof.progress) throw new UserError("The checks are already running");
+          proof.runChecks(user).catch((error: Error) => proof.note(`The checks stopped: ${error.message}`));
+          return redirect("/");
+        }
+      } catch (error) {
+        return main(error instanceof UserError ? 400 : 502, (error as Error).message);
+      }
+      response.writeHead(404).end();
     }),
   );
 }
