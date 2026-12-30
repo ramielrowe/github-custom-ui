@@ -261,7 +261,6 @@ async fn dispatch_follows_the_workflow_file() {
     let app = installed_app(&github, "http://127.0.0.1:1/");
     let alice = Person::new(&github, &app, "alice");
     let path = "/repos/acme/web/actions/workflows/deploy.yml/dispatches";
-    let many: HashMap<String, &str> = (0..26).map(|index| (format!("i{index}"), "x")).collect();
     for (input, status) in [
         (json!({ "ref": "nope" }), 422),
         (json!({ "ref": github.head("web", "main") }), 422),
@@ -270,11 +269,24 @@ async fn dispatch_follows_the_workflow_file() {
         (json!({ "ref": "main", "inputs": { "region": "mars" } }), 422),
         (json!({ "ref": "main", "inputs": { "dry": "maybe" } }), 422),
         (json!({ "ref": "main", "inputs": { "count": "few" } }), 422),
-        (json!({ "ref": "main", "inputs": many }), 422),
         (json!({ "ref": "main", "inputs": { "region": "eu", "dry": true, "count": 2 } }), 204),
     ] {
         assert_eq!(alice.status(Method::POST, path, input.clone()).await, status, "{input}");
     }
+
+    let names = (0..26).map(|index| format!("i{index}")).collect::<Vec<_>>();
+    let known = names.iter().map(|name| format!("{name}: {{}}")).collect::<Vec<_>>().join(", ");
+    let file = format!(
+        "on: {{ workflow_dispatch: {{ inputs: {{ {known} }} }} }}\njobs: {{ a: {{ steps: [{{ run: a }}] }} }}"
+    );
+    github.push("web", "main", "alice", "Add", &[(".github/workflows/many.yml", &file)]);
+    for (count, status) in [(25, 204), (26, 422)] {
+        let inputs: HashMap<_, _> = names[..count].iter().map(|name| (name, "x")).collect();
+        let path = "/repos/acme/web/actions/workflows/many.yml/dispatches";
+        let input = json!({ "ref": "main", "inputs": inputs });
+        assert_eq!(alice.status(Method::POST, path, input).await, status, "{count} inputs");
+    }
+
     let ci = "/repos/acme/web/actions/workflows/ci.yml/dispatches";
     assert_eq!(alice.status(Method::POST, ci, json!({ "ref": "main" })).await, 422);
 
@@ -516,6 +528,8 @@ jobs:
 #[tokio::test]
 async fn an_environment_refuses_other_branches() {
     let github = github().await;
+    // The second one replaces the first, because GitHub ignores case here.
+    github.add_environment("web", "Production", None);
     github.add_environment("web", "production", Some(&["main"]));
     github.push("web", "topic", "alice", "Try", &[]);
     let run = github.dispatch("web", DEPLOY, "topic", "alice");

@@ -27,6 +27,7 @@ impl Simulator {
         self.with(|state| {
             let members =
                 logins.iter().map(|login| (state.user(login).login.clone(), true)).collect();
+            state.teams.retain(|known, _| !known.eq_ignore_ascii_case(slug));
             state.teams.insert(slug.to_owned(), members);
         });
     }
@@ -35,13 +36,16 @@ impl Simulator {
     pub fn invite_to_team(&self, slug: &str, login: &str) {
         self.with(|state| {
             let login = state.user(login).login.clone();
-            state.teams.entry(slug.to_owned()).or_default().insert(login, false);
+            let mut teams = state.teams.iter_mut();
+            let team = teams.find(|(known, _)| known.eq_ignore_ascii_case(slug));
+            team.expect("a known team").1.insert(login, false);
         });
     }
 
     /// Adds a repo whose default branch is `main`.
     pub fn add_repo(&self, name: &str, input: RepoInput) {
         self.with(|state| {
+            assert!(state.find_repo(&state.org.login, name).is_none(), "{name} exists already");
             let author = state.user(input.access.first().expect("someone with access").0).clone();
             let access = input
                 .access
@@ -79,7 +83,7 @@ impl Simulator {
         });
     }
 
-    /// Limits an environment to some branches, or to none for any branch.
+    /// Adds an environment, or replaces it. It takes deployments from the given branches, or from any.
     pub fn add_environment(&self, repo: &str, name: &str, branches: Option<&[&str]>) {
         self.with(|state| {
             let branches =
@@ -131,7 +135,9 @@ impl State {
             branches,
             created_at: self.now(),
         };
-        self.repo_mut(repo).environments.insert(name.to_owned(), environment);
+        let environments = &mut self.repo_mut(repo).environments;
+        environments.retain(|known, _| !known.eq_ignore_ascii_case(name));
+        environments.insert(name.to_owned(), environment);
     }
 
     fn commit(

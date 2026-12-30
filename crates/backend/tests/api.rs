@@ -92,6 +92,19 @@ async fn bad_input_is_refused_in_the_api_error_format() {
     }
 }
 
+#[tokio::test]
+async fn an_empty_query_parameter_counts_as_not_given() {
+    for (path, status) in [
+        ("/approvals?repo=&state=&canApprove=&environment&cursor=", StatusCode::NOT_IMPLEMENTED),
+        ("/approvals?repo=acme/web&repo=&repo=acme%2Fapi", StatusCode::NOT_IMPLEMENTED),
+        ("/repos/acme/web/runs?branch=&status=&workflowId=", StatusCode::NOT_IMPLEMENTED),
+        ("/github?path=", StatusCode::BAD_REQUEST),
+    ] {
+        let response = send(without_database(), "GET", &format!("/api/v1{path}"), None).await;
+        assert_eq!(response.status(), status, "{path}");
+    }
+}
+
 /// What a form on another site can make a browser send.
 #[tokio::test]
 async fn changes_from_other_sites_are_refused() {

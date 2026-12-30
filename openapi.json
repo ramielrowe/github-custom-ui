@@ -2810,7 +2810,8 @@
                   "all"
                 ]
               }
-            }
+            },
+            "additionalProperties": false
           },
           {
             "type": "object",
@@ -2824,7 +2825,8 @@
                   "failed"
                 ]
               }
-            }
+            },
+            "additionalProperties": false
           },
           {
             "type": "object",
@@ -2844,7 +2846,8 @@
                   "one"
                 ]
               }
-            }
+            },
+            "additionalProperties": false
           }
         ]
       },

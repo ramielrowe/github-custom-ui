@@ -29,7 +29,7 @@ use utoipa::{
     OpenApi,
     openapi::{
         self, Content, Ref, RefOr, ResponseBuilder,
-        schema::{ArrayItems, Schema},
+        schema::{AdditionalProperties, ArrayItems, Schema},
     },
 };
 use utoipa_axum::{router::OpenApiRouter, routes};
@@ -135,7 +135,9 @@ fn finish(description: &mut openapi::OpenApi) {
     let schemas = description.components.iter_mut().flat_map(|components| &mut components.schemas);
     for (name, schema) in schemas {
         // The backend always sends every field, with null for an empty one. Requests can leave them out.
-        if !name.ends_with("Body") {
+        if name.ends_with("Body") {
+            refuse_other_fields(schema);
+        } else {
             require_all(schema);
         }
         if let Some(item) = name.strip_prefix("Page_") {
@@ -151,6 +153,16 @@ fn refer_to_item(page: &mut RefOr<Schema>, item: &str) {
         panic!("a page has a list of items")
     };
     items.items = ArrayItems::RefOrSchema(Box::new(Ref::from_schema_name(item).into()));
+}
+
+/// utoipa leaves this out for the variants of an enum.
+fn refuse_other_fields(body: &mut RefOr<Schema>) {
+    let RefOr::T(Schema::OneOf(variants)) = body else { return };
+    for variant in &mut variants.items {
+        if let RefOr::T(Schema::Object(variant)) = variant {
+            variant.additional_properties = Some(Box::new(AdditionalProperties::FreeForm(false)));
+        }
+    }
 }
 
 fn require_all(schema: &mut RefOr<Schema>) {
@@ -238,6 +250,19 @@ mod tests {
             schemas["Page_Run"]["properties"]["items"]["items"],
             json!({ "$ref": "#/components/schemas/Run" })
         );
+    }
+
+    #[test]
+    fn requests_say_that_other_fields_are_refused() {
+        let description: Value = serde_json::from_str(&openapi_json()).unwrap();
+        for (name, schema) in description["components"]["schemas"].as_object().unwrap() {
+            let variants = schema["oneOf"].as_array().cloned();
+            for each in variants.unwrap_or_else(|| vec![schema.clone()]) {
+                if name.ends_with("Body") {
+                    assert_eq!(each["additionalProperties"], json!(false), "{name}");
+                }
+            }
+        }
     }
 
     #[test]

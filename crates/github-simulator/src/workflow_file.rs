@@ -6,7 +6,6 @@ use serde_json::{Map, Value};
 pub struct WorkflowFile {
     pub name: Option<String>,
     on: Value,
-    #[serde(default)]
     jobs: Map<String, Value>,
 }
 
@@ -29,8 +28,10 @@ fn as_text(value: &Value) -> String {
 
 impl WorkflowFile {
     pub fn parse(path: &str, text: &str) -> Self {
-        serde_saphyr::from_str(text)
-            .unwrap_or_else(|error| panic!("{path} is not a workflow: {error}"))
+        let file: Self = serde_saphyr::from_str(text)
+            .unwrap_or_else(|error| panic!("{path} is not a workflow: {error}"));
+        assert!(!file.jobs.is_empty(), "{path} has no jobs");
+        file
     }
 
     /// The settings of a trigger, or none when the workflow does not have it.
