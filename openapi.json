@@ -314,7 +314,7 @@
     },
     "/repos": {
       "get": {
-        "summary": "List the repos that this person can see and the app is installed on.",
+        "summary": "List the repos that this person can see and the app is installed on. A part can have no items and\nstill not be the last one, when `search` is given.",
         "operationId": "list_repos",
         "parameters": [
           {
@@ -2183,7 +2183,7 @@
         ],
         "properties": {
           "data": {
-            "description": "GitHub's answer, unchanged."
+            "description": "GitHub's answer. Only `download_url` and `temp_clone_token` are null, because they can hold a\ntoken."
           },
           "nextPath": {
             "type": [
@@ -2409,6 +2409,7 @@
         "oneOf": [
           {
             "type": "object",
+            "description": "The job has not ended, or GitHub is still saving its log.",
             "required": [
               "status"
             ],
@@ -2488,7 +2489,7 @@
       },
       "Page_Approval": {
         "type": "object",
-        "description": "One part of a list.",
+        "description": "One part of a list. If the list changes in the meantime, an item can also be in the next part.",
         "required": [
           "items",
           "nextCursor"
@@ -2511,7 +2512,7 @@
       },
       "Page_Artifact": {
         "type": "object",
-        "description": "One part of a list.",
+        "description": "One part of a list. If the list changes in the meantime, an item can also be in the next part.",
         "required": [
           "items",
           "nextCursor"
@@ -2534,7 +2535,7 @@
       },
       "Page_Deployment": {
         "type": "object",
-        "description": "One part of a list.",
+        "description": "One part of a list. If the list changes in the meantime, an item can also be in the next part.",
         "required": [
           "items",
           "nextCursor"
@@ -2557,7 +2558,7 @@
       },
       "Page_Environment": {
         "type": "object",
-        "description": "One part of a list.",
+        "description": "One part of a list. If the list changes in the meantime, an item can also be in the next part.",
         "required": [
           "items",
           "nextCursor"
@@ -2580,7 +2581,7 @@
       },
       "Page_Job": {
         "type": "object",
-        "description": "One part of a list.",
+        "description": "One part of a list. If the list changes in the meantime, an item can also be in the next part.",
         "required": [
           "items",
           "nextCursor"
@@ -2603,7 +2604,7 @@
       },
       "Page_Repo": {
         "type": "object",
-        "description": "One part of a list.",
+        "description": "One part of a list. If the list changes in the meantime, an item can also be in the next part.",
         "required": [
           "items",
           "nextCursor"
@@ -2626,7 +2627,7 @@
       },
       "Page_Run": {
         "type": "object",
-        "description": "One part of a list.",
+        "description": "One part of a list. If the list changes in the meantime, an item can also be in the next part.",
         "required": [
           "items",
           "nextCursor"
@@ -2649,7 +2650,7 @@
       },
       "Page_Workflow": {
         "type": "object",
-        "description": "One part of a list.",
+        "description": "One part of a list. If the list changes in the meantime, an item can also be in the next part.",
         "required": [
           "items",
           "nextCursor"

@@ -1,3 +1,4 @@
+use crate::sessions::Account;
 use serde::{Deserialize, Serialize};
 use url::Url;
 use utoipa::{IntoParams, ToSchema};
@@ -75,6 +76,12 @@ pub struct RepoRef {
     pub name: Name,
 }
 
+impl RepoRef {
+    pub fn full_name(&self) -> String {
+        format!("{}/{}", &*self.owner, &*self.name)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Person {
@@ -83,7 +90,15 @@ pub struct Person {
     pub avatar_url: Link,
 }
 
-/// One part of a list.
+impl Person {
+    /// GitHub gives nobody when the account was deleted.
+    pub fn from_github(account: Option<Account>) -> Option<Self> {
+        let Account { id, login, avatar_url } = account?;
+        Some(Self { id, login, avatar_url: Link::new(&avatar_url)? })
+    }
+}
+
+/// One part of a list. If the list changes in the meantime, an item can also be in the next part.
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Page<T> {
@@ -106,4 +121,11 @@ pub struct Permission {
     pub allowed: bool,
     /// Why not, written for the person. Null when it is allowed.
     pub reason: Option<String>,
+}
+
+impl Permission {
+    /// Allowed if there is no reason against it.
+    pub fn unless(reason: Option<String>) -> Self {
+        Self { allowed: reason.is_none(), reason }
+    }
 }

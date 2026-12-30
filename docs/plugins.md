@@ -58,7 +58,8 @@ if (!result.ok) console.log(result.error.code);
 
 Hide the button when `rerun.isSwitchedOff` is true. The operator has then switched that action off.
 
-For data without a hook, `useGitHub` reads from a list of GitHub addresses that the backend allows.
+For data without a hook, `useGitHub` reads from a list of GitHub addresses that the backend allows. The list
+is in [`github.rs`](../crates/backend/src/api/github.rs).
 
 **Approvals are a preview.** Their hooks are in `@github-custom-ui/sdk/preview`, and can still change in any
 version.
@@ -161,8 +162,7 @@ To try the sample plugin, run:
 CUSTOM_UI_CONFIG=examples/release-board/custom-ui.json docker compose up --watch
 ```
 
-The backend can sign people in, but it does not have any data yet. The tests in
-`packages/shell/test/app.test.tsx` show the sample plugin with a pretend backend.
+The tests in `packages/shell/test/app.test.tsx` show how to test a plugin with a pretend backend.
 
 A plugin can do anything in the app that the person viewing the page can do, so review it like any other
 production code.

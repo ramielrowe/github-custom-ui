@@ -2,13 +2,20 @@
 
 use crate::error::{ApiError, ErrorCode};
 use chrono::{DateTime, TimeDelta, Utc};
-use reqwest::{Client, Method, Response, StatusCode, header::HeaderMap, redirect::Policy};
+use reqwest::{
+    Client, Method, Response, StatusCode,
+    header::{CONTENT_LENGTH, HeaderMap, IF_NONE_MATCH, LINK, RANGE},
+    redirect::Policy,
+};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::{sync::Arc, time::Duration};
 use url::Url;
 
 const API_VERSION: &str = "2026-03-10";
+
+/// Logs can be large.
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Where each part of GitHub is, without a slash at the end.
 #[derive(Clone, Debug)]
@@ -121,6 +128,12 @@ pub enum TokenError {
     GitHub(#[from] GitHubError),
 }
 
+pub struct FileEnd {
+    pub bytes: Vec<u8>,
+    /// The start of the file is missing.
+    pub truncated: bool,
+}
+
 #[derive(Clone)]
 pub struct GitHub {
     http: Client,
@@ -148,11 +161,24 @@ impl GitHub {
         path: &str,
         body: Option<&Value>,
     ) -> Result<Response, GitHubError> {
+        self.send_unless(auth, method, path, body, None).await
+    }
+
+    /// Like `send`, but GitHub answers 304 without the data if it still has the given ETag. That does
+    /// not count towards the person's rate limit.
+    pub async fn send_unless(
+        &self,
+        auth: Auth<'_>,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+        etag: Option<&str>,
+    ) -> Result<Response, GitHubError> {
         // Otherwise a path like `.example.com` would change the host.
         assert!(path.starts_with('/'), "a path starts with a slash");
         let mut request = self
             .http
-            .request(method, format!("{}{path}", self.urls.api))
+            .request(method.clone(), format!("{}{path}", self.urls.api))
             .header("accept", "application/vnd.github+json")
             .header("x-github-api-version", API_VERSION);
         request = match auth {
@@ -160,8 +186,14 @@ impl GitHub {
             Auth::Bearer(token) => request.bearer_auth(token),
             Auth::Client(id, secret) => request.basic_auth(id, Some(secret)),
         };
-        if let Some(body) = body {
-            request = request.json(body);
+        request = match body {
+            Some(body) => request.json(body),
+            // Without this, a server may refuse a change that has no body.
+            None if method != Method::GET => request.header(CONTENT_LENGTH, 0),
+            None => request,
+        };
+        if let Some(etag) = etag {
+            request = request.header(IF_NONE_MATCH, etag);
         }
         let response = request.send().await?;
         if response.status().is_success() || response.status().is_redirection() {
@@ -188,6 +220,47 @@ impl GitHub {
         Ok(self.send(auth, Method::GET, path, None).await?.json().await?)
     }
 
+    /// Downloads the last part of a file from an address that GitHub gave for it, with at most `most`
+    /// bytes. The address works without a token, so it is a secret too. Gives nothing if there is no
+    /// such file.
+    pub async fn download_end(
+        &self,
+        address: &str,
+        most: usize,
+    ) -> Result<Option<FileEnd>, GitHubError> {
+        let get = || self.http.get(address).timeout(DOWNLOAD_TIMEOUT);
+        let mut response = get().send().await?;
+        let status = response.status();
+        if matches!(status, StatusCode::NOT_FOUND | StatusCode::GONE) {
+            return Ok(None);
+        }
+        if status != StatusCode::OK {
+            return Err(GitHubError::Unavailable(format!("a download answered {status}")));
+        }
+        let mut truncated = false;
+        let size = response.content_length().unwrap_or_default();
+        if let Some(start) = size.checked_sub(most as u64).filter(|start| *start > 0) {
+            let end = get().header(RANGE, format!("bytes={start}-")).send().await?;
+            // A server may ignore the range. Then the loop below leaves out the start.
+            if end.status() == StatusCode::PARTIAL_CONTENT {
+                (response, truncated) = (end, true);
+            }
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            bytes.extend_from_slice(&chunk);
+            if bytes.len() > 2 * most {
+                bytes.drain(..bytes.len() - most);
+                truncated = true;
+            }
+        }
+        if bytes.len() > most {
+            bytes.drain(..bytes.len() - most);
+            truncated = true;
+        }
+        Ok(Some(FileEnd { bytes, truncated }))
+    }
+
     /// Swaps a sign-in code or a refresh token for new tokens.
     pub async fn exchange(&self, form: &[(&str, &str)]) -> Result<Tokens, TokenError> {
         #[derive(Deserialize)]
@@ -208,6 +281,15 @@ impl GitHub {
             Answer::Refused { error } => Err(TokenError::Refused(error)),
         }
     }
+}
+
+/// The query of the next page of a list. Only the query, because GitHub can write the path differently
+/// from the one that was asked for.
+pub fn next_page(headers: &HeaderMap) -> Option<String> {
+    let links = headers.get(LINK)?.to_str().ok()?;
+    let next = links.split(',').find(|link| link.contains("rel=\"next\""))?;
+    let address = next.split_once('<')?.1.split_once('>')?.0;
+    Url::parse(address).ok()?.query().map(str::to_owned)
 }
 
 async fn failure(response: Response) -> GitHubError {
@@ -301,6 +383,51 @@ mod tests {
             assert_eq!(error.code, code, "{status} {body}");
             assert_eq!(error.retry_at.is_some(), code == ErrorCode::RateLimited);
         }
+    }
+
+    #[test]
+    fn the_next_page_comes_from_the_link_header() {
+        let next = |link: &str| next_page(&HeaderMap::from_iter([(LINK, link.parse().unwrap())]));
+        let last = r#"<https://api.github.com/repositories/1/actions/runs?page=1>; rel="prev""#;
+        let next_link =
+            r#"<https://api.github.com/repositories/1/actions/runs?a=b%2Cc&page=3>; rel="next""#;
+        assert_eq!(next(&format!("{last}, {next_link}")).unwrap(), "a=b%2Cc&page=3");
+        assert_eq!(next(last), None);
+        assert_eq!(next_page(&HeaderMap::new()), None);
+    }
+
+    #[tokio::test]
+    async fn a_download_gives_the_end_of_a_large_file() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let text = "0123456789".repeat(100_000);
+        let whole = text.clone();
+        let with_range = async move |headers: HeaderMap| match headers.get(RANGE) {
+            Some(range) => {
+                let start = range.to_str().unwrap().strip_prefix("bytes=").unwrap();
+                let start: usize = start.strip_suffix('-').unwrap().parse().unwrap();
+                (StatusCode::PARTIAL_CONTENT, text[start..].to_owned())
+            }
+            None => (StatusCode::OK, text.clone()),
+        };
+        let router = Router::new()
+            .route("/range", get(with_range))
+            .route("/no-range", get(async move || whole))
+            .route("/broken", get(async || StatusCode::FORBIDDEN));
+        tokio::spawn(async move { axum::serve(listener, router).await });
+
+        let github = GitHub::new(GitHubUrls::simulated(&url, &url));
+        let download =
+            async |path: &str, most| github.download_end(&format!("{url}{path}"), most).await;
+        for path in ["range", "no-range"] {
+            let end = download(path, 12).await.unwrap().unwrap();
+            assert_eq!((&*end.bytes, end.truncated), (&b"890123456789"[..], true), "{path}");
+            let all = download(path, 1_000_000).await.unwrap().unwrap();
+            assert_eq!((all.bytes.len(), all.truncated), (1_000_000, false), "{path}");
+        }
+        assert!(download("nothing", 12).await.unwrap().is_none());
+        let error = download("broken?secret", 12).await.err().unwrap();
+        assert!(!error.to_string().contains("secret"), "{error}");
     }
 
     #[tokio::test]

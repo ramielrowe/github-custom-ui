@@ -19,6 +19,7 @@ fn state(database: PgPool) -> AppState {
         encryption_key: [1; 32],
         github: GitHubUrls::default(),
         frontend: None,
+        disabled_actions: Vec::new(),
     };
     AppState::new(database, settings)
 }
@@ -53,68 +54,26 @@ async fn nobody_is_signed_in_without_a_cookie() {
     assert_eq!(json_of(response).await, json!({ "status": "signed_out" }));
 }
 
+/// Without a cookie, the answer never depends on what was asked.
 #[tokio::test]
-async fn planned_routes_say_that_they_are_not_implemented() {
-    let sha = "a".repeat(40);
-    let json = |value: Value| Some(("application/json", value.to_string()));
-    for (method, path, body) in [
-        ("GET", "/repos?search=web", None),
-        ("GET", "/repos/acme/web/runs?status=timed_out&workflowId=3", None),
-        ("GET", "/approvals?state=requested&state=approved&repo=acme/web&canApprove=true", None),
-        (
-            "POST",
-            "/repos/acme/web/workflows/3/dispatch",
-            json(json!({ "ref": "main", "inputs": { "dry": true } })),
-        ),
-        ("POST", "/repos/acme/web/runs/3/rerun", json(json!({ "jobs": "failed" }))),
-        ("POST", "/approvals/x/approve", json(json!({ "sha": sha }))),
-    ] {
-        let response = send(without_database(), method, &format!("/api/v1{path}"), body).await;
-        assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED, "{method} {path}");
+async fn strangers_get_nothing() {
+    let description: Value = serde_json::from_str(&backend::api::openapi_json()).unwrap();
+    let mut checked = 0;
+    for (path, operations) in description["paths"].as_object().unwrap() {
+        // Everyone can ask who is signed in. The signals are not built yet.
+        if ["/session", "/signals"].contains(&path.as_str()) {
+            continue;
+        }
+        for method in operations.as_object().unwrap().keys() {
+            let path = path.replace(['{', '}'], "");
+            let app = without_database();
+            let response = send(app, &method.to_uppercase(), &format!("/api/v1{path}"), None).await;
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{method} {path}");
+            assert_eq!(json_of(response).await["error"]["code"], "not_signed_in");
+            checked += 1;
+        }
     }
-}
-
-#[tokio::test]
-async fn bad_input_is_refused_in_the_api_error_format() {
-    let dispatch = "/repos/acme/web/workflows/3/dispatch";
-    for (method, path, body) in [
-        ("GET", "/repos/acme/web/runs?brnach=main", None),
-        ("GET", "/repos/acme/web/runs?status=nope", None),
-        ("GET", "/repos/acme/web/runs/abc", None),
-        ("GET", "/approvals?repo=../../x", None),
-        ("GET", "/repos/acme/a%2Fb", None),
-        ("GET", "/repos/../web", None),
-        ("POST", dispatch, None),
-        ("POST", dispatch, Some(("text/plain", r#"{"ref":"main"}"#.to_owned()))),
-        ("POST", dispatch, Some(("application/json", "{".to_owned()))),
-        (
-            "POST",
-            dispatch,
-            Some(("application/json", json!({ "ref": "x".repeat(300_000) }).to_string())),
-        ),
-        (
-            "POST",
-            "/approvals/x/approve",
-            Some(("application/json", json!({ "sha": "main" }).to_string())),
-        ),
-    ] {
-        let response = send(without_database(), method, &format!("/api/v1{path}"), body).await;
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{method} {path}");
-        assert_eq!(json_of(response).await["error"]["code"], "invalid_request", "{method} {path}");
-    }
-}
-
-#[tokio::test]
-async fn an_empty_query_parameter_counts_as_not_given() {
-    for (path, status) in [
-        ("/approvals?repo=&state=&canApprove=&environment&cursor=", StatusCode::NOT_IMPLEMENTED),
-        ("/approvals?repo=acme/web&repo=&repo=acme%2Fapi", StatusCode::NOT_IMPLEMENTED),
-        ("/repos/acme/web/runs?branch=&status=&workflowId=", StatusCode::NOT_IMPLEMENTED),
-        ("/github?path=", StatusCode::BAD_REQUEST),
-    ] {
-        let response = send(without_database(), "GET", &format!("/api/v1{path}"), None).await;
-        assert_eq!(response.status(), status, "{path}");
-    }
+    assert!(checked > 20);
 }
 
 /// What a form on another site can make a browser send.

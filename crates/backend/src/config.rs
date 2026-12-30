@@ -1,4 +1,8 @@
-use crate::{api::common::Name, frontend::Frontend, github::GitHubUrls};
+use crate::{
+    api::{common::Name, session::ActionName},
+    frontend::Frontend,
+    github::GitHubUrls,
+};
 use anyhow::{Context, anyhow, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use sqlx::postgres::PgConnectOptions;
@@ -27,6 +31,8 @@ pub struct Settings {
     pub github: GitHubUrls,
     /// The built frontend, or none if something else serves it, like in development.
     pub frontend: Option<Frontend>,
+    /// Nobody can do these here, whatever GitHub allows them.
+    pub disabled_actions: Vec<ActionName>,
 }
 
 impl Config {
@@ -102,6 +108,14 @@ impl Settings {
             frontend: get("FRONTEND_DIR")
                 .map(|folder| Frontend::open(Path::new(&folder)))
                 .transpose()?,
+            disabled_actions: get("DISABLED_ACTIONS")
+                .unwrap_or_default()
+                .split(',')
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(ActionName::from_text)
+                .collect::<Option<_>>()
+                .context("DISABLED_ACTIONS has a name that is not an action")?,
         })
     }
 }
@@ -152,6 +166,11 @@ mod tests {
             ("GITHUB_ORG", "hunter/2", "GITHUB_ORG is not the name of an organization"),
             ("FRONTEND_DIR", "/hunter2", "FRONTEND_DIR has no index.html"),
             (
+                "DISABLED_ACTIONS",
+                "run.cancel,hunter2",
+                "DISABLED_ACTIONS has a name that is not an action",
+            ),
+            (
                 "ENCRYPTION_KEY",
                 "aHVudGVyMg==",
                 "ENCRYPTION_KEY is not 32 bytes in base64, as `openssl rand -base64 32` gives",
@@ -161,6 +180,17 @@ mod tests {
             assert_eq!(format!("{error:?}").lines().next(), Some(message));
             assert!(!format!("{error:?}").contains("hunter"));
         }
+    }
+
+    #[test]
+    fn operators_can_switch_off_actions() {
+        let disabled =
+            |changes: &[(&str, &str)]| config(changes).unwrap().settings.disabled_actions;
+        assert_eq!(disabled(&[]), []);
+        assert_eq!(
+            disabled(&[("DISABLED_ACTIONS", " run.cancel, workflow.dispatch,")]),
+            [ActionName::RunCancel, ActionName::WorkflowDispatch]
+        );
     }
 
     #[test]

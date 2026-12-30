@@ -62,6 +62,7 @@ fn settings(github: &Simulator) -> Settings {
         encryption_key: [1; 32],
         github: GitHubUrls::simulated(&url, &url),
         frontend: None,
+        disabled_actions: Vec::new(),
     }
 }
 

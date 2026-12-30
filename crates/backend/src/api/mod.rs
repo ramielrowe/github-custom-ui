@@ -7,6 +7,7 @@ pub mod approvals;
 pub mod common;
 pub mod deployments;
 pub mod github;
+pub mod repo_api;
 pub mod repos;
 pub mod runs;
 pub mod session;

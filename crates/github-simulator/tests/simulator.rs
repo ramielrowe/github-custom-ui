@@ -679,13 +679,16 @@ async fn a_manifest_registers_an_app_and_gives_its_credentials_once() {
     assert_eq!((to.as_str(), answer["state"].as_str()), ("http://ui.example/created", "s2"));
 
     let url = format!("{}/app-manifests/{}/conversions", urls.api, answer["code"]);
-    let created = client().post(&url).send().await.unwrap();
+    let created = client().post(&url).header("content-length", 0).send().await.unwrap();
     assert_eq!(created.status(), StatusCode::CREATED);
     let created: Value = created.json().await.unwrap();
     for field in ["id", "slug", "client_id", "client_secret", "webhook_secret", "pem"] {
         assert!(!created[field].is_null(), "{field}");
     }
-    assert_eq!(client().post(&url).send().await.unwrap().status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        client().post(&url).header("content-length", 0).send().await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
 
     let install =
         client().get(format!("{}/apps/my-ui/installations/new", urls.web)).send().await.unwrap();

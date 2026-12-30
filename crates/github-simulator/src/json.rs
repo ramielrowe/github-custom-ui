@@ -1,8 +1,8 @@
 //! Writes state in the form of GitHub's REST API. Only the fields that a client may need are there.
 
 use crate::state::{
-    App, Artifact, Attempt, Commit, Delivery, Deployment, DeploymentStatus, Environment, Job, Repo,
-    Role, Run, State, Status, User, Workflow,
+    App, Artifact, Attempt, Commit, Delivery, Deployment, DeploymentState, DeploymentStatus,
+    Environment, Job, Repo, Role, Run, State, Status, User, Workflow,
 };
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use serde_json::{Value, json};
@@ -268,7 +268,12 @@ impl State {
     ) -> Value {
         let api = self.repo_api(&repo.name);
         let web = self.repo_web(&repo.name);
-        let log = format!("{web}/actions/runs/{}/job/{}", deployment.run_id, deployment.job_id);
+        // It is not certain that GitHub leaves the links out when a later deployment replaces this one.
+        let log = if status.state == DeploymentState::Inactive {
+            String::new()
+        } else {
+            format!("{web}/actions/runs/{}/job/{}", deployment.run_id, deployment.job_id)
+        };
         json!({
             "id": status.id,
             "node_id": format!("DES_{}", status.id),
