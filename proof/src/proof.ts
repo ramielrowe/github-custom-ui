@@ -2,7 +2,7 @@ import { ApprovalStore, DEPLOY_ENVIRONMENT, DEPLOY_WORKFLOW, parseRules, type Ap
 import { appJwt, GitHub, GitHubError, type Fetch } from "./github.ts";
 import { KeysUnavailable, OidcVerifier } from "./oidc.ts";
 import { Results, type CheckId, type Outcome } from "./results.ts";
-import { missedDeliveries, parseDeliveries } from "./webhooks.ts";
+import { deliveryId } from "./webhooks.ts";
 
 export interface Config {
   org: string;
@@ -65,7 +65,8 @@ export class Proof {
   readonly config: Config;
   readonly github: GitHub;
   readonly approvals = new ApprovalStore();
-  readonly results = new Results();
+  /** Replaced on every run, so an old result cannot hide a new one. */
+  results = new Results();
   readonly log: string[] = [];
   readonly repo: string;
   /** What the checks are doing now, or undefined when they are not running. */
@@ -77,8 +78,9 @@ export class Proof {
   readonly #events = new Map<string, Set<string>>();
   readonly #completed = new Map<string, Run>();
   readonly #seenDeliveries = new Set<string>();
-  readonly #replayed = new Set<string>();
   #missNextJob = false;
+  /** The delivery that was missed on purpose. */
+  #missed: string | undefined;
 
   constructor(config: Config, fetchImpl: Fetch = fetch) {
     this.config = config;
@@ -195,6 +197,7 @@ export class Proof {
       ["Using the environment from another branch", "branchSecret", () => this.#checkBranch(user)],
     ];
     this.finished = false;
+    this.results = new Results();
     try {
       for (const [index, [name, check, run]] of steps.entries()) {
         this.progress = `${name} (${index + 1} of ${steps.length})`;
@@ -275,26 +278,32 @@ export class Proof {
   /** Does what someone would do by starting the workflow on GitHub. Also misses one webhook on purpose. */
   async #checkDirect(user: User): Promise<void> {
     this.#missNextJob = true;
+    this.#missed = undefined;
     try {
       const runId = await this.#dispatch(user, DEPLOY_WORKFLOW, "main");
       this.#recordRefusal("direct", await this.#completion(runId, 1));
     } finally {
-      const missed = !this.#missNextJob;
       this.#missNextJob = false;
       this.progress = "Replaying the webhook that was missed on purpose";
-      if (missed) await this.#checkReplay().catch((error: Error) => this.#record("replay", "info", error.message));
+      const missed = this.#missed;
+      if (missed) await this.#checkReplay(missed).catch((error: Error) => this.#record("replay", "info", error.message));
       else this.#record("replay", "info", "There was no webhook to miss");
     }
   }
 
-  async #checkReplay(): Promise<void> {
+  async #checkReplay(guid: string): Promise<void> {
     // GitHub can take a moment to list a failed delivery.
     const deadline = Date.now() + this.#timing.eventTimeoutMs;
-    while ((await this.replayMissed()) === 0 && Date.now() < deadline) await this.#pause(this.#timing.pollMs * 5);
-    const arrived = () => this.results.get("replay") !== undefined;
-    if (!(await this.#until(arrived, this.#timing.eventTimeoutMs))) {
-      this.#record("replay", "info", "The replayed webhook did not arrive in time");
+    while (!(await this.#replay(guid))) {
+      if (Date.now() > deadline) return this.#record("replay", "info", "GitHub did not list the missed webhook in time");
+      await this.#pause(this.#timing.pollMs * 5);
     }
+    const arrived = await this.#until(() => this.#seenDeliveries.has(guid), this.#timing.eventTimeoutMs);
+    this.#record(
+      "replay",
+      arrived ? "pass" : "info",
+      arrived ? "The webhook that was missed on purpose arrived again" : "The replayed webhook did not arrive in time",
+    );
   }
 
   async #checkBranch(user: User): Promise<void> {
@@ -356,23 +365,16 @@ export class Proof {
     return this.#completed.get(key)!;
   }
 
-  /** Asks GitHub to resend deliveries that never arrived, and says how many it agreed to resend. */
-  async replayMissed(): Promise<number> {
+  /** Asks GitHub to resend one delivery. False if GitHub does not list it yet. */
+  async #replay(guid: string): Promise<boolean> {
     const response = await this.github.raw(this.#jwt(), "GET", "/app/hook/deliveries?per_page=100");
     const text = await response.text();
     if (!response.ok) throw new GitHubError(response.status, `GitHub answered ${response.status} to the delivery list`);
-    let asked = 0;
-    for (const item of missedDeliveries(parseDeliveries(text))) {
-      this.#replayed.add(item.guid);
-      try {
-        await this.github.json(this.#jwt(), "POST", `/app/hook/deliveries/${item.id}/attempts`);
-        asked++;
-      } catch (error) {
-        this.note(`Could not replay ${item.id}: ${(error as Error).message}`);
-      }
-    }
-    if (asked) this.note(`Asked GitHub to replay ${asked} missed webhook(s)`);
-    return asked;
+    const id = deliveryId(text, guid);
+    if (!id) return false;
+    await this.github.json(this.#jwt(), "POST", `/app/hook/deliveries/${id}/attempts`);
+    this.note("Asked GitHub to replay the missed webhook");
+    return true;
   }
 
   /** Answers a deploy job that asks whether it may continue. */
@@ -396,26 +398,25 @@ export class Proof {
   }
 
   /** True once, for the job event that the replay check misses on purpose. */
-  shouldMiss(event: string): boolean {
+  shouldMiss(event: string, delivery: string): boolean {
     if (!this.#missNextJob || event !== "workflow_job") return false;
     this.#missNextJob = false;
+    this.#missed = delivery;
     this.note("Missed a webhook on purpose, to test replays");
     return true;
   }
 
-  onWebhook(event: string, deliveryId: string, payload: RunEvent): void {
-    if (this.#seenDeliveries.has(deliveryId)) return;
-    this.#seenDeliveries.add(deliveryId);
+  onWebhook(event: string, delivery: string, payload: RunEvent): void {
+    if (this.#seenDeliveries.has(delivery)) return;
+    this.#seenDeliveries.add(delivery);
     const repo = payload.repository?.full_name;
     this.note(`Webhook ${event}${payload.action ? `.${payload.action}` : ""}${repo ? ` from ${repo}` : ""}`);
-    const replayed = this.#replayed.has(deliveryId);
-    if (replayed) this.#record("replay", "pass", `${event} arrived after a replay`);
     if (repo !== this.repo) return;
 
     const runId = payload.workflow_run?.id ?? payload.workflow_job?.run_id;
     const attempt = payload.workflow_run?.run_attempt ?? payload.workflow_job?.run_attempt;
-    // Replays and other attempts must not fill in for an event that never came.
-    if (runId !== undefined && !replayed) {
+    // Kept per attempt, so a re-run cannot fill in for an event that never came.
+    if (runId !== undefined) {
       const key = `${runId}/${attempt}`;
       this.#events.set(key, (this.#events.get(key) ?? new Set<string>()).add(`${event}.${payload.action}`));
     }

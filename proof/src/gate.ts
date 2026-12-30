@@ -1,11 +1,11 @@
 import { randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { GitHub, type Fetch } from "./github.ts";
 import { Proof, type Config, type User } from "./proof.ts";
 import { setUpRepo, type Step, type Target } from "./setup.ts";
 
-type AppCredentials = Pick<Config, "appId" | "clientId" | "clientSecret" | "privateKey"> & { slug: string };
+type AppCredentials = Pick<Config, "appId" | "clientId" | "clientSecret" | "privateKey"> & { slug: string; org: string };
 
 export interface Options extends Target {
   /** Holds the app's credentials. In the stack this is a Docker volume. */
@@ -45,13 +45,18 @@ export class Gate {
     renameSync(`${path}.new`, path);
   }
 
-  /** Continues with an app that was registered before a restart. */
+  hasApp(): boolean {
+    return existsSync(join(this.options.dataDir, "app.json"));
+  }
+
+  /** Continues with the saved app, after a restart or a failed first try. */
   async resume(): Promise<void> {
     const saved = this.#read<AppCredentials>("app.json");
     if (saved) await this.#useApp(saved);
   }
 
-  async #useApp({ slug, ...credentials }: AppCredentials): Promise<void> {
+  async #useApp({ slug, org: appOrg, ...credentials }: AppCredentials): Promise<void> {
+    if (appOrg !== this.options.org) throw new Error(`The saved app belongs to ${appOrg}, not ${this.options.org}`);
     const { org, repo, publicUrl, timing } = this.options;
     const webhookSecret = randomBytes(32).toString("hex");
     const proof = new Proof({ org, repo, publicUrl, webhookSecret, timing, ...credentials }, this.#fetch);
@@ -71,6 +76,7 @@ export class Gate {
     }>(undefined, "POST", `/app-manifests/${encodeURIComponent(code)}/conversions`);
     const saved: AppCredentials = {
       slug: app.slug,
+      org: this.options.org,
       appId: String(app.id),
       clientId: app.client_id,
       clientSecret: app.client_secret,
@@ -83,11 +89,16 @@ export class Gate {
   /** The token is used here and then forgotten. It is never saved. */
   async setUp(user: User, token: string): Promise<void> {
     this.setupSteps = await setUpRepo(this.github, token, user.login, this.options);
-    if (this.setupSteps.every((step) => step.ok)) this.#write("setup.json", { publicUrl: this.options.publicUrl });
+    if (this.setupSteps.every((step) => step.ok)) this.#write("setup.json", this.#target());
+  }
+
+  #target(): Target {
+    const { org, repo, publicUrl } = this.options;
+    return { org, repo, publicUrl };
   }
 
   /** The repo holds the tunnel address, so a new address means setting it up again. */
   isSetUp(): boolean {
-    return this.#read<{ publicUrl: string }>("setup.json")?.publicUrl === this.options.publicUrl;
+    return JSON.stringify(this.#read<Target>("setup.json")) === JSON.stringify(this.#target());
   }
 }

@@ -34,6 +34,16 @@ The app's private key and client secret are saved in a Docker volume on this mac
   );
 }
 
+/** The app was registered, but it cannot be used right now. */
+export function savedAppPage(error: Error): string {
+  return layout(
+    `<h2>The saved app is not working</h2><p><a class="button" href="/">Try again</a></p>
+<p>If you deleted the app on GitHub, or changed the organization, start over with
+<code>docker compose down --volumes</code>. That deletes the saved app credentials.</p>`,
+    error.message,
+  );
+}
+
 export function installPage(gate: Gate, error = ""): string {
   const { repo } = gate.options;
   return layout(

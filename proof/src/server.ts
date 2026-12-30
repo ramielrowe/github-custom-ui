@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Gate } from "./gate.ts";
-import { checksPage, createAppPage, installPage, setupPage, signInPage } from "./page.ts";
+import { checksPage, createAppPage, installPage, savedAppPage, setupPage, signInPage } from "./page.ts";
 import { UserError, type User } from "./proof.ts";
 import { validSignature } from "./webhooks.ts";
 
@@ -53,9 +53,9 @@ export function publicServer(gate: Gate): Server {
           return;
         }
         const event = String(request.headers["x-github-event"]);
-        if (proof.shouldMiss(event)) return void response.writeHead(503).end();
-        response.writeHead(202).end();
         const delivery = String(request.headers["x-github-delivery"]);
+        if (proof.shouldMiss(event, delivery)) return void response.writeHead(503).end();
+        response.writeHead(202).end();
         try {
           proof.onWebhook(event, delivery, JSON.parse(body.toString()));
         } catch (error) {
@@ -123,17 +123,28 @@ export function pageServer(gate: Gate, port: number): Server {
       if (request.method === "POST" && request.headers.origin !== origin) return void response.writeHead(403).end();
 
       const route = `${request.method} ${url.pathname}`;
+      if (!gate.proof && gate.hasApp()) {
+        try {
+          await gate.resume();
+        } catch (error) {
+          return html(502, savedAppPage(error as Error));
+        }
+      }
       const proof = gate.proof;
       if (!proof) {
-        const createApp = (status: number, error = "") => html(status, createAppPage(gate, origin, startTrip(), error));
+        const createApp = (status: number, error = "") => {
+          // A second tab must not end the trip that the first one started.
+          const current = cookies.gate_state;
+          html(status, createAppPage(gate, origin, current && trips.has(current) ? current : startTrip(), error));
+        };
         if (route === "GET /app/created") {
           const trip = endTrip();
-          if (!trip) return createApp(400, "That did not match this browser. Try again.");
+          if (!trip) return createApp(400, "That did not match this browser. If GitHub created an app, delete it there, then try again.");
           try {
             await gate.createApp(trip.code);
             return redirect("/");
           } catch (error) {
-            return createApp(502, (error as Error).message);
+            return gate.hasApp() ? html(502, savedAppPage(error as Error)) : createApp(502, (error as Error).message);
           }
         }
         return route === "GET /" ? createApp(200) : void response.writeHead(404).end();

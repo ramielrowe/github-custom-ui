@@ -23,13 +23,8 @@ const gate = new Gate({
   dataDir: setting("DATA_DIR"),
   publicUrl,
 });
-try {
-  await gate.resume();
-} catch (error) {
-  console.error(`Could not use the saved app: ${(error as Error).message}`);
-  console.error("If you deleted the app on GitHub, run: docker compose down --volumes");
-  process.exit(1);
-}
+// If this fails, the page tries again and says what is wrong.
+await gate.resume().catch((error: Error) => console.error(`Could not use the saved app: ${error.message}`));
 
 // Inside the container only. compose.yaml publishes the page to this machine and nothing else.
 publicServer(gate).listen(PUBLIC_PORT, "0.0.0.0");

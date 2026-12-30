@@ -51,7 +51,11 @@ export class FakeGitHub {
 
   readonly #branchRuns = new Set<number>();
   readonly #done = new Set<number>();
-  readonly missed: { id: number; guid: string }[] = [];
+  /** An older failure that the replay check must not mistake for its own. */
+  readonly missed: { id: number; guid: string; body?: object }[] = [{ id: 9_000, guid: "old-ping" }];
+  /** How many times the delivery list is asked before it shows new failures. */
+  listLag = 2;
+  hookDown = false;
   #delivery = 0;
 
   /** Settings in the test repo and organization. */
@@ -100,8 +104,9 @@ export class FakeGitHub {
   #send(event: string, action: string, data: object): void {
     if (this.dropEvent === `${event}.${action}`) return;
     const guid = `d${this.#delivery++}`;
-    if (this.proof!.shouldMiss(event)) return void this.missed.push({ id: this.#delivery, guid });
-    this.proof!.onWebhook(event, guid, { action, repository: { full_name: REPO }, ...data });
+    const body = { action, repository: { full_name: REPO }, ...data };
+    if (this.proof!.shouldMiss(event, guid)) return void this.missed.push({ id: this.#delivery, guid, body });
+    this.proof!.onWebhook(event, guid, body);
   }
 
   /** Acts out one attempt of a run. */
@@ -128,11 +133,11 @@ export class FakeGitHub {
   readonly #routes: [string, RegExp, (match: RegExpExecArray, ...rest: Parameters<Handler>) => unknown][] = [
     ["GET", /^\/user$/, (_m, _b, token) => ({ login: token.replace(/^token-/, "") })],
     ["POST", /^\/app-manifests\/good\/conversions$/, () => ({ id: 1, slug: "gate-test", client_id: "client", client_secret: "secret", pem: this.pem })],
-    ["PATCH", /^\/app\/hook\/config$/, () => ({})],
-    ["GET", /^\/app\/hook\/deliveries$/, () => this.missed.map(({ id, guid }) => ({ id, guid, delivered_at: new Date().toISOString(), status_code: 503 }))],
+    ["PATCH", /^\/app\/hook\/config$/, () => (this.hookDown ? new Response("{}", { status: 502 }) : {})],
+    ["GET", /^\/app\/hook\/deliveries$/, () => this.missed.slice(0, this.listLag-- > 0 ? 1 : undefined).map(({ id, guid }) => ({ id, guid, delivered_at: new Date().toISOString(), status_code: 503 }))],
     ["POST", /^\/app\/hook\/deliveries\/(\d+)\/attempts$/, ([, id]) => {
       const [item] = this.missed.splice(this.missed.findIndex((entry) => String(entry.id) === id), 1);
-      setTimeout(() => this.proof!.onWebhook("workflow_job", item!.guid, {}), 5);
+      setTimeout(() => this.proof!.onWebhook("workflow_job", item!.guid, item!.body ?? {}), 5);
       return {};
     }],
     ["GET", /^\/repos\/test-org\/custom-ui-test\/installation$/, () => (this.installed ? {} : missing())],

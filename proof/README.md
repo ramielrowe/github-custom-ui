@@ -27,7 +27,8 @@ The checks take about five minutes. The page then shows results to copy, which h
 
 To use another repo, set `GATE_ORG` and `GATE_REPO`. It must be a public repo that holds the files in
 `repo-files` on `main`, and a branch called `not-main` that holds them too. GitHub Free has no environment or
-branch rules on private repos.
+branch rules on private repos. For another organization, first remove everything as described below, because
+the app belongs to one organization.
 
 ## What it changes on GitHub
 
@@ -63,8 +64,8 @@ the design gives it.
 
 ## Stop and clean up
 
-`Ctrl+C` stops it. Starting it again keeps the app. If the tunnel gets a new address, step 4 comes back,
-because the repo variable has to change.
+`Ctrl+C` stops it. Starting it again keeps the app, but the tunnel normally gets a new address. You then
+sign in and do step 4 again, because the repo variable has to change.
 
 To remove everything:
 

@@ -3,7 +3,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { beforeEach, test } from "node:test";
 import { Proof, type User } from "../src/proof.ts";
 import { CHECKS, type CheckId } from "../src/results.ts";
-import { missedDeliveries, parseDeliveries } from "../src/webhooks.ts";
+import { deliveryId } from "../src/webhooks.ts";
 import { FakeGitHub, HEAD, ORG, PARENT, PUBLIC_URL, REPO } from "./fake-github.ts";
 
 const alice: User = { login: "alice", token: "token-alice" };
@@ -114,7 +114,7 @@ test("the checks cannot run twice at once", async () => {
   await first;
 });
 
-test("events from replays and other attempts do not fill gaps", async () => {
+test("events from other attempts do not fill gaps", async () => {
   github.proof = proof;
   const send = proof.onWebhook.bind(proof);
   proof.onWebhook = (event, id, payload) => {
@@ -123,13 +123,6 @@ test("events from replays and other attempts do not fill gaps", async () => {
     if (payload.workflow_job) send(event, `${id}-2`, { ...payload, action: "queued", workflow_job: { ...payload.workflow_job, run_attempt: 2 } });
   };
   await run({ dropEvent: "workflow_job.queued" });
-  assert.equal(outcome("webhooks"), "info");
-
-  // Replayed deliveries keep their ID, so a late copy is recognized.
-  github.missed.push({ id: 5, guid: "late" });
-  await proof.replayMissed();
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  assert.equal(outcome("replay"), "pass");
   assert.equal(outcome("webhooks"), "info");
 });
 
@@ -204,18 +197,26 @@ test("the self-approval environment never deploys", async () => {
   assert.equal(github.calls.filter((call) => call.path.endsWith("/dispatches")).length, 0);
 });
 
-test("only events that never arrived are replayed", () => {
-  const now = Date.now();
-  const at = (days: number) => new Date(now - days * 86_400_000).toISOString();
-  const picked = missedDeliveries(
-    [
-      { id: "1", guid: "retried", delivered_at: at(1), status_code: 502 },
-      { id: "2", guid: "retried", delivered_at: at(0), status_code: 202 },
-      { id: "3", guid: "lost", delivered_at: at(1), status_code: 0 },
-      { id: "4", guid: "too-old", delivered_at: at(4), status_code: 502 },
-    ],
-    now,
-  );
-  assert.deepEqual(picked.map((item) => item.id), ["3"]);
-  assert.equal(parseDeliveries('[{"id":123456789012345679}]')[0]!.id, "123456789012345679");
+test("the replay check replays only the webhook that it missed", async () => {
+  await run();
+  assert.equal(outcome("replay"), "pass");
+  assert.deepEqual(github.missed.map((item) => item.guid), ["old-ping"]);
+});
+
+test("a missed webhook that GitHub never lists is not a pass", async () => {
+  await run({ listLag: Infinity });
+  assert.equal(outcome("replay"), "info");
+});
+
+test("running the checks again starts with no results", async () => {
+  await run({ obeys: false });
+  await run({ obeys: true, listLag: 0 });
+  assert.deepEqual([outcome("direct"), outcome("replay")], ["pass", "pass"]);
+  await run({ listLag: Infinity });
+  assert.equal(outcome("replay"), "info");
+});
+
+test("delivery IDs keep every digit", () => {
+  assert.equal(deliveryId('[{"id":123456789012345679,"guid":"a"}]', "a"), "123456789012345679");
+  assert.equal(deliveryId("[]", "a"), undefined);
 });

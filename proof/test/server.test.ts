@@ -26,8 +26,8 @@ let oidcRun = "";
 const url = (server: Server) => `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 const listen = (server: Server, port = 0) =>
   new Promise<Server>((resolve) => server.listen(port, "127.0.0.1", () => resolve(server)));
-const makeGate = (publicUrl = PUBLIC_URL) =>
-  new Gate({ org: ORG, repo: "custom-ui-test", publicUrl, dataDir, timing }, github.fetch);
+const makeGate = (change: { publicUrl?: string; repo?: string; org?: string } = {}) =>
+  new Gate({ org: ORG, repo: "custom-ui-test", publicUrl: PUBLIC_URL, dataDir, timing, ...change }, github.fetch);
 
 before(async () => {
   dataDir = await mkdtemp(join(tmpdir(), "gate-data-"));
@@ -76,8 +76,14 @@ test("from nothing to finished checks, through the page", async () => {
   assert.deepEqual(manifest.default_permissions, { actions: "write", checks: "read", contents: "read", deployments: "read", members: "read" });
   const state = /\?state=([\w-]+)/.exec(html)![1];
   assert.equal((await fetch(`${pageUrl}/app/created?code=good&state=${state}`)).status, 400);
+  // A second tab does not end the first one's trip, and a hiccup does not lead to a second app.
+  assert.match(await get(cookieOf(first)), new RegExp(state!));
+  github.hookDown = true;
   const created = await fetch(`${pageUrl}/app/created?code=good&state=${state}`, { redirect: "manual", headers: { cookie: cookieOf(first) } });
-  assert.equal(created.status, 303);
+  assert.equal(created.status, 502);
+  assert.match(await get(), /The saved app is not working/);
+  github.hookDown = false;
+  await get();
   assert.deepEqual(await readdir(dataDir), ["app.json"]);
   assert.equal((await stat(join(dataDir, "app.json"))).mode & 0o777, 0o600);
   github.proof = gate.proof;
@@ -123,10 +129,12 @@ test("a restart keeps the app, and a new tunnel address means setting up the rep
   await same.resume();
   assert.equal(same.proof!.config.clientId, "client");
   assert.equal(same.isSetUp(), true);
-  const moved = makeGate("https://moved.example");
+  const moved = makeGate({ publicUrl: "https://moved.example" });
   await moved.resume();
   assert.equal(github.calls.at(-1)!.body.url, "https://moved.example/webhooks/github");
   assert.equal(moved.isSetUp(), false);
+  assert.equal(makeGate({ repo: "other" }).isSetUp(), false);
+  await assert.rejects(makeGate({ org: "other" }).resume(), /belongs to test-org, not other/);
 });
 
 test("setup reports an environment that accepts other branches", async () => {
