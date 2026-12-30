@@ -1,0 +1,26 @@
+{
+  "name": "github-custom-ui",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=26"
+  },
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "docker compose up --build --watch",
+    "check": "npm run lint && npm run typecheck && npm test && npm run build",
+    "generate": "mkdir -p target && cargo run -q --locked -p backend -- openapi > target/openapi.json && cp target/openapi.json openapi.json && npm run generate -w @github-custom-ui/sdk",
+    "format": "biome check --write && cargo fmt",
+    "lint": "biome ci && cargo fmt --check && cargo clippy --locked --workspace --all-targets -- -D warnings",
+    "typecheck": "npm run typecheck --workspaces",
+    "test": "vitest run && cargo test --locked --workspace",
+    "build": "npm run build -w @github-custom-ui/shell"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.12",
+    "typescript": "5.9",
+    "vitest": "^5.1.2"
+  }
+}

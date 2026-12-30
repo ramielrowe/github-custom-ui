@@ -1,0 +1,3183 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "GitHub Custom UI API",
+    "description": "Requests that are not GET need the header `x-custom-ui`, with any value. An empty query parameter counts as not given.",
+    "license": {
+      "name": "None"
+    },
+    "version": "1.0.0"
+  },
+  "servers": [
+    {
+      "url": "/api/v1"
+    }
+  ],
+  "paths": {
+    "/approvals": {
+      "get": {
+        "summary": "List approvals across repos, newest first.",
+        "operationId": "list_approvals",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "query",
+            "description": "Repeat it for several repos.",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/FullName"
+              }
+            }
+          },
+          {
+            "name": "environment",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "description": "Repeat it for several states.",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/ApprovalState"
+              }
+            }
+          },
+          {
+            "name": "canApprove",
+            "in": "query",
+            "description": "Only the ones that this person can approve now.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_Approval"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/approvals/{approvalId}": {
+      "get": {
+        "operationId": "get_approval",
+        "parameters": [
+          {
+            "name": "approvalId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Approval"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/approvals/{approvalId}/approve": {
+      "post": {
+        "summary": "Approve a request, which starts the deployment.",
+        "operationId": "approve",
+        "parameters": [
+          {
+            "name": "approvalId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DecideApprovalBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Approval"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/approvals/{approvalId}/cancel": {
+      "post": {
+        "summary": "Withdraw a request.",
+        "operationId": "cancel_approval",
+        "parameters": [
+          {
+            "name": "approvalId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CancelApprovalBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Approval"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/approvals/{approvalId}/reject": {
+      "post": {
+        "operationId": "reject",
+        "parameters": [
+          {
+            "name": "approvalId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DecideApprovalBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Approval"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/github": {
+      "get": {
+        "summary": "Read something that this API does not cover. The backend allows only a list of GitHub paths.",
+        "operationId": "read_github",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "description": "A path on api.github.com with its query, such as `/repos/acme/web/releases?per_page=5`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitHubData"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/repos": {
+      "get": {
+        "summary": "List the repos that this person can see and the app is installed on.",
+        "operationId": "list_repos",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "description": "Matches part of the name.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_Repo"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/repos/{owner}/{name}": {
+      "get": {
+        "operationId": "get_repo",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Name"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Repo"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/repos/{owner}/{name}/approvals": {
+      "post": {
+        "summary": "Ask for a deployment.",
+        "operationId": "request_approval",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Name"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RequestApprovalBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Approval"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/repos/{owner}/{name}/deployments": {
+      "get": {
+        "summary": "List deployments, newest first.",
+        "operationId": "list_deployments",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Name"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Name"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environment",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sha",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Sha"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_Deployment"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/repos/{owner}/{name}/environments": {
+      "get": {
+        "operationId": "list_environments",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Name"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Name"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "From `nextCursor` of the part before. Leave it out for the first part.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_Environment"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/repos/{owner}/{name}/jobs/{jobId}/log": {
+      "get": {
+        "operationId": "get_job_log",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Name"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Name"
+            }
+          },
+          {
+            "name": "jobId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobLog"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/repos/{owner}/{name}/runs": {
+      "get": {
+        "summary": "List runs, newest first.",
+        "operationId": "list_runs",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Name"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Name"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workflowId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "branch",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "event",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "startedBy",
+            "in": "query",
+            "description": "A login.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "A state, or a conclusion of completed runs.",
+              "enum": [
+                "queued",
+                "waiting",
+                "running",
+                "completed",
+                "success",
+                "failure",
+                "cancelled",
+                "skipped",
+                "timed_out",
+                "neutral",
+                "stale",
+                "action_required",
+                "startup_failure"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_Run"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/repos/{owner}/{name}/runs/{runId}": {
+      "get": {
+        "operationId": "get_run",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Name"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Name"
+            }
+          },
+          {
+            "name": "runId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "attempt",
+            "in": "query",
+            "description": "Leave it out for the latest attempt.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Run"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/repos/{owner}/{name}/runs/{runId}/artifacts": {
+      "get": {
+        "operationId": "list_artifacts",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Name"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Name"
+            }
+          },
+          {
+            "name": "runId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "From `nextCursor` of the part before. Leave it out for the first part.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_Artifact"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/repos/{owner}/{name}/runs/{runId}/cancel": {
+      "post": {
+        "operationId": "cancel_run",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Name"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Name"
+            }
+          },
+          {
+            "name": "runId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CancelRunBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "OK"
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/repos/{owner}/{name}/runs/{runId}/jobs": {
+      "get": {
+        "summary": "List the jobs of one attempt.",
+        "operationId": "list_jobs",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Name"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Name"
+            }
+          },
+          {
+            "name": "runId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "attempt",
+            "in": "query",
+            "description": "Leave it out for the latest attempt.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_Job"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/repos/{owner}/{name}/runs/{runId}/rerun": {
+      "post": {
+        "summary": "Run a finished run again, as a new attempt.",
+        "operationId": "rerun_run",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Name"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Name"
+            }
+          },
+          {
+            "name": "runId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RerunBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "OK"
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/repos/{owner}/{name}/workflows": {
+      "get": {
+        "operationId": "list_workflows",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Name"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Name"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "From `nextCursor` of the part before. Leave it out for the first part.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_Workflow"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/repos/{owner}/{name}/workflows/{workflowId}/disable": {
+      "post": {
+        "operationId": "disable_workflow",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Name"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Name"
+            }
+          },
+          {
+            "name": "workflowId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "OK"
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/repos/{owner}/{name}/workflows/{workflowId}/dispatch": {
+      "post": {
+        "summary": "Start a workflow.",
+        "operationId": "dispatch_workflow",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Name"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Name"
+            }
+          },
+          {
+            "name": "workflowId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DispatchBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Dispatched"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/repos/{owner}/{name}/workflows/{workflowId}/enable": {
+      "post": {
+        "operationId": "enable_workflow",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Name"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Name"
+            }
+          },
+          {
+            "name": "workflowId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "OK"
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/repos/{owner}/{name}/workflows/{workflowId}/form": {
+      "get": {
+        "summary": "Describe the form that starts a workflow.",
+        "operationId": "get_workflow_form",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Name"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Name"
+            }
+          },
+          {
+            "name": "workflowId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "ref",
+            "in": "query",
+            "description": "A branch or tag. Leave it out for the default branch.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowForm"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/session": {
+      "get": {
+        "summary": "Who is signed in.",
+        "operationId": "get_session",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Session"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Sign out.",
+        "operationId": "sign_out",
+        "responses": {
+          "204": {
+            "description": "OK"
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/signals": {
+      "get": {
+        "summary": "Follow changes as server-sent events. The data of each event is one `ChangeSignal`.",
+        "operationId": "stream_signals",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeSignal"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Access": {
+        "type": "string",
+        "enum": [
+          "read",
+          "triage",
+          "write",
+          "maintain",
+          "admin"
+        ]
+      },
+      "ActionName": {
+        "type": "string",
+        "description": "A change that operators can switch off.",
+        "enum": [
+          "workflow.dispatch",
+          "workflow.enable",
+          "workflow.disable",
+          "run.rerun",
+          "run.cancel",
+          "approval.request",
+          "approval.approve",
+          "approval.reject",
+          "approval.cancel"
+        ]
+      },
+      "Approval": {
+        "type": "object",
+        "required": [
+          "canApprove",
+          "canCancel",
+          "canReject",
+          "comment",
+          "decisions",
+          "environment",
+          "id",
+          "outcome",
+          "pullRequest",
+          "repo",
+          "requestedAt",
+          "requestedBy",
+          "run",
+          "sha",
+          "state",
+          "style",
+          "updatedAt"
+        ],
+        "properties": {
+          "canApprove": {
+            "$ref": "#/components/schemas/Permission"
+          },
+          "canCancel": {
+            "$ref": "#/components/schemas/Permission"
+          },
+          "canReject": {
+            "$ref": "#/components/schemas/Permission"
+          },
+          "comment": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "decisions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ApprovalDecision"
+            }
+          },
+          "environment": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "description": "Its form depends on the style, so treat it as plain text."
+          },
+          "outcome": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ApprovalOutcome",
+                "description": "Null until `state` is `done`."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pullRequest": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ApprovalPullRequest",
+                "description": "Set only for the pull request style."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "repo": {
+            "$ref": "#/components/schemas/RepoRef"
+          },
+          "requestedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "requestedBy": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Person"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "run": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ApprovalRun",
+                "description": "The deployment's run, once it started."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sha": {
+            "$ref": "#/components/schemas/Sha"
+          },
+          "state": {
+            "$ref": "#/components/schemas/ApprovalState"
+          },
+          "style": {
+            "$ref": "#/components/schemas/ApprovalStyle"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ApprovalDecision": {
+        "type": "object",
+        "required": [
+          "at",
+          "by",
+          "comment",
+          "verdict"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "by": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Person"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "comment": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "verdict": {
+            "$ref": "#/components/schemas/Verdict"
+          }
+        }
+      },
+      "ApprovalOutcome": {
+        "type": "string",
+        "enum": [
+          "success",
+          "failure",
+          "cancelled"
+        ]
+      },
+      "ApprovalPolicy": {
+        "type": "object",
+        "description": "How deployments to one environment get approved.",
+        "required": [
+          "allowSelfApproval",
+          "approverTeams",
+          "canChooseCommit",
+          "canRequest",
+          "style",
+          "warnings"
+        ],
+        "properties": {
+          "allowSelfApproval": {
+            "type": "boolean"
+          },
+          "approverTeams": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Slugs of the GitHub teams whose members can approve."
+          },
+          "canChooseCommit": {
+            "type": "boolean",
+            "description": "Whether a request can name an earlier commit, for example to roll back."
+          },
+          "canRequest": {
+            "$ref": "#/components/schemas/Permission"
+          },
+          "style": {
+            "$ref": "#/components/schemas/ApprovalStyle"
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Ways in which deployments could avoid the approval, written for people."
+          }
+        }
+      },
+      "ApprovalPullRequest": {
+        "type": "object",
+        "required": [
+          "number",
+          "url"
+        ],
+        "properties": {
+          "number": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "url": {
+            "$ref": "#/components/schemas/Link"
+          }
+        }
+      },
+      "ApprovalRun": {
+        "type": "object",
+        "required": [
+          "id",
+          "url"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "url": {
+            "$ref": "#/components/schemas/Link"
+          }
+        }
+      },
+      "ApprovalState": {
+        "type": "string",
+        "enum": [
+          "requested",
+          "approved",
+          "rejected",
+          "cancelled",
+          "deploying",
+          "done"
+        ]
+      },
+      "ApprovalStyle": {
+        "type": "string",
+        "enum": [
+          "app_run",
+          "pull_request"
+        ]
+      },
+      "Artifact": {
+        "type": "object",
+        "required": [
+          "createdAt",
+          "expired",
+          "expiresAt",
+          "id",
+          "name",
+          "sizeBytes",
+          "url"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "expired": {
+            "type": "boolean"
+          },
+          "expiresAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          },
+          "sizeBytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "url": {
+            "$ref": "#/components/schemas/Link",
+            "description": "Downloads the artifact from GitHub."
+          }
+        }
+      },
+      "CancelApprovalBody": {
+        "type": "object",
+        "properties": {
+          "comment": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "CancelRunBody": {
+        "type": "object",
+        "properties": {
+          "force": {
+            "type": "boolean",
+            "description": "Stops a run that ignores a normal cancel."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ChangeSignal": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "repo",
+              "runId",
+              "type"
+            ],
+            "properties": {
+              "repo": {
+                "$ref": "#/components/schemas/RepoRef"
+              },
+              "runId": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "run"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "jobId",
+              "repo",
+              "runId",
+              "type"
+            ],
+            "properties": {
+              "jobId": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "repo": {
+                "$ref": "#/components/schemas/RepoRef"
+              },
+              "runId": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "job"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "environment",
+              "repo",
+              "type"
+            ],
+            "properties": {
+              "environment": {
+                "type": "string"
+              },
+              "repo": {
+                "$ref": "#/components/schemas/RepoRef"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "deployment"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "approvalId",
+              "repo",
+              "type"
+            ],
+            "properties": {
+              "approvalId": {
+                "type": "string"
+              },
+              "repo": {
+                "$ref": "#/components/schemas/RepoRef"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "approval"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Repos or permissions changed for this person.",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "access"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Signals may have been missed, so everything on the page could be out of date.",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "refresh"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "Says that something changed, never what it changed to. The browser asks for the new data itself."
+      },
+      "Conclusion": {
+        "type": "string",
+        "enum": [
+          "success",
+          "failure",
+          "cancelled",
+          "skipped",
+          "timed_out",
+          "neutral",
+          "stale",
+          "action_required",
+          "startup_failure",
+          "unknown"
+        ]
+      },
+      "DecideApprovalBody": {
+        "type": "object",
+        "required": [
+          "sha"
+        ],
+        "properties": {
+          "comment": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sha": {
+            "$ref": "#/components/schemas/Sha",
+            "description": "The commit that the person was looking at. If the request has moved on, the answer is `conflict`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "Deployment": {
+        "type": "object",
+        "required": [
+          "createdAt",
+          "createdBy",
+          "description",
+          "environment",
+          "environmentUrl",
+          "id",
+          "ref",
+          "repo",
+          "runId",
+          "sha",
+          "state",
+          "updatedAt"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "createdBy": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Person"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "environment": {
+            "type": "string"
+          },
+          "environmentUrl": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Link",
+                "description": "The deployed site."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "ref": {
+            "type": "string"
+          },
+          "repo": {
+            "$ref": "#/components/schemas/RepoRef"
+          },
+          "runId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The run that made it, when a workflow did.",
+            "minimum": 0
+          },
+          "sha": {
+            "$ref": "#/components/schemas/Sha"
+          },
+          "state": {
+            "$ref": "#/components/schemas/DeploymentState"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "DeploymentState": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "running",
+          "success",
+          "failure",
+          "inactive",
+          "unknown"
+        ]
+      },
+      "DispatchBody": {
+        "type": "object",
+        "required": [
+          "ref"
+        ],
+        "properties": {
+          "inputs": {
+            "type": "object",
+            "description": "GitHub allows at most 25.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/InputValue"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "ref": {
+            "type": "string",
+            "description": "A branch or tag."
+          }
+        },
+        "additionalProperties": false
+      },
+      "Dispatched": {
+        "type": "object",
+        "required": [
+          "runId"
+        ],
+        "properties": {
+          "runId": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "Environment": {
+        "type": "object",
+        "required": [
+          "approval",
+          "latestDeployment",
+          "name",
+          "repo",
+          "url"
+        ],
+        "properties": {
+          "approval": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ApprovalPolicy",
+                "description": "Null when deployments here need no approval in this app. A preview, like the rest of approvals."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "latestDeployment": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Deployment"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "repo": {
+            "$ref": "#/components/schemas/RepoRef"
+          },
+          "url": {
+            "$ref": "#/components/schemas/Link"
+          }
+        }
+      },
+      "ErrorCode": {
+        "type": "string",
+        "enum": [
+          "invalid_request",
+          "not_signed_in",
+          "forbidden",
+          "action_disabled",
+          "not_found",
+          "conflict",
+          "rate_limited",
+          "internal",
+          "not_implemented",
+          "github_unavailable"
+        ]
+      },
+      "ErrorDetail": {
+        "type": "object",
+        "required": [
+          "code",
+          "message",
+          "retryAt"
+        ],
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/ErrorCode"
+          },
+          "message": {
+            "type": "string",
+            "description": "Safe to show to the person."
+          },
+          "retryAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When to try again, if the code is `rate_limited`."
+          }
+        }
+      },
+      "ErrorResponse": {
+        "type": "object",
+        "description": "How every API error is sent.",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/ErrorDetail"
+          }
+        }
+      },
+      "FullName": {
+        "type": "string",
+        "description": "A repo, written as `owner/name`.",
+        "pattern": "^(?!\\.{1,2}/)[A-Za-z0-9._-]+/(?!\\.{1,2}$)[A-Za-z0-9._-]+$"
+      },
+      "GitHubData": {
+        "type": "object",
+        "required": [
+          "data",
+          "nextPath"
+        ],
+        "properties": {
+          "data": {
+            "description": "GitHub's answer, unchanged."
+          },
+          "nextPath": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The `path` of the next page, when GitHub says there is one."
+          }
+        }
+      },
+      "InputField": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "default",
+              "type"
+            ],
+            "properties": {
+              "default": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "string"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "default",
+              "type"
+            ],
+            "properties": {
+              "default": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "format": "double"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "number"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "default",
+              "type"
+            ],
+            "properties": {
+              "default": {
+                "type": "boolean"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "boolean"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "default",
+              "options",
+              "type"
+            ],
+            "properties": {
+              "default": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "options": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "choice"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The value is the name of one of the repo's environments.",
+            "required": [
+              "default",
+              "type"
+            ],
+            "properties": {
+              "default": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "environment"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "InputValue": {
+        "oneOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "number",
+            "format": "double"
+          },
+          {
+            "type": "boolean"
+          }
+        ]
+      },
+      "Job": {
+        "type": "object",
+        "required": [
+          "attempt",
+          "completedAt",
+          "conclusion",
+          "id",
+          "name",
+          "repo",
+          "runId",
+          "runnerName",
+          "startedAt",
+          "state",
+          "steps",
+          "url"
+        ],
+        "properties": {
+          "attempt": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "completedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "conclusion": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Conclusion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          },
+          "repo": {
+            "$ref": "#/components/schemas/RepoRef"
+          },
+          "runId": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "runnerName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "startedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "state": {
+            "$ref": "#/components/schemas/RunState"
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Step"
+            }
+          },
+          "url": {
+            "$ref": "#/components/schemas/Link"
+          }
+        }
+      },
+      "JobLog": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "status"
+            ],
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "not_finished"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The job ended without running, for example because it was skipped.",
+            "required": [
+              "status"
+            ],
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "never_ran"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "status"
+            ],
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "expired"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "status",
+              "text",
+              "truncated"
+            ],
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "available"
+                ]
+              },
+              "text": {
+                "type": "string"
+              },
+              "truncated": {
+                "type": "boolean",
+                "description": "True when the log was too large and only its end is included."
+              }
+            }
+          }
+        ],
+        "description": "GitHub gives out a job's log only after the job ends."
+      },
+      "Link": {
+        "type": "string",
+        "format": "uri",
+        "description": "A web address that is safe to use as a link. Some come from what people wrote on GitHub."
+      },
+      "Name": {
+        "type": "string",
+        "description": "The name of an owner or a repo. It is safe to put in a GitHub address.",
+        "pattern": "^(?!\\.{1,2}$)[A-Za-z0-9._-]+$"
+      },
+      "Page_Approval": {
+        "type": "object",
+        "description": "One part of a list.",
+        "required": [
+          "items",
+          "nextCursor"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Approval"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass it as `cursor` to get the next part. Null at the end. Its content has no meaning to callers."
+          }
+        }
+      },
+      "Page_Artifact": {
+        "type": "object",
+        "description": "One part of a list.",
+        "required": [
+          "items",
+          "nextCursor"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Artifact"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass it as `cursor` to get the next part. Null at the end. Its content has no meaning to callers."
+          }
+        }
+      },
+      "Page_Deployment": {
+        "type": "object",
+        "description": "One part of a list.",
+        "required": [
+          "items",
+          "nextCursor"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Deployment"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass it as `cursor` to get the next part. Null at the end. Its content has no meaning to callers."
+          }
+        }
+      },
+      "Page_Environment": {
+        "type": "object",
+        "description": "One part of a list.",
+        "required": [
+          "items",
+          "nextCursor"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Environment"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass it as `cursor` to get the next part. Null at the end. Its content has no meaning to callers."
+          }
+        }
+      },
+      "Page_Job": {
+        "type": "object",
+        "description": "One part of a list.",
+        "required": [
+          "items",
+          "nextCursor"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Job"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass it as `cursor` to get the next part. Null at the end. Its content has no meaning to callers."
+          }
+        }
+      },
+      "Page_Repo": {
+        "type": "object",
+        "description": "One part of a list.",
+        "required": [
+          "items",
+          "nextCursor"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Repo"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass it as `cursor` to get the next part. Null at the end. Its content has no meaning to callers."
+          }
+        }
+      },
+      "Page_Run": {
+        "type": "object",
+        "description": "One part of a list.",
+        "required": [
+          "items",
+          "nextCursor"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Run"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass it as `cursor` to get the next part. Null at the end. Its content has no meaning to callers."
+          }
+        }
+      },
+      "Page_Workflow": {
+        "type": "object",
+        "description": "One part of a list.",
+        "required": [
+          "items",
+          "nextCursor"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Workflow"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass it as `cursor` to get the next part. Null at the end. Its content has no meaning to callers."
+          }
+        }
+      },
+      "Permission": {
+        "type": "object",
+        "description": "Whether this person can do something now.",
+        "required": [
+          "allowed",
+          "reason"
+        ],
+        "properties": {
+          "allowed": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why not, written for the person. Null when it is allowed."
+          }
+        }
+      },
+      "Person": {
+        "type": "object",
+        "required": [
+          "avatarUrl",
+          "id",
+          "login"
+        ],
+        "properties": {
+          "avatarUrl": {
+            "$ref": "#/components/schemas/Link"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "login": {
+            "type": "string"
+          }
+        }
+      },
+      "Repo": {
+        "type": "object",
+        "required": [
+          "access",
+          "archived",
+          "defaultBranch",
+          "id",
+          "name",
+          "owner",
+          "private",
+          "url"
+        ],
+        "properties": {
+          "access": {
+            "$ref": "#/components/schemas/Access",
+            "description": "What this person may do in the repo. Starting, re-running and cancelling runs needs `write`."
+          },
+          "archived": {
+            "type": "boolean"
+          },
+          "defaultBranch": {
+            "type": "string"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "name": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "owner": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "private": {
+            "type": "boolean"
+          },
+          "url": {
+            "$ref": "#/components/schemas/Link"
+          }
+        }
+      },
+      "RepoRef": {
+        "type": "object",
+        "required": [
+          "name",
+          "owner"
+        ],
+        "properties": {
+          "name": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "owner": {
+            "$ref": "#/components/schemas/Name"
+          }
+        }
+      },
+      "RequestApprovalBody": {
+        "type": "object",
+        "required": [
+          "environment"
+        ],
+        "properties": {
+          "comment": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "environment": {
+            "type": "string"
+          },
+          "sha": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Sha",
+                "description": "The commit to deploy. Leave it out for the newest one on the default branch."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "RerunBody": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "jobs"
+            ],
+            "properties": {
+              "jobs": {
+                "type": "string",
+                "enum": [
+                  "all"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": [
+              "jobs"
+            ],
+            "properties": {
+              "jobs": {
+                "type": "string",
+                "enum": [
+                  "failed"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": [
+              "jobId",
+              "jobs"
+            ],
+            "properties": {
+              "jobId": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "jobs": {
+                "type": "string",
+                "enum": [
+                  "one"
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        ]
+      },
+      "Run": {
+        "type": "object",
+        "required": [
+          "attempt",
+          "attemptStartedBy",
+          "branch",
+          "completedAt",
+          "conclusion",
+          "createdAt",
+          "event",
+          "id",
+          "number",
+          "repo",
+          "sha",
+          "startedAt",
+          "startedBy",
+          "state",
+          "title",
+          "url",
+          "workflowId",
+          "workflowName"
+        ],
+        "properties": {
+          "attempt": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "attemptStartedBy": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Person",
+                "description": "Differs from `startedBy` after someone else re-runs it."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "branch": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "completedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "conclusion": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Conclusion",
+                "description": "Null until `state` is `completed`."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "event": {
+            "type": "string"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "number": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Counts up within the workflow.",
+            "minimum": 0
+          },
+          "repo": {
+            "$ref": "#/components/schemas/RepoRef"
+          },
+          "sha": {
+            "$ref": "#/components/schemas/Sha"
+          },
+          "startedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When this attempt started."
+          },
+          "startedBy": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Person",
+                "description": "Null when the account was deleted."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/RunState"
+          },
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "$ref": "#/components/schemas/Link"
+          },
+          "workflowId": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "workflowName": {
+            "type": "string"
+          }
+        }
+      },
+      "RunState": {
+        "type": "string",
+        "description": "GitHub has more states than this. `queued` also covers GitHub's `requested` and `pending`.",
+        "enum": [
+          "queued",
+          "waiting",
+          "running",
+          "completed",
+          "unknown"
+        ]
+      },
+      "Session": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "status"
+            ],
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "signed_out"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "disabledActions",
+              "organization",
+              "person",
+              "status"
+            ],
+            "properties": {
+              "disabledActions": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ActionName"
+                },
+                "description": "Actions that the operator switched off."
+              },
+              "organization": {
+                "type": "string",
+                "description": "The one GitHub organization that this deployment serves."
+              },
+              "person": {
+                "$ref": "#/components/schemas/Person"
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "signed_in"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "Sha": {
+        "type": "string",
+        "description": "A full commit SHA.",
+        "pattern": "^[0-9a-f]{40}$"
+      },
+      "Step": {
+        "type": "object",
+        "required": [
+          "completedAt",
+          "conclusion",
+          "name",
+          "number",
+          "startedAt",
+          "state"
+        ],
+        "properties": {
+          "completedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "conclusion": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Conclusion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "number": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "startedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "state": {
+            "$ref": "#/components/schemas/RunState"
+          }
+        }
+      },
+      "Verdict": {
+        "type": "string",
+        "enum": [
+          "approved",
+          "rejected"
+        ]
+      },
+      "Workflow": {
+        "type": "object",
+        "required": [
+          "enabled",
+          "id",
+          "name",
+          "path",
+          "repo",
+          "url"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "repo": {
+            "$ref": "#/components/schemas/RepoRef"
+          },
+          "url": {
+            "$ref": "#/components/schemas/Link"
+          }
+        }
+      },
+      "WorkflowForm": {
+        "type": "object",
+        "description": "What a start form needs. It can differ between branches, because it comes from the workflow file.",
+        "required": [
+          "canStart",
+          "inputs",
+          "ref"
+        ],
+        "properties": {
+          "canStart": {
+            "$ref": "#/components/schemas/Permission"
+          },
+          "inputs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkflowInput"
+            }
+          },
+          "ref": {
+            "type": "string"
+          }
+        }
+      },
+      "WorkflowInput": {
+        "type": "object",
+        "required": [
+          "description",
+          "field",
+          "name",
+          "required"
+        ],
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "field": {
+            "$ref": "#/components/schemas/InputField"
+          },
+          "name": {
+            "type": "string"
+          },
+          "required": {
+            "type": "boolean"
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,32 @@
+[package]
+name = "github-simulator"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = "1.0.105"
+axum = { version = "0.8.9", features = ["macros"] }
+base64 = "0.23.1"
+chrono = "0.4.46"
+hex = "0.4.3"
+hmac = "0.13.0"
+jsonwebtoken = { version = "12.0.0", default-features = false, features = ["rust_crypto", "use_pem"] }
+rand = "0.10.5"
+reqwest = { version = "0.13.6", default-features = false, features = ["json", "rustls"] }
+rsa = { version = "0.10.0", features = ["std"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde-saphyr = "3.2.0"
+serde_json = { version = "1.0.158", features = ["preserve_order"] }
+sha2 = "0.11.3"
+tokio = { version = "1.55.1", features = ["macros", "rt-multi-thread", "net", "sync", "time"] }
+tracing = "0.1.45"
+tracing-subscriber = "0.3.24"
+url = "2.5.9"
+uuid = { version = "1.30.0", features = ["v4"] }
+
+[dev-dependencies]
+reqwest = { version = "0.13.6", default-features = false, features = ["query", "form"] }
