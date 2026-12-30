@@ -71,7 +71,7 @@ pub enum Problem {
 /// The inputs that the workflow asks for when someone starts it.
 pub fn inputs(text: &str) -> Result<Vec<WorkflowInput>, Problem> {
     // Like GitHub, this takes only `true` and `false` as booleans, and `yes` or `on` as text.
-    // The parser takes a few more things for numbers than GitHub does, such as `1_000`. A number that is
+    // The parser takes a few more things for numbers than GitHub does, such as `1_000`. A decimal that is
     // too large becomes nothing, so that it does not spoil the rest of the form.
     let options = serde_saphyr::options! {
         strict_booleans: true,
