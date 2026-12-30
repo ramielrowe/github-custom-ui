@@ -27,7 +27,12 @@ function affected(change: ChangeSignal): QueryKey[] {
     case "run":
       return [keys.runs(change.repo), keys.run(change.repo, change.runId)];
     case "job":
-      return [keys.run(change.repo, change.runId), keys.log(change.repo, change.jobId)];
+      // GitHub reports only for the job when a run starts to wait for an approval, or goes on after it.
+      return [
+        keys.runs(change.repo),
+        keys.run(change.repo, change.runId),
+        keys.log(change.repo, change.jobId),
+      ];
     case "deployment":
       return [keys.deployments(change.repo), keys.environments(change.repo)];
     case "approval":
@@ -38,17 +43,21 @@ function affected(change: ChangeSignal): QueryKey[] {
   }
 }
 
-/**
- * Asks again for the data that some changes affect, if a page is showing it. Each request is sent only once,
- * and requests that are already on their way start again unless `cancelRefetch` is false.
- */
-export async function refresh(
-  queries: QueryClient,
-  changes: readonly ChangeSignal[],
-  options?: { cancelRefetch: boolean },
-): Promise<void> {
+/** Finds the data that some changes affect. */
+export function affects(changes: readonly ChangeSignal[]) {
   const keys = changes.flatMap(affected);
-  const predicate = ({ queryKey }: { queryKey: QueryKey }) =>
+  return ({ queryKey }: { queryKey: QueryKey }) =>
     queryKey[0] !== PLUGIN && keys.some((key) => partialMatchKey(queryKey, key));
-  await queries.invalidateQueries({ predicate }, options);
+}
+
+/** Asks again for the data that some changes affect, if a page is showing it. Each request is sent only once. */
+export async function refresh(queries: QueryClient, changes: readonly ChangeSignal[]): Promise<void> {
+  const predicate = affects(changes);
+  // TanStack Query does not start a first request again, but its answer can be from before the change.
+  const first = queries
+    .getQueryCache()
+    .findAll({ predicate, fetchStatus: "fetching" })
+    .filter(({ state }) => state.data === undefined);
+  await queries.invalidateQueries({ predicate });
+  if (first.length > 0) await queries.invalidateQueries({ predicate: (query) => first.includes(query) });
 }

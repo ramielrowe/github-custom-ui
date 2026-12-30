@@ -30,8 +30,13 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 /// What the app may do. The design explains each one.
-const PERMISSIONS: [(&str, &str); 4] =
-    [("actions", "write"), ("contents", "read"), ("deployments", "read"), ("members", "read")];
+const PERMISSIONS: [(&str, &str); 5] = [
+    ("actions", "write"),
+    ("contents", "read"),
+    ("deployments", "read"),
+    ("members", "read"),
+    ("metadata", "read"),
+];
 const EVENTS: [&str; 5] =
     ["workflow_run", "workflow_job", "deployment", "deployment_status", "repository"];
 

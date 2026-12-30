@@ -2,6 +2,7 @@
 import { definePage, definePlugin, useLoad, useRepos, useRun, useRuns } from "@github-custom-ui/sdk";
 import { createClient, createRegistry } from "@github-custom-ui/sdk/shell";
 import { cleanup, render } from "@testing-library/react";
+import { useEffect } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "../src/app.tsx";
 
@@ -21,10 +22,13 @@ const plugin = definePlugin({
       title: "Test",
       component: () => {
         useRepos();
-        useRuns(web);
+        const runs = useRuns(web);
         useRun(web, 7);
         useLoad({ key: ["test"], load: async () => ownLoads++ });
-        return null;
+        useEffect(() => {
+          if (runs.hasMore) runs.loadMore();
+        });
+        return <output>{runs.data?.[0]?.id}</output>;
       },
     }),
   ],
@@ -35,6 +39,12 @@ let asked: string[] = [];
 /** The open streams, oldest first. */
 let streams: { send: (text: string) => void; end: () => void; closed: boolean }[] = [];
 let signalsAnswer: (() => Response) | undefined;
+/** What the list of runs answers instead of nothing. */
+let runsAnswer: ((request: Request) => Promise<Response>) | undefined;
+/** The backend's data. A page shows a change once it has this number. */
+let version = 0;
+
+const later = (milliseconds: number) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
 const count = (path: string) => asked.filter((each) => each === path).length;
 const RUN = `data: ${JSON.stringify({ type: "run", repo: web, runId: 7 })}\n\n`;
@@ -65,6 +75,7 @@ function open() {
     asked.push(path);
     if (path === "/signals") return signalsAnswer?.() ?? openStream(request.signal);
     if (path === "/session") return Response.json(signedIn);
+    if (path.endsWith("/runs") && runsAnswer) return runsAnswer(request);
     if (path.endsWith("/7")) return Response.json({ id: 7 });
     return Response.json({ items: [], nextCursor: null });
   });
@@ -83,7 +94,8 @@ beforeEach(() => {
   vi.useFakeTimers();
   window.scrollTo = () => {};
   window.history.replaceState(null, "", "/");
-  [ownLoads, asked, streams, signalsAnswer] = [0, [], [], undefined];
+  [ownLoads, asked, streams, version] = [0, [], [], 0];
+  [signalsAnswer, runsAnswer] = [undefined, undefined];
 });
 afterEach(() => {
   cleanup();
@@ -114,8 +126,77 @@ test("a signal loads only what it is about, once for many signals", async () => 
     await pass(1_000);
   }
   const more = count("/repos/acme/web/runs") - before - 1;
-  expect(more).toBeGreaterThanOrEqual(3);
+  expect(more).toBeGreaterThanOrEqual(2);
   expect(more).toBeLessThanOrEqual(4);
+});
+
+/** Answers with ten parts, after some time each. */
+const longList = (milliseconds: number) => async (request: Request) => {
+  const part = Number(new URL(request.url).searchParams.get("cursor") ?? 0);
+  const now = version;
+  await later(milliseconds);
+  return Response.json({ items: [{ id: now }], nextCursor: part < 9 ? String(part + 1) : null });
+};
+
+test.each([100, 900])("a busy repo with a long list stays current, at %i ms for each part", async (each) => {
+  runsAnswer = longList(each);
+  const { container } = open();
+  await pass(10_000 * (each / 500) + 1_000);
+  const shown = () => Number(container.querySelector("output")?.textContent);
+  const before = asked.length;
+  for (let second = 0; second < 180; second++) {
+    version += 1;
+    streams[0]?.send(RUN);
+    await pass(1_000);
+  }
+  expect(shown()).toBeGreaterThan(120);
+  // Less than half of GitHub's 5,000 an hour.
+  expect(asked.length - before).toBeLessThan(125);
+});
+
+test("a change during the first load is not lost", async () => {
+  runsAnswer = async () => {
+    const now = version;
+    await later(3_000);
+    return Response.json({ items: [{ id: now }], nextCursor: null });
+  };
+  const { container } = open();
+  await pass(1_000);
+  version = 5;
+  streams[0]?.send(RUN);
+  await pass(8_000);
+  expect(container.querySelector("output")?.textContent).toBe("5");
+});
+
+test("signals wait while GitHub's limit is used up", async () => {
+  const retryAt = new Date(Date.now() + 600_000).toISOString();
+  runsAnswer = async () =>
+    Response.json({ error: { code: "rate_limited", message: "Later", retryAt } }, { status: 429 });
+  const { container } = open();
+  await pass(1_000);
+  runsAnswer = async () => Response.json({ items: [{ id: 5 }], nextCursor: null });
+  const before = asked.length;
+  for (let i = 0; i < 50; i++) {
+    streams[0]?.send(RUN);
+    await pass(10_000);
+  }
+  expect(asked).toHaveLength(before);
+  streams[0]?.send(RUN);
+  await pass(40_000);
+  streams[0]?.send(RUN);
+  await pass(40_000);
+  streams[0]?.send(RUN);
+  await pass(25_000);
+  expect(container.querySelector("output")?.textContent).toBe("5");
+});
+
+test("an event that makes no sense closes the connection before the next one", async () => {
+  open();
+  await pass(1_000);
+  streams[0]?.send("data: {\n\n");
+  await pass(3_000);
+  expect(streams).toHaveLength(2);
+  expect(streams[0]?.closed).toBe(true);
 });
 
 test("everything from GitHub loads again after an interruption, but not what plugins load", async () => {
@@ -172,7 +253,7 @@ test("a hidden tab disconnects after a while, and comes back when the person doe
   open();
   await pass(1_000);
   setVisible(false);
-  await pass(30_000);
+  await pass(10_000);
   streams[0]?.send(":\n\n");
   setVisible(true);
   await pass(40_000);
@@ -180,9 +261,7 @@ test("a hidden tab disconnects after a while, and comes back when the person doe
   streams[0]?.send(":\n\n");
 
   setVisible(false);
-  await pass(30_000);
-  streams[0]?.send(":\n\n");
-  await pass(31_000);
+  await pass(16_000);
   expect(streams[0]?.closed).toBe(true);
   await pass(300_000);
   expect(streams).toHaveLength(1);

@@ -27,7 +27,8 @@ const CHANNEL: &str = "changes";
 /// How many changes can wait for a slow connection. After that, its page loads everything again.
 const MOST_WAITING: usize = 1024;
 
-/// Someone who loses access to a repo can still learn for this long that something changed there.
+/// Someone who loses access to a repo can still learn for this long that something changed there, and
+/// someone who gets access hears nothing until then.
 const TRUST_REPOS: Duration = Duration::from_secs(10 * 60);
 
 /// How often to check that the person is still signed in.
@@ -35,6 +36,10 @@ const CHECK_SESSION_EVERY: Duration = Duration::from_secs(60);
 
 /// The pause after GitHub did not say which repos the person can see.
 const RETRY_REPOS_AFTER: Duration = Duration::from_secs(60);
+
+/// The least time between two lists of repos. Otherwise a script that changes many repos would use up
+/// the hourly limit of everyone with an open page.
+const LOAD_REPOS_EVERY: Duration = Duration::from_secs(30);
 
 /// Each copy sends an empty message this often. If none arrives, the connection is dead.
 const PING_EVERY: Duration = Duration::from_secs(20);
@@ -119,12 +124,15 @@ impl Live {
         let ping = async {
             loop {
                 sleep(PING_EVERY).await;
-                notify(database, "").await?;
+                // If the database is really gone, the listener notices.
+                if let Err(error) = notify(database, "").await {
+                    tracing::warn!(%error, "could not check the connection for live updates");
+                }
             }
         };
         tokio::select! {
             result = listen => result,
-            result = ping => result,
+            () = ping => unreachable!("it never ends"),
         }
     }
 
@@ -136,7 +144,7 @@ impl Live {
         check_session.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let follower = Follower {
             changes: self.changes.subscribe(),
-            repos: VisibleRepos::Unknown { retry_at: Instant::now() },
+            repos: VisibleRepos::Unknown { ask_at: Instant::now() },
             missed: false,
             check_session,
             person,
@@ -154,15 +162,15 @@ impl Live {
 
 /// The IDs of the repos that a person can see through the app.
 enum VisibleRepos {
-    Known { ids: HashSet<u64>, until: Instant },
-    Unknown { retry_at: Instant },
+    Known { ids: HashSet<u64>, loaded_at: Instant },
+    Unknown { ask_at: Instant },
 }
 
 struct Follower {
     person: SignedIn,
     changes: broadcast::Receiver<Change>,
     repos: VisibleRepos,
-    /// There were changes while GitHub did not say which repos the person can see.
+    /// There were changes while it was unknown which repos the person can see.
     missed: bool,
     check_session: Interval,
 }
@@ -189,7 +197,7 @@ impl Follower {
                     };
                     let Some(repo_id) = change.repo_id else {
                         // Either their access changed, or we may have missed that it did.
-                        self.repos = VisibleRepos::Unknown { retry_at: Instant::now() };
+                        self.forget_repos();
                         return Some(change.signal);
                     };
                     match self.visible_repos().await.ok()? {
@@ -202,21 +210,26 @@ impl Follower {
         }
     }
 
-    /// Gives none while GitHub does not say, and an error if the person is not signed in any more.
+    fn forget_repos(&mut self) {
+        if let VisibleRepos::Known { loaded_at, .. } = self.repos {
+            self.repos = VisibleRepos::Unknown { ask_at: loaded_at + LOAD_REPOS_EVERY };
+        }
+    }
+
+    /// Gives none while it is unknown, and an error if the person is not signed in any more.
     async fn visible_repos(&mut self) -> ApiResult<Option<&HashSet<u64>>> {
-        let ask = match &self.repos {
-            VisibleRepos::Known { until: at, .. } | VisibleRepos::Unknown { retry_at: at } => {
-                Instant::now() >= *at
-            }
+        let ask_at = match self.repos {
+            VisibleRepos::Known { loaded_at, .. } => loaded_at + TRUST_REPOS,
+            VisibleRepos::Unknown { ask_at } => ask_at,
         };
-        if ask {
+        if Instant::now() >= ask_at {
             self.repos = match load_visible_repos(&self.person).await {
-                Ok(ids) => VisibleRepos::Known { ids, until: Instant::now() + TRUST_REPOS },
+                Ok(ids) => VisibleRepos::Known { ids, loaded_at: Instant::now() },
                 Err(error) if error.code == ErrorCode::NotSignedIn => return Err(error),
                 Err(error) => {
                     let wait = error.retry_at.and_then(|at| (at - Utc::now()).to_std().ok());
                     let wait = wait.unwrap_or_default().clamp(RETRY_REPOS_AFTER, TRUST_REPOS);
-                    VisibleRepos::Unknown { retry_at: Instant::now() + wait }
+                    VisibleRepos::Unknown { ask_at: Instant::now() + wait }
                 }
             };
         }

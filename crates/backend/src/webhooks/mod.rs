@@ -12,17 +12,27 @@ use crate::{
     live::{self, Change},
 };
 use axum::{
-    body::{Body, to_bytes},
+    body::{Body, HttpBody, to_bytes},
     extract::State,
     http::{HeaderMap, StatusCode},
 };
 use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::{Map, Value};
 use sha2::Sha256;
+use std::time::Duration;
+use tokio::{sync::Semaphore, time::timeout};
 
 /// Anyone can send something here, so this is far below the 25 MB that GitHub may send. The events
 /// that we use have a few dozen KB.
-const LARGEST: usize = 2 * 1024 * 1024;
+const LARGEST: usize = 1024 * 1024;
+
+/// GitHub waits this long for an answer. Without a limit, unfinished webhooks would pile up and keep
+/// the backend from stopping.
+const PATIENCE: Duration = Duration::from_secs(10);
+
+/// How many webhooks can be in memory at once. GitHub gets an error for more, and they are replayed.
+static SLOTS: Semaphore = Semaphore::const_new(64);
 
 /// GitHub shows the answer to the owners of the app, and it is easy to find there when something is
 /// wrong.
@@ -39,16 +49,24 @@ async fn handle(state: &AppState, headers: &HeaderMap, body: Body) -> Result<(),
     let header = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
     let unsigned = (StatusCode::UNAUTHORIZED, "The signature is missing or wrong");
     let signature = header("x-hub-signature-256").and_then(|text| text.strip_prefix("sha256="));
-    let signature = signature.and_then(|text| hex::decode(text).ok()).ok_or(unsigned)?;
+    let signature = signature.and_then(|text| hex::decode(text).ok());
+    let signature = signature.filter(|bytes| bytes.len() == 32).ok_or(unsigned)?;
+    let too_large = (StatusCode::PAYLOAD_TOO_LARGE, "The webhook is too large");
+    if body.size_hint().lower() > LARGEST as u64 {
+        return Err(too_large);
+    }
     let failed = |cause: &dyn std::fmt::Display| {
         tracing::error!(%cause, "a webhook could not be handled");
         (StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong")
     };
     let app = GitHubApp::load(state).await.map_err(|error| failed(&error))?;
     let secret = app.and_then(|app| app.webhook_secret).ok_or(unsigned)?;
-    let body = to_bytes(body, LARGEST)
+    let busy = (StatusCode::SERVICE_UNAVAILABLE, "Too many webhooks at once");
+    let _slot = SLOTS.try_acquire().map_err(|_| busy)?;
+    let body = timeout(PATIENCE, to_bytes(body, LARGEST))
         .await
-        .map_err(|_| (StatusCode::PAYLOAD_TOO_LARGE, "The webhook is too large or incomplete"))?;
+        .map_err(|_| (StatusCode::REQUEST_TIMEOUT, "The webhook did not arrive in time"))?
+        .map_err(|_| too_large)?;
     if !is_signed(&secret, &body, &signature) {
         return Err(unsigned);
     }
@@ -120,6 +138,8 @@ fn change(event: &str, body: &[u8]) -> serde_json::Result<Option<Change>> {
     #[derive(Deserialize)]
     struct RepositoryEvent {
         action: String,
+        #[serde(default)]
+        changes: Map<String, Value>,
     }
 
     fn read<T: DeserializeOwned>(body: &[u8]) -> serde_json::Result<(u64, RepoRef, T)> {
@@ -146,9 +166,9 @@ fn change(event: &str, body: &[u8]) -> serde_json::Result<Option<Change>> {
             return Ok(Some(Change::for_everyone(ChangeSignal::Access)));
         }
         "repository" => {
-            let RepositoryEvent { action } = serde_json::from_slice(body)?;
+            let RepositoryEvent { action, changes } = serde_json::from_slice(body)?;
             // A new description changes nothing for us, but a new name or a private repo does.
-            let matters = action != "edited";
+            let matters = action != "edited" || changes.contains_key("default_branch");
             return Ok(matters.then(|| Change::for_everyone(ChangeSignal::Access)));
         }
         _ => return Ok(None),
@@ -159,7 +179,7 @@ fn change(event: &str, body: &[u8]) -> serde_json::Result<Option<Change>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::{Value, json};
+    use serde_json::json;
 
     #[test]
     fn signatures_are_checked_like_github_describes() {
@@ -203,7 +223,9 @@ mod tests {
         let access = Some((None, json!({ "type": "access" })));
         assert_eq!(signal("installation_repositories", json!({ "action": "added" })), access);
         assert_eq!(signal("repository", json!({ "action": "privatized" })), access);
-        assert_eq!(signal("repository", json!({ "action": "edited" })), None);
+        let edited = |changed: &str| json!({ "action": "edited", "changes": { changed: {} } });
+        assert_eq!(signal("repository", edited("default_branch")), access);
+        assert_eq!(signal("repository", edited("description")), None);
         assert_eq!(signal("ping", json!({})), None);
         assert!(change("workflow_run", b"{}").is_err());
     }

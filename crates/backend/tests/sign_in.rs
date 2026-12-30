@@ -360,7 +360,8 @@ async fn from_nothing_to_signed_in(database: PgPool) {
     );
     assert_eq!(
         manifest["default_permissions"],
-        json!({ "actions": "write", "contents": "read", "deployments": "read", "members": "read" })
+        json!({ "actions": "write", "contents": "read", "deployments": "read", "members": "read",
+            "metadata": "read" })
     );
 
     // Another browser cannot finish it, and a second tab does not get in the way.

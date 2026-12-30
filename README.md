@@ -82,7 +82,8 @@ If GitHub is down, it can take up to an hour.
 Did you rename the team on GitHub? Then please change `GITHUB_TEAM` too.
 
 GitHub remembers `PUBLIC_URL` from the setup. If you change it later, please change it in the settings of
-your app on GitHub too. The server tells GitHub about a new `WEBHOOK_URL` by itself.
+your app on GitHub too. The server tells GitHub about a new `WEBHOOK_URL` by itself. But if there was
+no such address during the setup, you have to do the setup again.
 
 Open pages update by themselves when something changes on GitHub. For this, GitHub has to be able to reach
 your server. If it can't, everything else still works. You then see changes when you load the page again.

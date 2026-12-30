@@ -1,7 +1,8 @@
 //! Asks GitHub to send failed webhooks again, because GitHub does not do that by itself.
 //!
 //! This is for webhooks that got lost while the backend was running. After it was down, every page
-//! connects again and loads everything anyway.
+//! connects again and loads everything anyway. So it does not matter much if a copy of the backend
+//! stops in the middle of this.
 
 use crate::{
     AppState,

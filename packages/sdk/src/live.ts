@@ -1,39 +1,76 @@
 import type { QueryClient } from "@tanstack/react-query";
 import type { ChangeSignal } from "./api.generated.ts";
 import type { ApiClient } from "./client.ts";
-import { unwrap } from "./errors.ts";
-import { refresh } from "./keys.ts";
+import { ApiError, unwrap } from "./errors.ts";
+import { affects, refresh } from "./keys.ts";
 
 /** Changes often come together, so this waits for the others. */
 const GATHER = 500;
-/** Loading again costs the person some of GitHub's hourly limit, so a busy repo has to wait this long. */
-const PAUSE = 5_000;
+/** The pause for each request that was sent. It keeps a busy repo from using up the person's hourly limit. */
+const PAUSE = 3_000;
+/** How long to wait for the answers. */
+const PATIENCE = 30_000;
 /** The backend sends something every 15 seconds. After this long without anything, the connection is dead. */
 const SILENCE = 45_000;
 const LONGEST_RETRY = 30_000;
 /** A hidden tab stops after this long. It needs no updates, and browsers allow only a few connections. */
-const HIDDEN = 60_000;
+const HIDDEN = 15_000;
+
+const everything: ChangeSignal = { type: "refresh" };
+
+/** How many requests it takes to load this again. Long lists need one for each part. */
+function requestsFor(queries: QueryClient, changes: readonly ChangeSignal[]): number {
+  const active = queries.getQueryCache().findAll({ predicate: affects(changes), type: "active" });
+  const parts = active.map(
+    ({ state }) => (state.data as { pages?: unknown[] } | undefined)?.pages?.length ?? 1,
+  );
+  return parts.reduce((sum, each) => sum + each, 0);
+}
+
+/** How long GitHub refuses this person's requests, in milliseconds. */
+function limitedFor(queries: QueryClient): number {
+  const active = queries.getQueryCache().findAll({ predicate: affects([everything]), type: "active" });
+  const ends = active.map(
+    ({ state: { error } }) => (error instanceof ApiError && error.retryAt?.getTime()) || 0,
+  );
+  return Math.max(0, ...ends) - Date.now();
+}
 
 /** Loads again what the signals are about, but not for each signal on its own. */
 function gather(queries: QueryClient) {
   const waiting = new Map<string, ChangeSignal>();
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let earliest = 0;
+  let stopped = false;
+
+  const schedule = (pause: number) => {
+    if (!stopped) timer = setTimeout(load, Math.max(pause, limitedFor(queries)));
+  };
+  const load = async () => {
+    // Someone may have found out about the limit since.
+    if (limitedFor(queries) > 0) return schedule(0);
+    const changes = [...waiting.values()];
+    waiting.clear();
+    const requests = requestsFor(queries, changes);
+    // Without waiting for slow answers, the next round would cancel them, and nothing would ever arrive.
+    const tooLong = new AbortController();
+    await Promise.race([refresh(queries, changes), sleep(PATIENCE, tooLong.signal)]);
+    tooLong.abort();
+    if (!stopped) timer = setTimeout(rest, PAUSE * requests);
+  };
+  const rest = () => {
+    timer = undefined;
+    if (waiting.size > 0) schedule(0);
+  };
+
   return {
     add(change: ChangeSignal) {
       waiting.set(JSON.stringify(change), change);
-      timer ??= setTimeout(
-        () => {
-          timer = undefined;
-          earliest = Date.now() + PAUSE;
-          const changes = [...waiting.values()];
-          waiting.clear();
-          void refresh(queries, changes);
-        },
-        Math.max(GATHER, earliest - Date.now()),
-      );
+      if (timer === undefined) schedule(GATHER);
     },
-    stop: () => clearTimeout(timer),
+    stop() {
+      stopped = true;
+      clearTimeout(timer);
+    },
   };
 }
 
@@ -96,12 +133,14 @@ async function stayConnected({ api, queries, onError }: Options, stopped: AbortS
         api.GET("/signals", { parseAs: "stream", signal: connection.signal }),
       );
       // Nobody told us what changed before. Requests that are on their way are new enough.
-      void refresh(queries, [{ type: "refresh" }], { cancelRefetch: false });
+      if (limitedFor(queries) > 0) changes.add(everything);
+      else void queries.invalidateQueries({ predicate: affects([everything]) }, { cancelRefetch: false });
       if (stream) await read(stream, onAlive, changes.add);
     } catch (error) {
       if (!stopped.aborted) onError(error);
     } finally {
       clearTimeout(silence);
+      disconnect();
       stopped.removeEventListener("abort", disconnect);
     }
     // A connection that soon breaks counts as a failure, because each new one loads everything again.

@@ -16,7 +16,7 @@ use backend::{
     webhooks::replay::{replay_failed, update_address},
 };
 use chrono::{DateTime, TimeDelta, Utc};
-use futures_util::StreamExt;
+use futures_util::{StreamExt, stream};
 use github_simulator::{App, AppInput, RepoInput, Role, Simulator};
 use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{Value, json};
@@ -171,11 +171,15 @@ impl Signals {
     }
 }
 
-/// Makes timers go off, without waiting for them.
+/// Makes timers go off, without waiting for them. The database gets a moment now and then, so that the
+/// backend does not take it for dead.
 async fn pass_time(seconds: u64) {
-    tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(seconds)).await;
-    tokio::time::resume();
+    for _ in 0..seconds.div_ceil(10) {
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(10)).await;
+        tokio::time::resume();
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
 }
 
 fn repo(name: &str) -> Value {
@@ -211,30 +215,55 @@ async fn people_hear_only_about_repos_that_they_can_see(database: PgPool) {
     assert_eq!(bob.next().await, Some(signal));
 
     // Someone who loses a repo hears about it no more, at the latest when the list is loaded again.
-    setup.github.set_access("api", "bob", None);
     setup.github.webhooks_sent().await;
     while !bob.is_silent().await {}
-    pass_time(10 * 60 + 1).await;
-    setup.run("api");
+    while !alice.is_silent().await {}
+    setup.github.set_access("api", "bob", None);
+    pass_time(TEN_MINUTES).await;
+    let run = setup.run("api");
+    let signal = json!({ "type": "run", "repo": repo("api"), "runId": run });
+    assert_eq!(alice.next().await, Some(signal));
     assert!(bob.is_silent().await);
 }
+
+const TEN_MINUTES: u64 = 10 * 60;
 
 #[sqlx::test(migrator = "backend::MIGRATIONS")]
 async fn everyone_hears_when_the_app_gets_other_repos(database: PgPool) {
     let setup = setup(&database).await;
+    setup.github.install(setup.app.id, "alice", Some(&["api"]));
+    setup.github.webhooks_sent().await;
     setup.listen().await;
-    let mut bob = setup.follow(&setup.sign_in("bob").await).await;
+    let mut alice = setup.follow(&setup.sign_in("alice").await).await;
     setup.run("api");
-    assert_eq!(bob.next().await.unwrap()["type"], "run");
+    assert_eq!(alice.next().await.unwrap()["repo"], repo("api"));
     setup.github.webhooks_sent().await;
-    while !bob.is_silent().await {}
+    while !alice.is_silent().await {}
+    pass_time(40).await;
 
-    // The new list of repos counts at once.
-    setup.github.install(setup.app.id, "alice", Some(&["web"]));
-    assert_eq!(bob.next().await, Some(json!({ "type": "access" })));
+    setup.github.install(setup.app.id, "alice", None);
+    assert_eq!(alice.next().await, Some(json!({ "type": "access" })));
     setup.run("web");
+    assert_eq!(alice.next().await.unwrap()["repo"], repo("web"));
+}
+
+#[sqlx::test(migrator = "backend::MIGRATIONS")]
+async fn many_changes_of_access_do_not_use_up_the_hourly_limit(database: PgPool) {
+    let setup = setup(&database).await;
+    setup.listen().await;
+    let mut alice = setup.follow(&setup.sign_in("alice").await).await;
+    setup.github.set_rate_limit(10);
+    for _ in 0..15 {
+        setup.github.install(setup.app.id, "alice", None);
+        setup.run("web");
+    }
     setup.github.webhooks_sent().await;
-    assert!(bob.is_silent().await);
+    while !alice.is_silent().await {}
+    // What was left out is made up for, which needs the list of repos.
+    pass_time(60).await;
+    assert_eq!(alice.next().await, Some(json!({ "type": "refresh" })));
+    setup.run("web");
+    assert_eq!(alice.next().await.unwrap()["repo"], repo("web"));
 }
 
 #[sqlx::test(migrator = "backend::MIGRATIONS")]
@@ -248,13 +277,10 @@ async fn nothing_is_passed_on_while_github_does_not_say_who_can_see_it(database:
     assert!(alice.is_silent().await);
 
     setup.github.set_rate_limit(5000);
-    pass_time(3601).await;
-    let mut next = alice.next().await;
-    // The database looks silent after such a jump, which leads to the same signal.
-    assert_eq!(next, Some(json!({ "type": "refresh" })));
-    while next == Some(json!({ "type": "refresh" })) && !alice.is_silent().await {
-        next = alice.next().await;
-    }
+    assert!(alice.is_silent().await);
+    pass_time(TEN_MINUTES + 60).await;
+    assert_eq!(alice.next().await, Some(json!({ "type": "refresh" })));
+    assert!(alice.is_silent().await);
 }
 
 #[sqlx::test(migrator = "backend::MIGRATIONS")]
@@ -269,7 +295,7 @@ async fn a_stream_ends_with_the_session_and_with_the_backend(database: PgPool) {
     let sign_out = sign_out.header("x-custom-ui", "1").body(Body::empty()).unwrap();
     let response = app(setup.copies[0].clone()).oneshot(sign_out).await.unwrap();
     assert!(response.status().is_success());
-    pass_time(61).await;
+    pass_time(70).await;
     assert_eq!(signals.next().await, None);
     assert!(others.is_silent().await);
 
@@ -340,6 +366,20 @@ async fn webhooks_need_a_good_signature(database: PgPool) {
     GitHubApp::forget(&database).await.unwrap();
     let status = send(Some(sign(secret, body)), body.to_owned()).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test(migrator = "backend::MIGRATIONS")]
+async fn an_unfinished_webhook_is_given_up(database: PgPool) {
+    let setup = setup(&database).await;
+    let request = Request::post("/webhooks/github")
+        .header("x-hub-signature-256", format!("sha256={}", "0".repeat(64)))
+        .body(Body::from_stream(stream::pending::<Result<Bytes, std::io::Error>>()));
+    let answer = tokio::spawn(app(setup.copies[0].clone()).oneshot(request.unwrap()));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!answer.is_finished());
+    pass_time(20).await;
+    let answer = timeout(Duration::from_secs(5), answer).await.unwrap().unwrap().unwrap();
+    assert_eq!(answer.status(), StatusCode::REQUEST_TIMEOUT);
 }
 
 #[sqlx::test(migrator = "backend::MIGRATIONS")]

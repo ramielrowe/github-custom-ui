@@ -111,8 +111,8 @@ async fn change_hook(
     simulator.with(|state| {
         let hook = &mut state.apps.get_mut(&app).expect("the app exists").webhook;
         if let Some(url) = change.url {
+            // GitHub has no way to switch on a webhook here.
             hook.url = url;
-            hook.active = true;
         }
         hook.secret = change.secret.unwrap_or_else(|| hook.secret.clone());
         hook_json(state, app)
