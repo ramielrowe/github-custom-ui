@@ -67,7 +67,8 @@ only need this list when you host it yourself.
   address of the team's page on GitHub.
 - `ENCRYPTION_KEY` protects what the server stores. Keep it safe, and keep it apart from the database.
 - `DATABASE_URL` is the address of your PostgreSQL database.
-- `WEBHOOK_URL` is where GitHub sends its updates. You can usually leave it out.
+- `WEBHOOK_URL` is where GitHub sends its updates. You can usually leave it out. Then it is your `PUBLIC_URL`
+  with `/webhooks/github` at the end.
 - `FRONTEND_DIR` is the folder with the finished web page. You make it with `npm run build`, and find it in
   `packages/shell/dist`. Only people who are signed in can load the files in it.
   If you leave this out, the server shows no web page. The commands above leave it out, because they start
@@ -83,12 +84,17 @@ If GitHub is down, it can take up to an hour.
 
 Did you rename the team on GitHub? Then please change `GITHUB_TEAM` too.
 
+GitHub remembers `PUBLIC_URL` from the setup. If you change it later, please change it in the settings of
+your app on GitHub too. The server tells GitHub about a new `WEBHOOK_URL` by itself. But if there was
+no such address during the setup, you have to do the setup again.
+
+Open pages update by themselves when something changes on GitHub. For this, GitHub has to be able to reach
+your server. If it can't, everything else still works. You then see changes when you load the page again.
+That is also how it works when you try it with the real GitHub on your own computer.
+
 The server keeps a record of every change that people make with it. You find it in the database, in the
 table `audit_log`. It says who did what, when, and how it ended. It does not keep the values that people
 type into the form for a workflow, only the names of the fields.
-
-GitHub remembers `PUBLIC_URL` and `WEBHOOK_URL` from the setup. If you change one of them later, please
-change it in the settings of your app on GitHub too.
 
 If you lose the key, you have to do the setup again. Delete the app on GitHub, set a new key, and run the
 server once with the word `forget-app`. In the setup for the real GitHub, the command is:

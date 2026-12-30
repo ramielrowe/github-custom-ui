@@ -204,6 +204,8 @@ dependencies = [
  "chrono",
  "futures-util",
  "github-simulator",
+ "hex",
+ "hmac",
  "indexmap",
  "jsonwebtoken",
  "maud",

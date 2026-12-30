@@ -1404,7 +1404,7 @@
     },
     "/signals": {
       "get": {
-        "summary": "Follow changes as server-sent events. The data of each event is one `ChangeSignal`.",
+        "summary": "Follow changes as server-sent events. The data of each event is one `ChangeSignal`. The stream\nsays nothing about changes from before it opened.",
         "operationId": "stream_signals",
         "responses": {
           "200": {

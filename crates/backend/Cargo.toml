@@ -15,6 +15,8 @@ base64 = "0.23.1"
 chacha20poly1305 = "0.11.0"
 chrono = { version = "0.4.46", features = ["serde"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
+hex = "0.4.3"
+hmac = "0.13.0"
 indexmap = { version = "2.15.0", features = ["serde"] }
 jsonwebtoken = { version = "12.0.0", default-features = false, features = ["rust_crypto", "use_pem"] }
 maud = "0.28.0"
@@ -29,7 +31,7 @@ sha2 = "0.11.3"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "chrono", "migrate", "macros", "tls-rustls"] }
 thiserror = "2.0.27"
 time = { version = "0.3.55", default-features = false }
-tokio = { version = "1.55.1", features = ["macros", "rt-multi-thread", "net", "signal"] }
+tokio = { version = "1.55.1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time"] }
 tower = { version = "0.5.3", features = ["util"] }
 tower-http = { version = "0.7.1", features = ["fs", "set-header", "trace"] }
 tracing = "0.1.45"
@@ -40,3 +42,4 @@ utoipa-axum = "0.3.0"
 
 [dev-dependencies]
 github-simulator = { path = "../github-simulator" }
+tokio = { version = "1.55.1", features = ["test-util"] }
