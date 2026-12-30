@@ -20,6 +20,9 @@ pub struct Settings {
     pub webhook_url: Option<Url>,
     /// The one GitHub organization that this deployment serves.
     pub organization: Name,
+    /// The slug of a team in the organization. Only its members get in, or every member of the
+    /// organization if there is none.
+    pub team: Option<Name>,
     pub encryption_key: [u8; 32],
     pub github: GitHubUrls,
     /// The built frontend, or none if something else serves it, like in development.
@@ -82,6 +85,10 @@ impl Settings {
                 .context("GITHUB_ORG is not set")?
                 .try_into()
                 .map_err(|_| anyhow!("GITHUB_ORG is not the name of an organization"))?,
+            team: get("GITHUB_TEAM")
+                .map(Name::try_from)
+                .transpose()
+                .map_err(|_| anyhow!("GITHUB_TEAM is not the short name of a team"))?,
             encryption_key: key.context(
                 "ENCRYPTION_KEY is not 32 bytes in base64, as `openssl rand -base64 32` gives",
             )?,
@@ -141,6 +148,7 @@ mod tests {
                 "http://hunter2.example",
                 "PUBLIC_URL has to start with https, except on localhost",
             ),
+            ("GITHUB_TEAM", "hunter/2", "GITHUB_TEAM is not the short name of a team"),
             ("GITHUB_ORG", "hunter/2", "GITHUB_ORG is not the name of an organization"),
             ("FRONTEND_DIR", "/hunter2", "FRONTEND_DIR has no index.html"),
             (

@@ -108,6 +108,8 @@ Everyone else gets a small sign-in page from the backend. It has no JavaScript, 
 Every other address of the frontend leads to that page, whether it exists or not. So nobody can find out
 which plugins or pages there are. Browsers and proxies are told not to keep a copy of any file.
 
+People who leave your organization on GitHub lose the files too, within about ten minutes.
+
 Don't serve that folder from anywhere else, such as a web server or a content delivery network. It would
 give the files to everyone.
 

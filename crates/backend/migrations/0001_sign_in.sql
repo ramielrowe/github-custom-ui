@@ -24,7 +24,9 @@ create table sessions (
     -- Null when GitHub gave a token that does not expire.
     access_expires_at timestamptz,
     created_at timestamptz not null default now(),
-    expires_at timestamptz not null
+    expires_at timestamptz not null,
+    -- When GitHub last said that the person may use this deployment.
+    checked_at timestamptz not null default now()
 );
 
 create index sessions_expires_at on sessions (expires_at);

@@ -18,7 +18,7 @@ use backend::{
     sessions::SignedIn,
 };
 use chrono::TimeDelta;
-use github_simulator::{App, AppInput, RepoInput, Role, Simulator};
+use github_simulator::{App, AppInput, Membership, RepoInput, Role, Simulator};
 use reqwest::{Client, redirect::Policy};
 use serde_json::{Value, json};
 use sqlx::{PgPool, postgres::PgPoolOptions};
@@ -38,13 +38,14 @@ use url::Url;
 
 const PUBLIC_URL: &str = "https://ci.example.com";
 
-/// One private repo. Alice can write to it and eve cannot see it.
+/// One private repo. Alice can write to it. Eve can too, but is not in the organization.
 async fn github() -> Simulator {
     let github = Simulator::start("acme").await;
     github.add_user("alice");
     github.add_user("bob");
     github.add_user("eve");
-    let access = [("alice", Role::Write), ("bob", Role::Read)];
+    github.set_membership("eve", Membership::None);
+    let access = [("alice", Role::Write), ("bob", Role::Read), ("eve", Role::Write)];
     github.add_repo("web", RepoInput { private: true, access: &access, files: &[] });
     github
 }
@@ -55,6 +56,7 @@ fn settings(github: &Simulator) -> Settings {
         public_url: PUBLIC_URL.parse().unwrap(),
         webhook_url: Some("https://hooks.example.com/github".parse().unwrap()),
         organization: "acme".to_owned().try_into().unwrap(),
+        team: None,
         encryption_key: [1; 32],
         github: GitHubUrls::simulated(&url, &url),
         frontend: None,
@@ -441,15 +443,128 @@ async fn many_tabs_do_not_pile_up_cookies(database: PgPool) {
 }
 
 #[sqlx::test(migrator = "backend::MIGRATIONS")]
-async fn people_without_access_to_the_organization_are_refused(database: PgPool) {
+async fn a_refused_sign_in_leaves_nothing_behind(database: PgPool) {
+    let github = github().await;
+    let (state, _) = registered(&github, &database).await;
+    github.set_team("deployers", &["alice"]);
+    github.invite_to_team("deployers", "bob");
+    let team =
+        Settings { team: Some("deployers".to_owned().try_into().unwrap()), ..settings(&github) };
+    let with_team = AppState::new(database.clone(), team);
+    let gate = TokenGate::start(&github).await;
+
+    let before = everything_in(&database).await;
+    for (state, login, membership, reason) in [
+        (&state, "eve", Membership::None, "Only members of <strong>acme"),
+        (&state, "eve", Membership::Invited, "Only members of <strong>acme"),
+        (&with_team, "eve", Membership::Active, "the team <strong>deployers"),
+        // Bob has not accepted the invitation to the team.
+        (&with_team, "bob", Membership::Active, "the team <strong>deployers"),
+        (&with_team, "eve", Membership::None, "Only members of <strong>acme"),
+        // Nobody gets in when GitHub does not answer.
+        (&gate.backend(&github, &database), "alice", Membership::Active, ""),
+    ] {
+        gate.failing.store(true, Ordering::Relaxed);
+        github.set_membership(login, membership);
+        let mut browser = Browser::new(state);
+        let page = browser.sign_in(login, "/auth/sign-in").await;
+        assert!(matches!(page.status.as_u16(), 403 | 502), "{login} {membership:?}");
+        assert!(page.text.contains(reason), "{login} {membership:?}: {}", page.text);
+        assert!(browser.cookies.is_empty());
+        assert_eq!(everything_in(&database).await, before, "{login} {membership:?}");
+        assert_eq!(github.sign_in_count(), 0, "GitHub still knows a token");
+    }
+
+    let mut browser = Browser::new(&with_team);
+    assert_eq!(browser.sign_in("alice", "/auth/sign-in").await.location(), "/");
+    assert_ne!(everything_in(&database).await, before);
+}
+
+/// Every row of every table, with the transaction that wrote it. Also how many rows were ever added,
+/// so that one that is deleted again shows too.
+async fn everything_in(database: &PgPool) -> Vec<String> {
+    let tables: Vec<String> = sqlx::query_scalar(
+        "select table_name::text from information_schema.tables where table_schema = 'public'
+         order by 1",
+    )
+    .fetch_all(database)
+    .await
+    .unwrap();
+    assert!(tables.len() >= 3);
+    let mut found = Vec::new();
+    for table in tables {
+        let query =
+            format!("select '{table} ' || xmin || ' ' || t::text from {table} t order by 1");
+        let rows: Vec<String> =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(query)).fetch_all(database).await.unwrap();
+        found.extend(rows);
+        let query = format!("select '{table} ' || pg_relation_size('{table}')");
+        found.push(
+            sqlx::query_scalar(sqlx::AssertSqlSafe(query)).fetch_one(database).await.unwrap(),
+        );
+    }
+    found
+}
+
+/// Makes the last check of everyone's access older.
+async fn age_checks(database: &PgPool, age: &str) {
+    let query = format!("update sessions set checked_at = now() - interval '{age}'");
+    sqlx::query(sqlx::AssertSqlSafe(query)).execute(database).await.unwrap();
+}
+
+#[sqlx::test(migrator = "backend::MIGRATIONS")]
+async fn people_who_lose_access_are_signed_out(database: PgPool) {
+    let github = github().await;
+    let (state, _) = registered(&github, &database).await;
+    github.set_team("deployers", &["alice", "bob"]);
+    let team =
+        Settings { team: Some("deployers".to_owned().try_into().unwrap()), ..settings(&github) };
+    let with_team = AppState::new(database.clone(), team);
+
+    for leave_team in [false, true] {
+        let state = if leave_team { &with_team } else { &state };
+        let mut browser = Browser::new(state);
+        browser.sign_in("bob", "/auth/sign-in").await;
+        // A check that goes well counts for ten more minutes.
+        age_checks(&database, "11 minutes").await;
+        assert_eq!(browser.session().await["status"], "signed_in");
+        if leave_team {
+            github.set_team("deployers", &["alice"]);
+        } else {
+            github.set_membership("bob", Membership::None);
+        }
+        assert_eq!(browser.session().await["status"], "signed_in");
+        age_checks(&database, "11 minutes").await;
+        assert_eq!(browser.session().await["status"], "signed_out");
+        assert_eq!(session_count(&database).await, 0);
+        assert_eq!(github.sign_in_count(), 0);
+        github.set_membership("bob", Membership::Active);
+        github.set_team("deployers", &["alice", "bob"]);
+    }
+}
+
+#[sqlx::test(migrator = "backend::MIGRATIONS")]
+async fn access_is_trusted_for_an_hour_without_github(database: PgPool) {
     let github = github().await;
     let (state, _) = registered(&github, &database).await;
     let mut browser = Browser::new(&state);
-    let page = browser.sign_in("eve", "/auth/sign-in").await;
-    assert_eq!(page.status, StatusCode::FORBIDDEN);
-    assert!(page.text.contains("/orgs/acme/sso"));
-    assert_eq!(browser.session().await["status"], "signed_out");
-    assert_eq!(session_count(&database).await, 0);
+    browser.sign_in("alice", "/auth/sign-in").await;
+    let nowhere = Url::parse("http://127.0.0.1:1").unwrap();
+    let cut_off =
+        Settings { github: GitHubUrls::simulated(&nowhere, &nowhere), ..settings(&github) };
+    let mut elsewhere = Browser::new(&AppState::new(database.clone(), cut_off));
+    elsewhere.cookies = browser.cookies.clone();
+
+    age_checks(&database, "50 minutes").await;
+    assert_eq!(elsewhere.session().await["status"], "signed_in");
+    age_checks(&database, "61 minutes").await;
+    let page = elsewhere.get("/api/v1/session").await;
+    assert_eq!(page.json()["error"]["code"], "github_unavailable");
+
+    // With GitHub back, nothing is lost, also when the token has expired in the meantime.
+    github.advance_time(TimeDelta::hours(9));
+    assert_eq!(browser.session().await["status"], "signed_in");
+    assert_eq!(elsewhere.session().await["status"], "signed_in");
 }
 
 #[sqlx::test(migrator = "backend::MIGRATIONS")]
@@ -864,6 +979,13 @@ async fn only_signed_in_people_get_the_frontend(database: PgPool) {
     browser.send("DELETE", "/api/v1/session").await;
     expect_nothing_from_frontend(&mut browser).await;
     browser.cookies = old;
+    expect_nothing_from_frontend(&mut browser).await;
+
+    // Bob leaves the organization, and the last check of that is no longer recent.
+    browser.sign_in("bob", "/auth/sign-in").await;
+    assert_eq!(browser.get("/assets/acme-plugin.js").await.status, StatusCode::OK);
+    github.set_membership("bob", Membership::None);
+    age_checks(&database, "11 minutes").await;
     expect_nothing_from_frontend(&mut browser).await;
 }
 

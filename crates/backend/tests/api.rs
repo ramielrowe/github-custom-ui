@@ -15,6 +15,7 @@ fn state(database: PgPool) -> AppState {
         public_url: "https://ci.example.com".parse().unwrap(),
         webhook_url: None,
         organization: "acme".to_owned().try_into().unwrap(),
+        team: None,
         encryption_key: [1; 32],
         github: GitHubUrls::default(),
         frontend: None,

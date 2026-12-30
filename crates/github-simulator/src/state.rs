@@ -10,6 +10,8 @@ pub struct State {
     pub rate_limit: u64,
     pub clock_offset: TimeDelta,
     pub users: BTreeMap<String, User>,
+    /// By login, and whether each has accepted the invitation.
+    pub members: BTreeMap<String, bool>,
     /// Team slug to logins, and whether each has accepted the invitation.
     pub teams: BTreeMap<String, BTreeMap<String, bool>>,
     pub repos: BTreeMap<String, Repo>,
@@ -36,6 +38,7 @@ impl State {
             rate_limit: 5000,
             clock_offset: TimeDelta::zero(),
             users: BTreeMap::new(),
+            members: BTreeMap::new(),
             teams: BTreeMap::new(),
             repos: BTreeMap::new(),
             runs: BTreeMap::new(),

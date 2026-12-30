@@ -63,6 +63,8 @@ only need this list when you host it yourself.
 
 - `PUBLIC_URL` is the address that people open, like `https://ci.example.com`.
 - `GITHUB_ORG` is the name of your GitHub organization.
+- `GITHUB_TEAM` is optional. Set it to let in only the members of one team. Use the short name from the
+  address of the team's page on GitHub.
 - `ENCRYPTION_KEY` protects what the server stores. Keep it safe, and keep it apart from the database.
 - `DATABASE_URL` is the address of your PostgreSQL database.
 - `WEBHOOK_URL` is where GitHub sends its updates. You can usually leave it out.
@@ -71,6 +73,9 @@ only need this list when you host it yourself.
   If you leave this out, the server shows no web page. The commands above leave it out, because they start
   the web page on its own.
 - `PORT` is the port that the server listens on. It is 4000 if you leave it out.
+
+Only members of your organization can sign in. If someone leaves, they lose their access here within ten
+minutes.
 
 GitHub remembers `PUBLIC_URL` and `WEBHOOK_URL` from the setup. If you change one of them later, please
 change it in the settings of your app on GitHub too.

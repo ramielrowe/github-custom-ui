@@ -5,10 +5,11 @@ use super::{
 };
 use crate::{
     AppState,
+    access::{self, Access},
     error::ApiError,
     extract::Query,
     github::{Auth, TokenError},
-    github_app::{GitHubApp, Owner},
+    github_app::GitHubApp,
     sessions::{self, Account, SignedIn},
 };
 use axum::{
@@ -152,11 +153,16 @@ async fn finish(
         TokenError::GitHub(error) => ApiError::from(error).into(),
     })?;
 
-    let token = Auth::Bearer(&tokens.access_token);
-    let person: Account = state.github.get(token, "/user").await.map_err(ApiError::from)?;
-    if !can_see_organization(state, &app, token).await? {
+    let person: Account = state
+        .github
+        .get(Auth::Bearer(&tokens.access_token), "/user")
+        .await
+        .map_err(ApiError::from)?;
+    // Nothing about the person is saved before this.
+    let access = access::check(state, &app, &tokens.access_token).await.map_err(ApiError::from);
+    if !matches!(access, Ok(Access::Allowed)) {
         app.revoke(state, &tokens.access_token).await;
-        return Err(no_access(state, &person.login));
+        return Err(no_access(state, &person.login, access?));
     }
 
     // The session that this browser had before would otherwise stay open without anyone using it.
@@ -195,25 +201,6 @@ impl SignInLimit {
     }
 }
 
-/// GitHub lists the app's installation only to people who can see at least one of its repos.
-async fn can_see_organization(
-    state: &AppState,
-    app: &GitHubApp,
-    token: Auth<'_>,
-) -> Result<bool, ApiError> {
-    #[derive(Deserialize)]
-    struct Installation {
-        account: Owner,
-    }
-    #[derive(Deserialize)]
-    struct Installations {
-        installations: Vec<Installation>,
-    }
-    // The app is private, so it has at most one installation.
-    let found: Installations = state.github.get(token, "/user/installations").await?;
-    Ok(found.installations.iter().any(|each| each.account.id == app.organization_id))
-}
-
 fn refused(code: &str) -> Problem {
     tracing::info!(code, "GitHub refused a sign-in");
     Problem::new(
@@ -230,26 +217,30 @@ fn refused(code: &str) -> Problem {
     )
 }
 
-fn no_access(state: &AppState, login: &str) -> Problem {
+fn no_access(state: &AppState, login: &str, access: Access) -> Problem {
     let organization = &*state.settings.organization;
     let web = &state.github.urls.web;
+    let team = state.settings.team.as_deref().filter(|_| access == Access::NotInTeam);
+    tracing::info!(?access, "refused a sign-in");
     Problem::new(
         StatusCode::FORBIDDEN,
         "You have no access",
         html! {
             p {
-                "GitHub says that " strong { (login) } " cannot see any repo of "
-                strong { (organization) } " that this app is installed on."
+                "Only members of "
+                @if let Some(team) = team { "the team " strong { (team) } " in " }
+                strong { (organization) } " can sign in here. On GitHub you are "
+                strong { (login) } "."
             }
             ul {
+                li { "Were you invited? Then accept the invitation on GitHub first." }
                 li {
-                    "If the organization uses single sign-on, "
+                    "Does the organization use single sign-on? Then "
                     a href={ (web) "/orgs/" (organization) "/sso" } { "start a session on GitHub" }
-                    ", then try again."
+                    " first."
                 }
                 li {
-                    "If you should have access, ask an owner of the organization to check your "
-                    "teams and "
+                    "Otherwise, ask an owner of the organization. They can also check "
                     a href=(organization_settings(state, "installations")) { "the installed apps" }
                     "."
                 }
