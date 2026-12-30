@@ -110,7 +110,8 @@ function useSend<Input, Output, Failure extends Error>(
   const { queries } = useRequired(DataContext);
   const mutation = useMutation<Output, Failure, Input>(
     {
-      mutationFn: send,
+      // Without what TanStack Query passes after the input.
+      mutationFn: (input) => send(input),
       // After a failure too, because old data can be the cause.
       onSettled: (_data, _error, input) => void refresh(input),
     },
@@ -142,8 +143,23 @@ export function useAction<Input, Output>(
   return { ...change, isSwitchedOff: disabledActions.includes(name) };
 }
 
+/** Plain data, because two keys are the same when their JSON is. */
+export type KeyPart =
+  string | number | boolean | null | undefined | readonly KeyPart[] | { readonly [name: string]: KeyPart };
+
 /** Names some data. Start it with the plugin's id, because all plugins share one store. */
-export type DataKey = readonly [plugin: string, ...parts: unknown[]];
+export type DataKey = readonly [plugin: string, ...parts: KeyPart[]];
+
+/** Plugins can throw anything, but pages show the message of an `Error`. */
+async function withRealErrors<T>(run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    throw error instanceof Error
+      ? error
+      : new Error(String(error ?? "Something went wrong"), { cause: error });
+  }
+}
 
 // Apart from the SDK's own data, whatever a plugin calls itself.
 const ownKey = (key: DataKey): QueryKey => ["plugin", ...key];
@@ -151,7 +167,10 @@ const ownKey = (key: DataKey): QueryKey => ["plugin", ...key];
 export interface LoadOptions<T> {
   /** Has to contain everything that `load` depends on. Components with the same key share one request. */
   key: DataKey;
-  /** Has to throw when it fails. `fetch` does not do that for answers such as 404. */
+  /**
+   * Has to throw when it fails. `fetch` does not do that for answers such as 404. Gives null when there is
+   * nothing.
+   */
   load: (signal: AbortSignal) => Promise<T>;
   /** False while something that `load` needs is still missing. */
   when?: boolean | undefined;
@@ -160,18 +179,31 @@ export interface LoadOptions<T> {
 }
 
 /** Loads a plugin's own data, such as from another service. It is forgotten when the person signs out. */
-export function useLoad<T>({ key, load, when = true, refetchEvery }: LoadOptions<T>): Loaded<T, Error> {
+export function useLoad<T extends NonNullable<unknown> | null>({
+  key,
+  load,
+  when = true,
+  refetchEvery,
+}: LoadOptions<T>): Loaded<T, Error> {
   const { queries } = useRequired(DataContext);
   const { data, error, isPending, refetch } = useQuery<T>(
     {
       queryKey: ownKey(key),
-      queryFn: ({ signal }) => load(signal),
+      queryFn: ({ signal }) =>
+        withRealErrors(async () => {
+          const loaded = await load(signal);
+          if (loaded === undefined) throw new Error("The plugin loaded nothing");
+          return loaded;
+        }),
       enabled: when,
       refetchInterval: refetchEvery ?? false,
     },
     queries,
   );
-  return { data, error, isLoading: isPending && when, refetch: () => void refetch() };
+  const again = () => {
+    if (when) void refetch();
+  };
+  return { data, error, isLoading: isPending && when, refetch: again };
 }
 
 export interface ChangeOptions<Input, Output> {
@@ -187,7 +219,8 @@ export function useChange<Input = void, Output = void>({
   refreshes = [],
 }: ChangeOptions<Input, Output>): Change<Input, Output> {
   const { queries } = useRequired(DataContext);
-  return useSend(send, () =>
-    Promise.all(refreshes.map((key) => queries.invalidateQueries({ queryKey: ownKey(key) }))),
+  return useSend(
+    (input) => withRealErrors(() => send(input)),
+    () => Promise.all(refreshes.map((key) => queries.invalidateQueries({ queryKey: ownKey(key) }))),
   );
 }

@@ -51,6 +51,7 @@ export {
   type Change,
   type ChangeOptions,
   type DataKey,
+  type KeyPart,
   type Loaded,
   type LoadedList,
   type LoadOptions,

@@ -28,7 +28,7 @@ import {
 } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, expectTypeOf, test, vi } from "vitest";
 import { App } from "../src/app.tsx";
 
 const alice = { id: 1, login: "alice", avatarUrl: "https://avatars.githubusercontent.com/u/1" };
@@ -487,10 +487,8 @@ test("filters have types, and ignore text that makes no sense", async () => {
     page: params.number(1),
     order: params.choice(["new", "old"], "new"),
   });
-  const seen: unknown[] = [];
   const Page = () => {
     const [values, change] = useFilters(filters);
-    seen.push(values);
     return (
       <>
         <p>{JSON.stringify(values)}</p>
@@ -570,4 +568,95 @@ test("a plugin loads and changes its own data, which goes away with the person",
   fireEvent(window, new Event("visibilitychange"));
   expect(await screen.findByText("bob")).toBeTruthy();
   expect(screen.getAllByText("Version false")).toHaveLength(2);
+});
+
+test("a cleared field leaves the address, and names of built-in functions are only names", () => {
+  const filters = defineFilters({
+    constructor: params.text(),
+    size: params.number(),
+    title: params.text("none"),
+  });
+  expect(filters.read({})).toEqual({ constructor: undefined, size: undefined, title: "none" });
+  expect(filters.read({ constructor: "", size: "", title: "" })).toEqual({
+    constructor: undefined,
+    size: undefined,
+    title: "",
+  });
+  expect(filters.write({ size: 0 } as object)).toEqual({ size: "0" });
+  expect(filters.write({ constructor: "", size: Number.NaN, title: "" })).toEqual({ title: "" });
+});
+
+test("the SDK refuses filters and keys with the wrong types", () => {
+  const filters = defineFilters({ page: params.number(1), only: params.choice(["a", "b"]) });
+  expectTypeOf(filters.read({})).toEqualTypeOf<{ page: number; only: "a" | "b" | undefined }>();
+  // @ts-expect-error: not one of the choices
+  filters.write({ only: "c" });
+  // @ts-expect-error: not a number
+  filters.write({ page: "2" });
+  // @ts-expect-error: the default is not one of the choices
+  params.choice(["a", "b"], "c");
+  const load = async () => 1;
+  // @ts-expect-error: a key needs at least the plugin's id
+  expectTypeOf(useLoad<number>).toBeCallableWith({ key: [], load });
+  // @ts-expect-error: every `Set` has the same JSON
+  expectTypeOf(useLoad<number>).toBeCallableWith({ key: ["own", new Set([1])], load });
+});
+
+test("a plugin's own data is apart from the SDK's, and its mistakes stay readable", async () => {
+  const signals: AbortSignal[] = [];
+  const sent: unknown[][] = [];
+  const results: unknown[] = [];
+  let loads = 0;
+  const Own = () => {
+    // The same name as the SDK's list of repos.
+    const own = useLoad({
+      key: ["repos", {}],
+      load: async (signal) => {
+        signals.push(signal);
+        loads += 1;
+        return loads;
+      },
+      refetchEvery: 20,
+    });
+    const text = useLoad({ key: ["own", "text"], load: () => Promise.reject("Just text") });
+    const nothing = useLoad({ key: ["own", "nothing"], load: () => Promise.reject() });
+    const later = useLoad({
+      key: ["own", "later"],
+      load: async () => {
+        throw new Error("Too early");
+      },
+      when: false,
+    });
+    const change = useChange({
+      send: (...given: [string]) => {
+        sent.push(given);
+        return Promise.reject();
+      },
+    });
+    const run = async () => {
+      later.refetch();
+      results.push(await change.run("v2"));
+    };
+    return (
+      <>
+        <p>
+          {text.error?.message}, {nothing.error?.message}, {String(later.error)}
+        </p>
+        <p>{(own.data ?? 0) > 2 ? "Loaded often" : "Loaded once"}</p>
+        <button type="button" onClick={run}>
+          Run
+        </button>
+      </>
+    );
+  };
+  open("/", [standard, { id: "own", slots: { "home.main": [Own] } }]);
+  expect(await screen.findByRole("link", { name: "acme/web" })).toBeTruthy();
+  expect(await screen.findByText("Loaded often")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Run" }));
+  await waitFor(() =>
+    expect(results).toMatchObject([{ ok: false, error: { message: "Something went wrong" } }]),
+  );
+  expect(sent).toEqual([["v2"]]);
+  expect(screen.getByText("Just text, Something went wrong, null")).toBeTruthy();
+  expect(signals[0]).toBeInstanceOf(AbortSignal);
 });

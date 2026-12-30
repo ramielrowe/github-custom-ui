@@ -86,7 +86,7 @@ await release.run("v2");
 ```
 
 - Start each key with your plugin's id, because all plugins share one store. Put everything in it that
-  `load` depends on. Components that use the same key share one request.
+  `load` depends on, as plain data. Components that use the same key share one request.
 - After a change, everything whose key starts with one of `refreshes` is loaded again.
 - Set `when` to false while something that `load` needs is missing. Set `refetchEvery` to load again after
   some milliseconds.
@@ -99,7 +99,9 @@ components, so that the next person does not see it.
 `Link` and `useNavigate` open pages of the app. The parameters are checked against the path:
 
 ```tsx
-<Link to="/releases/$id" params={{ id: "7" }}>Release 7</Link>
+<Link to="/releases/$id" params={{ id: "7" }}>
+  Release 7
+</Link>;
 ```
 
 `useFilters` keeps filters in the address, so people can reload a page or share it. The values have types:
@@ -116,6 +118,9 @@ const [{ branch, status }, change] = useFilters(filters);
 const runs = useRuns(repo, { branch, status });
 change({ status: "failure" });
 ```
+
+The whole page shares one address. If your component fills a slot, start the names of its filters with your
+plugin's id, so that they don't change what the page itself shows.
 
 A value that is missing or makes no sense becomes the default. To link to a page with filters, use
 `search={filters.write({ status: "failure" })}`.

@@ -71,8 +71,11 @@ export function customUi(configFile: string): Plugin {
           dedupe: [
             "react",
             "react-dom",
+            "@tanstack/query-core",
             "@tanstack/react-query",
+            "@tanstack/history",
             "@tanstack/react-router",
+            "@tanstack/router-core",
             "@github-custom-ui/sdk",
           ],
         },

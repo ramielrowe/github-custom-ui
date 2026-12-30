@@ -45,9 +45,13 @@ test("a plugin that brings its own copies of shared libraries gets the app's", a
   try {
     const shared = {
       "@github-custom-ui/sdk": "definePlugin",
+      "@tanstack/query-core": "QueryCache",
+      "@tanstack/history": "createHistory",
+      "@tanstack/router-core": "redirect",
       "@tanstack/react-query": "QueryClient",
       "@tanstack/react-router": "useRouter",
       react: "useState",
+      "react-dom": "flushSync",
     };
     const names = Object.values(shared);
     for (const [name, content] of Object.entries(shared)) {
