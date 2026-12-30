@@ -56,6 +56,11 @@ impl State {
         self.next_id
     }
 
+    /// Leaves out IDs that were given out before a restart.
+    pub fn skip_ids(&mut self, to: u64) {
+        self.next_id = self.next_id.max(to);
+    }
+
     pub fn now(&self) -> DateTime<Utc> {
         Utc::now() + self.clock_offset
     }
@@ -303,7 +308,7 @@ pub enum Level {
 }
 
 /// A registered GitHub App.
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct App {
     pub id: u64,
     pub slug: String,
@@ -334,14 +339,14 @@ impl App {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Webhook {
     pub url: String,
     pub secret: String,
     pub active: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Installation {
     pub id: u64,
     /// Repo names, or none for every repo.
@@ -349,7 +354,7 @@ pub struct Installation {
 }
 
 /// A person's sign-in to an app.
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Grant {
     pub app: u64,
     pub login: String,

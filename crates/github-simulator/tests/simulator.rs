@@ -846,3 +846,23 @@ async fn webhooks_do_not_follow_redirects() {
     assert_eq!(receiver.events().len(), 1);
     assert_eq!(github.deliveries()[0].status_code, 307);
 }
+
+#[tokio::test]
+async fn apps_and_sign_ins_survive_a_restart() {
+    let before = github().await;
+    let app = installed_app(&before, "http://127.0.0.1:1/");
+    let token = before.sign_in(app.id, "alice").access_token;
+
+    let after = github().await;
+    after.restore_apps(&before.save_apps()).unwrap();
+    let alice = Person { github: after.clone(), token };
+    assert_eq!(alice.get("/user/installations").await["total_count"], 1);
+    let tokens = after.sign_in(app.id, "bob");
+    let bob = Person { github: after.clone(), token: tokens.access_token };
+    assert_eq!(bob.get("/user").await["login"], "bob");
+    let jwt = app_token(&after, &app, 60);
+    let url = format!("{}/app", after.urls().api);
+    let response = client().get(url).bearer_auth(jwt).send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_ne!(after.add_app(AppInput::for_tests(CALLBACK, "http://127.0.0.1:1/")).id, app.id);
+}

@@ -1,0 +1,299 @@
+//! The client for GitHub's REST API and its sign-in.
+
+use crate::error::{ApiError, ErrorCode};
+use chrono::{DateTime, TimeDelta, Utc};
+use reqwest::{Client, Method, Response, StatusCode, header::HeaderMap, redirect::Policy};
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::Value;
+use std::{sync::Arc, time::Duration};
+use url::Url;
+
+const API_VERSION: &str = "2026-03-10";
+
+/// Where each part of GitHub is, without a slash at the end.
+#[derive(Clone, Debug)]
+pub struct GitHubUrls {
+    /// The website, as browsers reach it.
+    pub web: String,
+    /// The website, as the backend reaches it. Only a simulated GitHub has another address here.
+    pub web_internal: String,
+    pub api: String,
+}
+
+impl Default for GitHubUrls {
+    fn default() -> Self {
+        Self {
+            web: "https://github.com".into(),
+            web_internal: "https://github.com".into(),
+            api: "https://api.github.com".into(),
+        }
+    }
+}
+
+impl GitHubUrls {
+    pub fn simulated(for_browsers: &Url, for_backend: &Url) -> Self {
+        let internal = for_backend.as_str().trim_end_matches('/');
+        Self {
+            web: for_browsers.as_str().trim_end_matches('/').to_owned(),
+            web_internal: internal.to_owned(),
+            api: format!("{internal}/api"),
+        }
+    }
+}
+
+/// Who a request is from.
+#[derive(Clone, Copy)]
+pub enum Auth<'a> {
+    Nobody,
+    /// A person's token, or one that the app signed for itself.
+    Bearer(&'a str),
+    /// The app's client ID and secret.
+    Client(&'a str, &'a str),
+}
+
+/// None of these hold a token or a code, so they can be logged.
+#[derive(Debug, thiserror::Error)]
+pub enum GitHubError {
+    #[error("GitHub cannot be reached: {0}")]
+    Unavailable(String),
+    #[error("GitHub did not accept the token")]
+    Unauthorized,
+    #[error("GitHub's rate limit is used up until {retry_at}")]
+    RateLimited { retry_at: DateTime<Utc> },
+    #[error("GitHub answered {status}: {message}")]
+    Refused { status: StatusCode, message: String },
+}
+
+impl From<reqwest::Error> for GitHubError {
+    fn from(error: reqwest::Error) -> Self {
+        // Some addresses hold a code. The debug form also gives the cause, such as a timeout.
+        Self::Unavailable(format!("{:?}", error.without_url()))
+    }
+}
+
+impl From<GitHubError> for ApiError {
+    fn from(error: GitHubError) -> Self {
+        let code = match &error {
+            GitHubError::Unauthorized => return Self::not_signed_in(),
+            GitHubError::RateLimited { retry_at } => {
+                let message = "GitHub's rate limit is used up. Try again later";
+                let error = Self::new(ErrorCode::RateLimited, message);
+                return Self { retry_at: Some(*retry_at), ..error };
+            }
+            GitHubError::Unavailable(cause) => {
+                tracing::warn!(%cause, "GitHub is unavailable");
+                return Self::new(ErrorCode::GithubUnavailable, "GitHub cannot be reached");
+            }
+            GitHubError::Refused { status, .. } => match *status {
+                StatusCode::FORBIDDEN => ErrorCode::Forbidden,
+                StatusCode::NOT_FOUND => ErrorCode::NotFound,
+                StatusCode::CONFLICT => ErrorCode::Conflict,
+                StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY => {
+                    ErrorCode::InvalidRequest
+                }
+                _ => return Self::internal(error),
+            },
+        };
+        Self::new(code, error.to_string())
+    }
+}
+
+/// What a person's sign-in or a refresh gives. It has no `Debug`, to keep the tokens out of logs.
+#[derive(Deserialize)]
+pub struct Tokens {
+    pub access_token: String,
+    /// In seconds. An app can be set to give tokens that do not expire, without these two.
+    pub expires_in: Option<i64>,
+    pub refresh_token: Option<String>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum TokenError {
+    /// GitHub's own code for the problem, such as `bad_refresh_token`.
+    #[error("GitHub refused to give a token: {0}")]
+    Refused(String),
+    #[error(transparent)]
+    GitHub(#[from] GitHubError),
+}
+
+#[derive(Clone)]
+pub struct GitHub {
+    http: Client,
+    pub urls: Arc<GitHubUrls>,
+}
+
+impl GitHub {
+    pub fn new(urls: GitHubUrls) -> Self {
+        let http = Client::builder()
+            .user_agent("github-custom-ui")
+            .timeout(Duration::from_secs(15))
+            .connect_timeout(Duration::from_secs(5))
+            // A redirect could take a token to another address.
+            .redirect(Policy::none())
+            .build()
+            .expect("the settings are valid");
+        Self { http, urls: Arc::new(urls) }
+    }
+
+    /// Sends a request to a path of the API. A redirect counts as an answer.
+    pub async fn send(
+        &self,
+        auth: Auth<'_>,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Response, GitHubError> {
+        // Otherwise a path like `.example.com` would change the host.
+        assert!(path.starts_with('/'), "a path starts with a slash");
+        let mut request = self
+            .http
+            .request(method, format!("{}{path}", self.urls.api))
+            .header("accept", "application/vnd.github+json")
+            .header("x-github-api-version", API_VERSION);
+        request = match auth {
+            Auth::Nobody => request,
+            Auth::Bearer(token) => request.bearer_auth(token),
+            Auth::Client(id, secret) => request.basic_auth(id, Some(secret)),
+        };
+        if let Some(body) = body {
+            request = request.json(body);
+        }
+        let response = request.send().await?;
+        if response.status().is_success() || response.status().is_redirection() {
+            return Ok(response);
+        }
+        Err(failure(response).await)
+    }
+
+    pub async fn get<T: DeserializeOwned>(
+        &self,
+        auth: Auth<'_>,
+        path: &str,
+    ) -> Result<T, GitHubError> {
+        Ok(self.send(auth, Method::GET, path, None).await?.json().await?)
+    }
+
+    /// Swaps a sign-in code or a refresh token for new tokens.
+    pub async fn exchange(&self, form: &[(&str, &str)]) -> Result<Tokens, TokenError> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Answer {
+            Tokens(Tokens),
+            Refused { error: String },
+        }
+        let url = format!("{}/login/oauth/access_token", self.urls.web_internal);
+        let request = self.http.post(url).header("accept", "application/json").form(form);
+        let response = request.send().await.map_err(GitHubError::from)?;
+        if !response.status().is_success() {
+            return Err(failure(response).await.into());
+        }
+        // GitHub answers 200 even when it refuses.
+        match response.json().await.map_err(GitHubError::from)? {
+            Answer::Tokens(tokens) => Ok(tokens),
+            Answer::Refused { error } => Err(TokenError::Refused(error)),
+        }
+    }
+}
+
+async fn failure(response: Response) -> GitHubError {
+    #[derive(Deserialize)]
+    struct Body {
+        message: String,
+    }
+    let status = response.status();
+    let limited_until = limited_until(status, response.headers());
+    let message = match response.json::<Body>().await {
+        Ok(body) => body.message,
+        Err(_) => "no message".into(),
+    };
+    if status == StatusCode::UNAUTHORIZED {
+        return GitHubError::Unauthorized;
+    }
+    if status.is_server_error() {
+        return GitHubError::Unavailable(format!("it answered {status}: {message}"));
+    }
+    if let Some(retry_at) = limited_until {
+        return GitHubError::RateLimited { retry_at };
+    }
+    // GitHub can leave out the headers for its second kind of limit, and asks to wait a minute.
+    let mentions_limit = message.to_lowercase().contains("rate limit");
+    if status == StatusCode::TOO_MANY_REQUESTS || status == StatusCode::FORBIDDEN && mentions_limit
+    {
+        return GitHubError::RateLimited { retry_at: Utc::now() + TimeDelta::minutes(1) };
+    }
+    GitHubError::Refused { status, message }
+}
+
+fn limited_until(status: StatusCode, headers: &HeaderMap) -> Option<DateTime<Utc>> {
+    if !matches!(status, StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS) {
+        return None;
+    }
+    let number = |name: &str| headers.get(name)?.to_str().ok()?.parse::<i64>().ok();
+    if let Some(seconds) = number("retry-after") {
+        return Utc::now().checked_add_signed(TimeDelta::try_seconds(seconds)?);
+    }
+    (number("x-ratelimit-remaining") == Some(0))
+        .then(|| DateTime::from_timestamp(number("x-ratelimit-reset")?, 0))
+        .flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{Router, http::Response as Answer, routing::get};
+
+    async fn error_for(status: u16, headers: &[(&str, &str)], body: &str) -> GitHubError {
+        let mut answer = Answer::builder().status(status);
+        for (name, value) in headers {
+            answer = answer.header(*name, *value);
+        }
+        let answer = answer.body(body.to_owned()).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let router = Router::new().route("/api/x", get(async move || answer));
+        tokio::spawn(async move { axum::serve(listener, router).await });
+        let github = GitHub::new(GitHubUrls::simulated(&url, &url));
+        github.send(Auth::Nobody, Method::GET, "/x", None).await.unwrap_err()
+    }
+
+    #[tokio::test]
+    async fn failures_become_api_errors() {
+        for (status, headers, body, code) in [
+            (401, vec![], r#"{"message":"Bad credentials"}"#, ErrorCode::NotSignedIn),
+            (403, vec![], r#"{"message":"No access"}"#, ErrorCode::Forbidden),
+            (403, vec![("x-ratelimit-remaining", "12")], "{}", ErrorCode::Forbidden),
+            (
+                403,
+                vec![("x-ratelimit-remaining", "0"), ("x-ratelimit-reset", "1900000000")],
+                "{}",
+                ErrorCode::RateLimited,
+            ),
+            (429, vec![("retry-after", "30")], "{}", ErrorCode::RateLimited),
+            (
+                403,
+                vec![],
+                r#"{"message":"You have exceeded a secondary rate limit"}"#,
+                ErrorCode::RateLimited,
+            ),
+            (404, vec![], r#"{"message":"Not Found"}"#, ErrorCode::NotFound),
+            (409, vec![], r#"{"message":"Wrong state"}"#, ErrorCode::Conflict),
+            (422, vec![], r#"{"message":"No"}"#, ErrorCode::InvalidRequest),
+            (418, vec![], "teapot", ErrorCode::Internal),
+            (502, vec![], "<html>", ErrorCode::GithubUnavailable),
+        ] {
+            let error = ApiError::from(error_for(status, &headers, body).await);
+            assert_eq!(error.code, code, "{status} {body}");
+            assert_eq!(error.retry_at.is_some(), code == ErrorCode::RateLimited);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_github_does_not_reveal_the_address() {
+        let url = Url::parse("http://127.0.0.1:1").unwrap();
+        let github = GitHub::new(GitHubUrls::simulated(&url, &url));
+        let error = github.send(Auth::Nobody, Method::POST, "/secret-code", None).await;
+        let error = error.unwrap_err();
+        assert!(matches!(error, GitHubError::Unavailable(_)));
+        assert!(!error.to_string().contains("secret-code"), "{error}");
+    }
+}

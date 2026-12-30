@@ -1,5 +1,6 @@
 # The development stack: `docker compose up --watch`, then open http://localhost:5173.
-# It has no secrets, and its ports are for this machine only.
+# Its secrets protect nothing real, and its ports are for this machine only.
+# To use the real GitHub, see `compose.github.yaml`.
 
 # Both Rust services share one cargo home, so its locks keep them out of each other's way.
 x-cargo: &cargo
@@ -46,6 +47,12 @@ services:
     command: cargo run --locked -p backend
     environment:
       DATABASE_URL: postgres://postgres:dev@database/postgres
+      PUBLIC_URL: http://localhost:5173
+      WEBHOOK_URL: http://backend:4000/webhooks/github
+      GITHUB_ORG: acme
+      ENCRYPTION_KEY: ZGV2ZWxvcG1lbnQgb25seSwgbm90IGEgc2VjcmV0ISE=
+      SIMULATED_GITHUB_URL: http://localhost:4010
+      SIMULATED_GITHUB_INTERNAL_URL: http://github:4010
       RUST_LOG: info
       <<: *cargo
     ports: ["127.0.0.1:4000:4000"]
@@ -58,6 +65,8 @@ services:
     command: cargo run --locked -p github-simulator
     environment:
       INTERNAL_URL: http://github:4010
+      # The backend's database remembers its app, so the simulated GitHub has to as well.
+      STATE_FILE: /app/target/simulated-github.json
       RUST_LOG: info
       <<: *cargo
     ports: ["127.0.0.1:4010:4010"]

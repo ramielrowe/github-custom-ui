@@ -1,0 +1,516 @@
+//! Registers the app, signs in and calls GitHub like a browser and later handlers do, against the
+//! simulated GitHub and a real database.
+
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    http::{Request, StatusCode, header::HeaderMap},
+};
+use axum_extra::extract::CookieJar;
+use backend::{
+    AppState, app,
+    config::Settings,
+    error::ErrorCode,
+    github::GitHubUrls,
+    github_app::{GitHubApp, Registration},
+    sessions::SignedIn,
+};
+use chrono::TimeDelta;
+use github_simulator::{App, AppInput, RepoInput, Role, Simulator};
+use reqwest::{Client, redirect::Policy};
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use std::{collections::BTreeMap, time::Duration};
+use tower::ServiceExt;
+use url::Url;
+
+const PUBLIC_URL: &str = "https://ci.example.com";
+
+/// One private repo. Alice can write to it and eve cannot see it.
+async fn github() -> Simulator {
+    let github = Simulator::start("acme").await;
+    github.add_user("alice");
+    github.add_user("bob");
+    github.add_user("eve");
+    let access = [("alice", Role::Write), ("bob", Role::Read)];
+    github.add_repo("web", RepoInput { private: true, access: &access, files: &[] });
+    github
+}
+
+fn settings(github: &Simulator) -> Settings {
+    let url = Url::parse(&github.urls().web).unwrap();
+    Settings {
+        public_url: PUBLIC_URL.parse().unwrap(),
+        webhook_url: Some("https://hooks.example.com/github".parse().unwrap()),
+        organization: "acme".to_owned().try_into().unwrap(),
+        encryption_key: [1; 32],
+        github: GitHubUrls::simulated(&url, &url),
+    }
+}
+
+/// Registers and installs the app without the pages.
+async fn registered(github: &Simulator, database: &PgPool) -> (AppState, App) {
+    let state = AppState::new(database.clone(), settings(github));
+    let callback = format!("{PUBLIC_URL}/auth/callback");
+    let app = github.add_app(AppInput::for_tests(&callback, "http://127.0.0.1:1/"));
+    let registration = json!({
+        "id": app.id, "slug": app.slug, "client_id": app.client_id,
+        "client_secret": app.client_secret, "pem": app.private_key_pem(),
+        "webhook_secret": app.webhook.secret, "owner": { "id": 1, "login": "acme" },
+    });
+    let registration: Registration = serde_json::from_value(registration).unwrap();
+    assert!(GitHubApp::save(&state, &registration).await.unwrap());
+    github.install(app.id, "alice", None);
+    let mut saved = GitHubApp::load(&state).await.unwrap().unwrap();
+    assert!(saved.check_installed(&state).await.unwrap());
+    (state, app)
+}
+
+/// Follows links by hand and keeps cookies.
+struct Browser {
+    app: Router,
+    cookies: BTreeMap<String, String>,
+}
+
+struct Page {
+    status: StatusCode,
+    headers: HeaderMap,
+    text: String,
+}
+
+impl Page {
+    fn location(&self) -> &str {
+        assert_eq!(self.status, StatusCode::SEE_OTHER, "{}", self.text);
+        self.headers["location"].to_str().unwrap()
+    }
+
+    fn json(&self) -> Value {
+        serde_json::from_str(&self.text).unwrap()
+    }
+}
+
+impl Browser {
+    fn new(state: &AppState) -> Self {
+        Self { app: app(state.clone()), cookies: BTreeMap::new() }
+    }
+
+    fn cookie_header(&self) -> String {
+        let pairs = self.cookies.iter().map(|(name, value)| format!("{name}={value}"));
+        pairs.collect::<Vec<_>>().join("; ")
+    }
+
+    async fn send(&mut self, method: &str, address: &str) -> Page {
+        let path = address.strip_prefix(PUBLIC_URL).unwrap_or(address);
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("cookie", self.cookie_header())
+            .header("x-custom-ui", "1")
+            .body(Body::empty());
+        let response = self.app.clone().oneshot(request.unwrap()).await.unwrap();
+        for cookie in response.headers().get_all("set-cookie") {
+            let cookie = cookie.to_str().unwrap();
+            for part in ["; HttpOnly", "; Secure", "; SameSite=Lax", "; Path=/"] {
+                assert!(cookie.contains(part), "{cookie}");
+            }
+            let (name, value) = cookie.split(';').next().unwrap().split_once('=').unwrap();
+            assert!(name.starts_with("__Host-"), "{name}");
+            if cookie.contains("Max-Age=0") {
+                self.cookies.remove(name);
+            } else {
+                self.cookies.insert(name.to_owned(), value.to_owned());
+            }
+        }
+        let (parts, body) = response.into_parts();
+        let body = to_bytes(body, usize::MAX).await.unwrap();
+        let text = String::from_utf8(body.to_vec()).unwrap();
+        for kind in ["ghu_", "ghr_", "BEGIN RSA"] {
+            assert!(!format!("{:?}{text}", parts.headers).contains(kind), "a browser got a secret");
+        }
+        Page { status: parts.status, headers: parts.headers, text }
+    }
+
+    async fn get(&mut self, address: &str) -> Page {
+        self.send("GET", address).await
+    }
+
+    async fn session(&mut self) -> Value {
+        let page = self.get("/api/v1/session").await;
+        assert_eq!(page.status, StatusCode::OK);
+        page.json()
+    }
+
+    /// Goes through GitHub and back, and gives the page after that.
+    async fn sign_in(&mut self, login: &str, start: &str) -> Page {
+        let to_github = self.get(start).await.location().to_owned();
+        let back = on_github(&format!("{to_github}&simulated_user={login}")).await;
+        self.get(&back).await
+    }
+}
+
+/// Opens a page of GitHub and gives the address that it leads to.
+async fn on_github(url: &str) -> String {
+    let response = github_client().get(url).send().await.unwrap();
+    response.headers()["location"].to_str().unwrap().to_owned()
+}
+
+fn github_client() -> Client {
+    Client::builder().user_agent("tests").no_proxy().redirect(Policy::none()).build().unwrap()
+}
+
+/// The text between two others.
+fn between<'a>(text: &'a str, start: &str, end: &str) -> &'a str {
+    text.split_once(start).unwrap().1.split_once(end).unwrap().0
+}
+
+fn unescape(text: &str) -> String {
+    text.replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+}
+
+async fn signed_in(state: &AppState, browser: &Browser) -> SignedIn {
+    let headers = HeaderMap::from_iter(
+        [("cookie".parse().unwrap(), browser.cookie_header())]
+            .map(|(name, value): (axum::http::HeaderName, String)| (name, value.parse().unwrap())),
+    );
+    SignedIn::find(state, &CookieJar::from_headers(&headers)).await.unwrap().unwrap()
+}
+
+/// Makes the backend think that the access tokens are about to expire.
+async fn expire_tokens(database: &PgPool) {
+    let query = "update sessions set access_expires_at = now() + interval '1 minute'";
+    sqlx::query(query).execute(database).await.unwrap();
+}
+
+async fn session_count(database: &PgPool) -> i64 {
+    sqlx::query_scalar("select count(*) from sessions").fetch_one(database).await.unwrap()
+}
+
+async fn login(person: &SignedIn) -> Result<String, ErrorCode> {
+    let user: Result<Value, _> = person.get("/user").await;
+    user.map(|user| user["login"].as_str().unwrap().to_owned()).map_err(|error| error.code)
+}
+
+/// Sends the registration form to GitHub, and gives the address that GitHub sends the browser to.
+async fn register_on_github(page: &Page) -> (Value, String) {
+    let action = unescape(between(&page.text, "action=\"", "\""));
+    let manifest = unescape(between(&page.text, "name=\"manifest\" value=\"", "\""));
+    let form = [("manifest", &manifest)];
+    let response = github_client().post(action).form(&form).send().await.unwrap();
+    let back = response.headers()["location"].to_str().unwrap().to_owned();
+    (serde_json::from_str(&manifest).unwrap(), back)
+}
+
+#[sqlx::test(migrator = "backend::MIGRATIONS")]
+async fn from_nothing_to_signed_in(database: PgPool) {
+    let github = github().await;
+    let state = AppState::new(database.clone(), settings(&github));
+    let mut browser = Browser::new(&state);
+
+    // Signing in leads to the setup while there is no app.
+    assert_eq!(browser.get("/auth/sign-in").await.location(), "/auth/setup");
+    let page = browser.get("/auth/setup").await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert_eq!(page.headers["cache-control"], "no-store");
+    assert_eq!(page.headers["referrer-policy"], "no-referrer");
+    let policy = page.headers["content-security-policy"].to_str().unwrap();
+    assert!(policy.starts_with("default-src 'none'"));
+    assert!(policy.contains(&format!("form-action 'self' {};", github.urls().web)));
+
+    let (manifest, back) = register_on_github(&page).await;
+    assert_eq!(manifest["public"], false);
+    assert_eq!(
+        manifest["hook_attributes"],
+        json!({ "url": "https://hooks.example.com/github", "active": true })
+    );
+    assert_eq!(
+        manifest["default_permissions"],
+        json!({ "actions": "write", "contents": "read", "deployments": "read", "members": "read" })
+    );
+
+    // Another browser cannot finish it, and a second tab does not get in the way.
+    let stranger = Browser::new(&state).get(&back).await;
+    assert_eq!(stranger.status, StatusCode::BAD_REQUEST);
+    browser.get("/auth/setup").await;
+    assert_eq!(browser.get(&back).await.location(), "/auth/setup");
+    assert_eq!(browser.get(&back).await.status, StatusCode::BAD_REQUEST);
+
+    assert_eq!(browser.get("/auth/sign-in").await.location(), "/auth/setup");
+    let page = browser.get("/auth/setup").await;
+    let install = between(&page.text, "class=\"button\" href=\"", "\"").to_owned();
+    assert!(on_github(&install).await.starts_with(&format!("{PUBLIC_URL}/auth/setup?")));
+    let page = browser.get("/auth/setup?installation_id=1&setup_action=install").await;
+    assert!(page.text.contains("Sign in with GitHub"), "{}", page.text);
+
+    assert_eq!(browser.session().await, json!({ "status": "signed_out" }));
+    let page = browser.sign_in("alice", "/auth/sign-in?returnTo=%2Fruns%3Fa%3D1").await;
+    assert_eq!(page.location(), "/runs?a=1");
+    let session = browser.session().await;
+    assert_eq!(session["status"], "signed_in");
+    assert_eq!(session["person"]["login"], "alice");
+    assert_eq!(session["organization"], "acme");
+
+    // Nothing in the database gives access without the key.
+    let app = GitHubApp::load(&state).await.unwrap().unwrap();
+    for table in ["github_app", "sessions"] {
+        let query = sqlx::AssertSqlSafe(format!("select {table}::text from {table}"));
+        let row: String = sqlx::query_scalar(query).fetch_one(&database).await.unwrap();
+        let readable = |text: &str| {
+            let hex: String = text.bytes().map(|byte| format!("{byte:02x}")).collect();
+            row.contains(text) || row.contains(&hex)
+        };
+        for cookie in browser.cookies.values() {
+            assert!(!readable(cookie));
+        }
+        for secret in ["ghu_", "ghr_", "BEGIN", &app.client_secret] {
+            assert!(!readable(secret), "{table} shows {secret}");
+        }
+    }
+    let other_key = Settings { encryption_key: [2; 32], ..settings(&github) };
+    let error = GitHubApp::load(&AppState::new(database, other_key)).await.err().unwrap();
+    assert!(error.to_string().contains("ENCRYPTION_KEY"));
+}
+
+#[sqlx::test(migrator = "backend::MIGRATIONS")]
+async fn an_app_of_another_organization_is_refused(database: PgPool) {
+    let github = github().await;
+    let state = AppState::new(database.clone(), settings(&github));
+    let other =
+        Settings { organization: "other".to_owned().try_into().unwrap(), ..settings(&github) };
+    let page = Browser::new(&state).get("/auth/setup").await;
+    let (_, back) = register_on_github(&page).await;
+    let code = between(&back, "code=", "&");
+
+    let mut elsewhere = Browser::new(&AppState::new(database, other));
+    let page = elsewhere.get("/auth/setup").await;
+    let id = between(&page.text, "?state=", "\"");
+    let page = elsewhere.get(&format!("/auth/setup/created?code={code}&state={id}")).await;
+    assert_eq!(page.status, StatusCode::FORBIDDEN);
+    assert!(GitHubApp::load(&state).await.unwrap().is_none());
+}
+
+#[sqlx::test(migrator = "backend::MIGRATIONS")]
+async fn two_owners_at_once_end_up_with_one_app(database: PgPool) {
+    let github = github().await;
+    let state = AppState::new(database, settings(&github));
+    let (mut first, mut second) = (Browser::new(&state), Browser::new(&state));
+    let (_, first_back) = register_on_github(&first.get("/auth/setup").await).await;
+    let (_, second_back) = register_on_github(&second.get("/auth/setup").await).await;
+    assert_eq!(first.get(&first_back).await.location(), "/auth/setup");
+    let kept = GitHubApp::load(&state).await.unwrap().unwrap().id;
+    let page = second.get(&second_back).await;
+    assert_eq!(page.status, StatusCode::CONFLICT);
+    assert!(page.text.contains("/organizations/acme/settings/apps/"));
+    assert_eq!(GitHubApp::load(&state).await.unwrap().unwrap().id, kept);
+}
+
+#[sqlx::test(migrator = "backend::MIGRATIONS")]
+async fn a_deleted_app_is_reported_and_can_be_forgotten(database: PgPool) {
+    let github = github().await;
+    let _ = registered(&github, &database).await;
+    sqlx::query("update github_app set installed = false").execute(&database).await.unwrap();
+    // A GitHub that does not know the app.
+    let state = AppState::new(database.clone(), settings(&self::github().await));
+    let page = Browser::new(&state).get("/auth/setup").await;
+    assert_eq!(page.status, StatusCode::BAD_GATEWAY);
+    assert!(page.text.contains("forget-app"));
+
+    assert_eq!(GitHubApp::forget(&database).await.unwrap().as_deref(), Some("custom-ui"));
+    assert_eq!(GitHubApp::forget(&database).await.unwrap(), None);
+    let page = Browser::new(&state).get("/auth/setup").await;
+    assert!(page.text.contains("Register the app on GitHub"));
+}
+
+#[sqlx::test(migrator = "backend::MIGRATIONS")]
+async fn sign_in_finishes_only_in_the_browser_that_started_it(database: PgPool) {
+    let github = github().await;
+    let (state, _) = registered(&github, &database).await;
+    let mut browser = Browser::new(&state);
+    let mut attacker = Browser::new(&state);
+    let to_github = attacker.get("/auth/sign-in").await.location().to_owned();
+    let back = on_github(&format!("{to_github}&simulated_user=bob")).await;
+
+    // The attacker's link, in someone else's browser: without a trip, and in the middle of one.
+    assert_eq!(browser.get(&back).await.status, StatusCode::BAD_REQUEST);
+    let own = browser.get("/auth/sign-in").await.location().to_owned();
+    assert_eq!(browser.get(&back).await.status, StatusCode::BAD_REQUEST);
+    let id = between(&own, "state=", "&");
+    let code = between(&back, "code=", "&");
+    // GitHub refuses the code, because it belongs to another verifier.
+    let page = browser.get(&format!("/auth/callback?code={code}&state={id}")).await;
+    assert_eq!(page.status, StatusCode::FORBIDDEN);
+    assert_eq!(browser.session().await["status"], "signed_out");
+    assert_eq!(session_count(&database).await, 0);
+
+    let denied = attacker.get("/auth/sign-in").await.location().to_owned();
+    let id = between(&denied, "state=", "&");
+    let page = attacker.get(&format!("/auth/callback?error=access_denied&state={id}")).await;
+    assert_eq!(page.status, StatusCode::FORBIDDEN);
+    let page = attacker.get("/auth/callback?error=%3Cscript%3E&state=x").await;
+    assert!(!page.text.contains("<script"));
+}
+
+#[sqlx::test(migrator = "backend::MIGRATIONS")]
+async fn many_tabs_do_not_pile_up_cookies(database: PgPool) {
+    let github = github().await;
+    let (state, _) = registered(&github, &database).await;
+    let mut browser = Browser::new(&state);
+    for _ in 0..12 {
+        browser.get("/auth/sign-in").await;
+        assert!(browser.cookies.len() <= 5);
+    }
+    assert_eq!(browser.sign_in("alice", "/auth/sign-in").await.location(), "/");
+}
+
+#[sqlx::test(migrator = "backend::MIGRATIONS")]
+async fn people_without_access_to_the_organization_are_refused(database: PgPool) {
+    let github = github().await;
+    let (state, _) = registered(&github, &database).await;
+    let mut browser = Browser::new(&state);
+    let page = browser.sign_in("eve", "/auth/sign-in").await;
+    assert_eq!(page.status, StatusCode::FORBIDDEN);
+    assert!(page.text.contains("/orgs/acme/sso"));
+    assert_eq!(browser.session().await["status"], "signed_out");
+    assert_eq!(session_count(&database).await, 0);
+}
+
+#[sqlx::test(migrator = "backend::MIGRATIONS")]
+async fn signing_out_also_ends_the_token_on_github(database: PgPool) {
+    let github = github().await;
+    let (state, _) = registered(&github, &database).await;
+    let mut browser = Browser::new(&state);
+    browser.sign_in("alice", "/auth/sign-in").await;
+    let old = browser.cookies.clone();
+    let person = signed_in(&state, &browser).await;
+    assert_eq!(login(&person).await.unwrap(), "alice");
+
+    // Signing in again replaces the session.
+    browser.sign_in("bob", "/auth/sign-in").await;
+    assert_eq!(session_count(&database).await, 1);
+    assert_eq!(login(&person).await, Err(ErrorCode::NotSignedIn));
+    assert_eq!(browser.session().await["person"]["login"], "bob");
+    let mut thief = Browser::new(&state);
+    thief.cookies = old;
+    assert_eq!(thief.session().await["status"], "signed_out");
+
+    let copy = browser.cookies.clone();
+    assert_eq!(browser.send("DELETE", "/api/v1/session").await.status, StatusCode::NO_CONTENT);
+    assert!(browser.cookies.is_empty());
+    assert_eq!(session_count(&database).await, 0);
+    thief.cookies = copy;
+    assert_eq!(thief.session().await["status"], "signed_out");
+    // Once more does no harm.
+    assert_eq!(browser.send("DELETE", "/api/v1/session").await.status, StatusCode::NO_CONTENT);
+    assert_eq!(github.sign_in_count(), 0);
+}
+
+#[sqlx::test(migrator = "backend::MIGRATIONS")]
+async fn many_requests_refresh_a_token_once(database: PgPool) {
+    let github = github().await;
+    let (state, _) = registered(&github, &database).await;
+    // A second copy of the backend, which shares only the database.
+    let copy = AppState::new(database.clone(), settings(&github));
+    let mut browser = Browser::new(&state);
+    browser.sign_in("alice", "/auth/sign-in").await;
+
+    for _ in 0..3 {
+        // Both clocks move on, so the old token really has expired.
+        github.advance_time(TimeDelta::hours(9));
+        expire_tokens(&database).await;
+        let mut requests = tokio::task::JoinSet::new();
+        for number in 0..12 {
+            let person = signed_in(if number % 2 == 0 { &state } else { &copy }, &browser).await;
+            requests.spawn(async move { login(&person).await });
+        }
+        // GitHub accepts a refresh token once, so a second refresh would sign alice out.
+        for result in requests.join_all().await {
+            assert_eq!(result.unwrap(), "alice");
+        }
+    }
+    assert_eq!(browser.session().await["status"], "signed_in");
+}
+
+#[sqlx::test(migrator = "backend::MIGRATIONS")]
+async fn a_token_that_github_refuses_early_is_refreshed(database: PgPool) {
+    let github = github().await;
+    let (state, app) = registered(&github, &database).await;
+    let mut browser = Browser::new(&state);
+    browser.sign_in("alice", "/auth/sign-in").await;
+    let person = signed_in(&state, &browser).await;
+
+    // Our clock says that the token is still good.
+    github.advance_time(TimeDelta::hours(9));
+    let requests = [login(&person), login(&person), login(&person)];
+    for result in futures_join(requests).await {
+        assert_eq!(result.unwrap(), "alice");
+    }
+
+    // Alice removes the app on GitHub, so the session is over.
+    github.revoke_authorization(app.id, "alice");
+    assert_eq!(login(&person).await, Err(ErrorCode::NotSignedIn));
+    assert_eq!(browser.session().await["status"], "signed_out");
+}
+
+async fn futures_join<T>(futures: [impl Future<Output = T>; 3]) -> [T; 3] {
+    let [a, b, c] = futures;
+    let (a, b, c) = tokio::join!(a, b, c);
+    [a, b, c]
+}
+
+#[sqlx::test(migrator = "backend::MIGRATIONS")]
+async fn a_dropped_request_does_not_lose_the_new_token(database: PgPool) {
+    let github = github().await;
+    let (state, _) = registered(&github, &database).await;
+    let mut browser = Browser::new(&state);
+    browser.sign_in("alice", "/auth/sign-in").await;
+    let person = signed_in(&state, &browser).await;
+    for wait in 0..8 {
+        github.advance_time(TimeDelta::hours(9));
+        expire_tokens(&database).await;
+        let _ = tokio::time::timeout(Duration::from_millis(wait), login(&person)).await;
+    }
+    assert_eq!(login(&person).await.unwrap(), "alice");
+}
+
+#[sqlx::test(migrator = "backend::MIGRATIONS")]
+async fn trouble_at_github_does_not_sign_anyone_out(database: PgPool) {
+    let github = github().await;
+    let (state, _) = registered(&github, &database).await;
+    let mut browser = Browser::new(&state);
+    browser.sign_in("alice", "/auth/sign-in").await;
+
+    let nowhere = Url::parse("http://127.0.0.1:1").unwrap();
+    let cut_off =
+        Settings { github: GitHubUrls::simulated(&nowhere, &nowhere), ..settings(&github) };
+    let cut_off = AppState::new(database.clone(), cut_off);
+    // The token is about to expire, or has expired.
+    for when in ["now() + interval '1 minute'", "now() - interval '1 minute'"] {
+        let query = format!("update sessions set access_expires_at = {when}");
+        sqlx::query(sqlx::AssertSqlSafe(query)).execute(&database).await.unwrap();
+        let person = signed_in(&cut_off, &browser).await;
+        assert_eq!(login(&person).await, Err(ErrorCode::GithubUnavailable));
+    }
+    let person = signed_in(&state, &browser).await;
+    assert_eq!(login(&person).await.unwrap(), "alice");
+
+    // A GitHub that does not accept the app is the operator's problem, so the session stays.
+    let elsewhere = AppState::new(database.clone(), settings(&self::github().await));
+    expire_tokens(&database).await;
+    let person = signed_in(&elsewhere, &browser).await;
+    assert_eq!(login(&person).await, Err(ErrorCode::Internal));
+    assert_eq!(browser.session().await["status"], "signed_in");
+}
+
+#[sqlx::test(migrator = "backend::MIGRATIONS")]
+async fn sessions_end_after_their_time(database: PgPool) {
+    let github = github().await;
+    let (state, _) = registered(&github, &database).await;
+    let mut browser = Browser::new(&state);
+    browser.sign_in("alice", "/auth/sign-in").await;
+    let person = signed_in(&state, &browser).await;
+    let end = "update sessions set expires_at = now() - interval '1 second'";
+    sqlx::query(end).execute(&database).await.unwrap();
+    assert_eq!(browser.session().await["status"], "signed_out");
+    assert_eq!(login(&person).await, Err(ErrorCode::NotSignedIn));
+    Browser::new(&state).sign_in("bob", "/auth/sign-in").await;
+    assert_eq!(session_count(&database).await, 1);
+}

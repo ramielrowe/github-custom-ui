@@ -4,11 +4,22 @@ use axum::{
     http::{Request, StatusCode},
     response::Response,
 };
-use backend::{AppState, app};
+use backend::{AppState, app, config::Settings, github::GitHubUrls};
 use serde_json::{Value, json};
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use std::time::Duration;
 use tower::ServiceExt;
+
+fn state(database: PgPool) -> AppState {
+    let settings = Settings {
+        public_url: "https://ci.example.com".parse().unwrap(),
+        webhook_url: None,
+        organization: "acme".to_owned().try_into().unwrap(),
+        encryption_key: [1; 32],
+        github: GitHubUrls::default(),
+    };
+    AppState::new(database, settings)
+}
 
 /// A backend whose database does not exist, for tests that never reach it.
 fn without_database() -> Router {
@@ -16,7 +27,7 @@ fn without_database() -> Router {
         .acquire_timeout(Duration::from_millis(200))
         .connect_lazy("postgres://127.0.0.1:1/none")
         .unwrap();
-    app(AppState { database })
+    app(state(database))
 }
 
 async fn send(app: Router, method: &str, path: &str, body: Option<(&str, String)>) -> Response {
@@ -33,7 +44,7 @@ async fn json_of(response: Response) -> Value {
 }
 
 #[tokio::test]
-async fn nobody_is_signed_in_yet() {
+async fn nobody_is_signed_in_without_a_cookie() {
     let response = send(without_database(), "GET", "/api/v1/session", None).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()["cache-control"], "no-store");
@@ -45,7 +56,6 @@ async fn planned_routes_say_that_they_are_not_implemented() {
     let sha = "a".repeat(40);
     let json = |value: Value| Some(("application/json", value.to_string()));
     for (method, path, body) in [
-        ("DELETE", "/session", None),
         ("GET", "/repos?search=web", None),
         ("GET", "/repos/acme/web/runs?status=timed_out&workflowId=3", None),
         ("GET", "/approvals?state=requested&state=approved&repo=acme/web&canApprove=true", None),
@@ -146,6 +156,6 @@ async fn health_reports_a_missing_database() {
 /// Uses the development stack's database. `.cargo/config.toml` says where it is.
 #[sqlx::test]
 async fn health_is_fine_with_a_database(database: PgPool) {
-    let response = send(app(AppState { database }), "GET", "/health", None).await;
+    let response = send(app(state(database)), "GET", "/health", None).await;
     assert_eq!(response.status(), StatusCode::OK);
 }

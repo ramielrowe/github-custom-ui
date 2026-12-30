@@ -1,6 +1,7 @@
 use super::common::Person;
-use crate::error::{ApiError, ApiResult};
-use axum::{Json, http::StatusCode};
+use crate::{AppState, auth::cookies, error::ApiResult, sessions, sessions::SignedIn};
+use axum::{Json, extract::State, http::StatusCode};
+use axum_extra::extract::CookieJar;
 use serde::Serialize;
 use utoipa::ToSchema;
 
@@ -43,12 +44,26 @@ pub enum Session {
 
 /// Who is signed in.
 #[utoipa::path(get, path = "/session", responses((status = 200, body = Session)))]
-pub async fn get_session() -> Json<Session> {
-    Json(Session::SignedOut)
+pub async fn get_session(
+    State(state): State<AppState>,
+    jar: CookieJar,
+) -> ApiResult<Json<Session>> {
+    let Some(signed_in) = SignedIn::find(&state, &jar).await? else {
+        return Ok(Json(Session::SignedOut));
+    };
+    Ok(Json(Session::SignedIn {
+        person: signed_in.person,
+        organization: state.settings.organization.to_string(),
+        disabled_actions: Vec::new(),
+    }))
 }
 
 /// Sign out.
 #[utoipa::path(delete, path = "/session", responses((status = 204)))]
-pub async fn sign_out() -> ApiResult<StatusCode> {
-    Err(ApiError::not_implemented())
+pub async fn sign_out(
+    State(state): State<AppState>,
+    jar: CookieJar,
+) -> ApiResult<(CookieJar, StatusCode)> {
+    sessions::end(&state, &jar).await?;
+    Ok((cookies::remove_session(&state, jar), StatusCode::NO_CONTENT))
 }

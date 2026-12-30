@@ -32,7 +32,7 @@ pub enum ErrorCode {
 }
 
 impl ErrorCode {
-    fn status(self) -> StatusCode {
+    pub fn status(self) -> StatusCode {
         match self {
             Self::InvalidRequest => StatusCode::BAD_REQUEST,
             Self::NotSignedIn => StatusCode::UNAUTHORIZED,
@@ -79,6 +79,10 @@ impl ApiError {
         Self::new(ErrorCode::Internal, "Something went wrong")
     }
 
+    pub fn not_signed_in() -> Self {
+        Self::new(ErrorCode::NotSignedIn, "You are not signed in")
+    }
+
     pub fn not_implemented() -> Self {
         Self::new(ErrorCode::NotImplemented, "The backend does not support this yet")
     }
@@ -87,6 +91,12 @@ impl ApiError {
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         (self.code.status(), Json(ErrorResponse { error: self })).into_response()
+    }
+}
+
+impl From<sqlx::Error> for ApiError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::internal(error)
     }
 }
 
