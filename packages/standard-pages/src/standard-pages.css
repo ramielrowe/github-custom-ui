@@ -63,6 +63,10 @@
     gap: 0.5rem;
   }
 
+  .std-person {
+    vertical-align: top;
+  }
+
   .std-person img {
     border-radius: 50%;
   }

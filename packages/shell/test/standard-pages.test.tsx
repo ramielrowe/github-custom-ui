@@ -64,6 +64,12 @@ const form: WorkflowForm = {
     },
     { name: "note", description: null, required: false, field: { type: "string", default: null } },
     { name: "title", description: null, required: false, field: { type: "string", default: "None" } },
+    {
+      name: "size",
+      description: null,
+      required: false,
+      field: { type: "number", default: 12345678901234567000 },
+    },
     { name: "copies", description: null, required: false, field: { type: "number", default: 2 } },
     {
       name: "region",
@@ -301,7 +307,7 @@ test("a workflow starts with what the person filled in, and leads to the new run
   await click("Start on main");
 
   await waitFor(() => expect(window.location.pathname).toBe("/repos/acme/web/runs/7"));
-  // `note` and `target` have no default and were left empty. `title` was cleared on purpose.
+  // `size` keeps its default. `note` and `target` have no default and were left empty. `title` was cleared on purpose.
   expect(await asked("POST /repos/acme/web/workflows/3/dispatch")[0]?.json()).toEqual({
     ref: "main",
     inputs: { version: "v2", title: "", copies: "3", region: "eu", dry_run: false },
@@ -371,11 +377,15 @@ test("an environment leads to its deployments, and they lead to their run and si
 test("every job of a large run is there", async () => {
   openStandard("/repos/acme/web/runs/7", {
     "GET /repos/acme/web/runs/7/jobs": ({ url }) =>
-      new URL(url).searchParams.has("cursor")
-        ? page(deployJob)
-        : Response.json({ items: [job], nextCursor: "next" }),
+      ({
+        null: Response.json({ items: [job], nextCursor: "2" }),
+        2: Response.json({ items: [{ ...job, id: 73, name: "lint" }], nextCursor: "3" }),
+        3: page(deployJob),
+      })[String(new URL(url).searchParams.get("cursor"))] ?? failure("invalid_request", 400),
   });
   expect(await screen.findByRole("button", { name: /^deploy/ })).toBeTruthy();
+  // The failed one comes last, and is still the one to show.
+  expect(await screen.findByRole("heading", { name: "deploy" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
 });
 

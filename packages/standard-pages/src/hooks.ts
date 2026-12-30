@@ -24,9 +24,11 @@ export function useNow(active: boolean, milliseconds: number): number {
 export function useAll<T>(list: LoadedList<T>): LoadedList<T> {
   const next = useEffectEvent(list.loadMore);
   const more = list.hasMore && !list.isLoadingMore && !list.error;
+  // `data` is here because a quick answer can arrive without `more` ever being seen as false.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: see above
   useEffect(() => {
     if (more) next();
-  }, [more]);
+  }, [more, list.data]);
   return list;
 }
 

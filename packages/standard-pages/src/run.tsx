@@ -128,7 +128,7 @@ function RunView({ run, latest, refetch }: RunViewProps) {
           <Jobs
             key={run.attempt}
             jobs={items}
-            hasMore={jobs.hasMore}
+            isComplete={!jobs.hasMore || jobs.error !== null}
             selected={job}
             onSelect={(job) => change({ job })}
           >
@@ -190,10 +190,16 @@ function Cancel({ run: { repo, id } }: { run: Run }) {
   );
 }
 
+const mostInteresting = (jobs: Job[]): Job | undefined =>
+  jobs.find(({ conclusion }) => conclusion === "failure") ??
+  jobs.find(hasFailed) ??
+  jobs.find(({ state }) => state === "running") ??
+  jobs[0];
+
 interface JobsProps {
   jobs: Job[];
-  /** The rest of the list is still on its way. */
-  hasMore: boolean;
+  /** False while the rest of the list is still on its way. */
+  isComplete: boolean;
   selected: number | undefined;
   onSelect: (jobId: number) => void;
   /** Buttons for the job that is shown. */
@@ -201,20 +207,14 @@ interface JobsProps {
 }
 
 /** The list of jobs, beside the details of one of them. */
-function Jobs({ jobs, hasMore, selected, onSelect, children }: JobsProps) {
-  // Until the person picks one, it is the one that they most likely want to see. It stays the same one when
-  // the jobs move on, so that nothing changes under the eyes of the reader.
-  const [first] = useState(
-    () =>
-      (
-        jobs.find(({ conclusion }) => conclusion === "failure") ??
-        jobs.find(hasFailed) ??
-        jobs.find(({ state }) => state === "running") ??
-        jobs[0]
-      )?.id,
-  );
-  const picked = jobs.find(({ id }) => id === selected);
-  const job = picked ?? (selected !== undefined && hasMore ? undefined : jobs.find(({ id }) => id === first));
+function Jobs({ jobs, isComplete, selected, onSelect, children }: JobsProps) {
+  // Until the person picks one, it is the one that they most likely want to see. Once the list is complete, it
+  // stays the same one when the jobs move on, so that nothing changes under the eyes of the reader.
+  const [settled, setSettled] = useState<number>();
+  const byId = (wanted: number | undefined) => jobs.find(({ id }) => id === wanted);
+  const first = byId(settled) ?? mostInteresting(jobs);
+  if (isComplete && settled !== first?.id) setSettled(first?.id);
+  const job = byId(selected) ?? (selected === undefined || isComplete ? first : undefined);
   return (
     <div className="std-jobs">
       <nav aria-label="Jobs">
