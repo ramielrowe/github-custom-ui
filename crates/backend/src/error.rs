@@ -15,6 +15,8 @@ use utoipa::ToSchema;
 pub enum ErrorCode {
     InvalidRequest,
     NotSignedIn,
+    /// Someone else has signed in since the page was loaded. Another window can do that.
+    PersonChanged,
     /// GitHub refused, because this person or the app lacks access.
     Forbidden,
     /// The operator switched this action off.
@@ -32,13 +34,13 @@ pub enum ErrorCode {
 }
 
 impl ErrorCode {
-    fn status(self) -> StatusCode {
+    pub fn status(self) -> StatusCode {
         match self {
             Self::InvalidRequest => StatusCode::BAD_REQUEST,
             Self::NotSignedIn => StatusCode::UNAUTHORIZED,
             Self::Forbidden | Self::ActionDisabled => StatusCode::FORBIDDEN,
             Self::NotFound => StatusCode::NOT_FOUND,
-            Self::Conflict => StatusCode::CONFLICT,
+            Self::Conflict | Self::PersonChanged => StatusCode::CONFLICT,
             Self::RateLimited => StatusCode::TOO_MANY_REQUESTS,
             Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
             Self::NotImplemented => StatusCode::NOT_IMPLEMENTED,
@@ -53,7 +55,7 @@ pub struct ErrorResponse {
     pub error: ErrorDetail,
 }
 
-#[derive(Debug, thiserror::Error, Serialize, ToSchema)]
+#[derive(Clone, Debug, thiserror::Error, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 #[error("{message}")]
 pub struct ErrorDetail {
@@ -79,6 +81,10 @@ impl ApiError {
         Self::new(ErrorCode::Internal, "Something went wrong")
     }
 
+    pub fn not_signed_in() -> Self {
+        Self::new(ErrorCode::NotSignedIn, "You are not signed in")
+    }
+
     pub fn not_implemented() -> Self {
         Self::new(ErrorCode::NotImplemented, "The backend does not support this yet")
     }
@@ -87,6 +93,12 @@ impl ApiError {
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         (self.code.status(), Json(ErrorResponse { error: self })).into_response()
+    }
+}
+
+impl From<sqlx::Error> for ApiError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::internal(error)
     }
 }
 

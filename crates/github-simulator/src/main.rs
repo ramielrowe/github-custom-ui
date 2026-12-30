@@ -2,7 +2,7 @@
 
 use anyhow::Context;
 use github_simulator::{RepoInput, Role, Simulator, Urls};
-use std::{env, time::Duration};
+use std::{env, fs, time::Duration};
 use tokio::net::TcpListener;
 
 const CI: &str = "name: CI
@@ -57,6 +57,12 @@ async fn main() -> anyhow::Result<()> {
     let listener = TcpListener::bind(("0.0.0.0", port)).await.context("the port is in use")?;
     let github = Simulator::serve("acme", listener, Urls::new(&base, &for_programs));
     add_example(&github);
+    // The backend's database remembers the app and who is signed in, so a restart must not lose them.
+    let saved_apps = env::var("STATE_FILE").ok();
+    if let Some(saved) = saved_apps.as_ref().and_then(|path| fs::read_to_string(path).ok()) {
+        github.restore_apps(&saved).context("STATE_FILE is damaged, so delete it")?;
+    }
+    let mut last_saved = String::new();
     tracing::info!("simulated GitHub at {base}");
 
     // Runs that people start should get somewhere.
@@ -65,6 +71,13 @@ async fn main() -> anyhow::Result<()> {
         ticks.tick().await;
         for run in github.active_runs() {
             github.advance(run);
+        }
+        let apps = github.save_apps();
+        if let Some(path) = saved_apps.as_ref().filter(|_| apps != last_saved) {
+            // Renamed, so that a restart cannot leave half a file.
+            let new = format!("{path}.new");
+            fs::write(&new, &apps).and_then(|()| fs::rename(new, path)).context("STATE_FILE")?;
+            last_saved = apps;
         }
     }
 }

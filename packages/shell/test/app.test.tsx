@@ -238,6 +238,21 @@ test("asks to sign in again when the session has ended", async () => {
   expect(await screen.findByText("You are not signed in.")).toBeTruthy();
 });
 
+test("the page changes when the backend says that someone else is signed in", async () => {
+  let person = alice;
+  const { asked } = open("/", [standard], {
+    "GET /session": () => Response.json({ ...signedIn, person }),
+    "GET /repos": (request) => {
+      // Bob signed in from a window that did not tell this one.
+      person = { ...alice, id: 2, login: "bob" };
+      return request.headers.get("x-custom-ui-person") === "2" ? page(web) : failure("person_changed", 409);
+    },
+  });
+  expect(await screen.findByText("bob")).toBeTruthy();
+  await screen.findByRole("link", { name: "acme/web" });
+  expect(asked("GET /repos").map(({ headers }) => headers.get("x-custom-ui-person"))).toEqual(["1", "2"]);
+});
+
 test("a list grows by its next part, with the same filters", async () => {
   const Runs = () => {
     const runs = useRuns(web, { branch: "main" });

@@ -10,6 +10,8 @@ pub struct State {
     pub rate_limit: u64,
     pub clock_offset: TimeDelta,
     pub users: BTreeMap<String, User>,
+    /// By login, and whether each has accepted the invitation.
+    pub members: BTreeMap<String, bool>,
     /// Team slug to logins, and whether each has accepted the invitation.
     pub teams: BTreeMap<String, BTreeMap<String, bool>>,
     pub repos: BTreeMap<String, Repo>,
@@ -36,6 +38,7 @@ impl State {
             rate_limit: 5000,
             clock_offset: TimeDelta::zero(),
             users: BTreeMap::new(),
+            members: BTreeMap::new(),
             teams: BTreeMap::new(),
             repos: BTreeMap::new(),
             runs: BTreeMap::new(),
@@ -54,6 +57,11 @@ impl State {
     pub fn new_id(&mut self) -> u64 {
         self.next_id += 1;
         self.next_id
+    }
+
+    /// Leaves out IDs that were given out before a restart.
+    pub fn skip_ids(&mut self, to: u64) {
+        self.next_id = self.next_id.max(to);
     }
 
     pub fn now(&self) -> DateTime<Utc> {
@@ -303,7 +311,7 @@ pub enum Level {
 }
 
 /// A registered GitHub App.
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct App {
     pub id: u64,
     pub slug: String,
@@ -334,14 +342,14 @@ impl App {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Webhook {
     pub url: String,
     pub secret: String,
     pub active: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Installation {
     pub id: u64,
     /// Repo names, or none for every repo.
@@ -349,7 +357,7 @@ pub struct Installation {
 }
 
 /// A person's sign-in to an app.
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Grant {
     pub app: u64,
     pub login: String,

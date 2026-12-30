@@ -93,7 +93,7 @@ To try the sample plugin, run:
 CUSTOM_UI_CONFIG=examples/release-board/custom-ui.json docker compose up --watch
 ```
 
-The backend cannot sign people in yet, so for now this shows only the sign-in page. The tests in
+The backend can sign people in, but it does not have any data yet. The tests in
 `packages/shell/test/app.test.tsx` show the sample plugin with a pretend backend.
 
 A plugin can do anything in the app that the person viewing the page can do, so review it like any other

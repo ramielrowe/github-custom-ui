@@ -13,12 +13,37 @@ pub struct RepoInput<'a> {
     pub files: &'a [(&'a str, &'a str)],
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Membership {
+    None,
+    Invited,
+    Active,
+}
+
 impl Simulator {
     /// Adds a member of the organization.
     pub fn add_user(&self, login: &str) {
         self.with(|state| {
             let id = state.new_id();
             state.users.insert(login.to_owned(), User { id, login: login.to_owned() });
+            state.members.insert(login.to_owned(), true);
+        });
+    }
+
+    /// Changes whether a person is in the organization. An invited one is not a member until they
+    /// accept. Someone who is not in it loses their teams, but keeps the access to repos that they
+    /// have as an outside collaborator.
+    pub fn set_membership(&self, login: &str, membership: Membership) {
+        self.with(|state| {
+            let login = state.user(login).login.clone();
+            if membership == Membership::None {
+                state.teams.values_mut().for_each(|team| {
+                    team.remove(&login);
+                });
+                state.members.remove(&login);
+            } else {
+                state.members.insert(login, membership == Membership::Active);
+            }
         });
     }
 

@@ -1,27 +1,73 @@
 //! The backend. It signs people in, keeps their GitHub tokens, and serves the API that plugins use.
 
+mod access;
 pub mod api;
+mod auth;
 pub mod config;
 pub mod error;
 mod extract;
+mod flights;
+pub mod github;
+pub mod github_app;
 mod health;
+pub mod sessions;
+mod vault;
 
-use axum::{Router, routing::get};
-use sqlx::PgPool;
+use auth::SignInLimit;
+use axum::{Router, extract::Request, routing::get};
+use config::Settings;
+use github::GitHub;
+use sessions::{AccessChecks, Refreshes};
+use sqlx::{PgPool, migrate::Migrator};
+use std::sync::Arc;
 use tower_http::trace::TraceLayer;
+use vault::Vault;
+
+/// Brings the database up to date. Several copies of the backend can run it at once.
+pub static MIGRATIONS: Migrator = sqlx::migrate!();
 
 pub const API_BASE_PATH: &str = "/api/v1";
 
 #[derive(Clone)]
 pub struct AppState {
     pub database: PgPool,
+    pub settings: Arc<Settings>,
+    pub github: GitHub,
+    vault: Vault,
+    pub refreshes: Refreshes,
+    access_checks: AccessChecks,
+    sign_ins: SignInLimit,
+}
+
+impl AppState {
+    pub fn new(database: PgPool, settings: Settings) -> Self {
+        Self {
+            database,
+            github: GitHub::new(settings.github.clone()),
+            vault: Vault::new(&settings.encryption_key),
+            settings: Arc::new(settings),
+            refreshes: Refreshes::default(),
+            access_checks: AccessChecks::default(),
+            sign_ins: SignInLimit::default(),
+        }
+    }
+
+    /// The operator finds this in the log. It proves that they are the operator.
+    pub fn setup_link(&self) -> String {
+        let code = auth::setup_code(&self.settings);
+        format!("{}auth/setup?setupCode={code}", self.settings.public_url)
+    }
 }
 
 pub fn app(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health::health))
         .nest(API_BASE_PATH, api::router())
+        .nest("/auth", auth::router(&state))
         .fallback(api::no_route)
-        .layer(TraceLayer::new_for_http())
+        // Without the query, because it can hold a sign-in code.
+        .layer(TraceLayer::new_for_http().make_span_with(|request: &Request| {
+            tracing::debug_span!("request", method = %request.method(), path = request.uri().path())
+        }))
         .with_state(state)
 }

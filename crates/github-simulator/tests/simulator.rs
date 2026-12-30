@@ -1,7 +1,7 @@
 use axum::{Router, body::Bytes, extract::State, http::HeaderMap, routing::post};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::TimeDelta;
-use github_simulator::{App, AppInput, RepoInput, Role, Simulator};
+use github_simulator::{App, AppInput, Membership, RepoInput, Role, Simulator};
 use hmac::{Hmac, KeyInit, Mac};
 use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation, jwk::JwkSet};
 use reqwest::{Client, Method, Response, StatusCode, redirect::Policy};
@@ -770,6 +770,33 @@ async fn team_membership_and_files_can_be_read() {
 }
 
 #[tokio::test]
+async fn people_can_read_their_own_membership() {
+    let github = github().await;
+    github.set_team("approvers", &["bob"]);
+    let app = installed_app(&github, "http://127.0.0.1:1/");
+    let bob = Person::new(&github, &app, "bob");
+    let own = "/user/memberships/orgs/acme";
+    let membership = bob.get(own).await;
+    assert_eq!(membership["state"], "active");
+    assert_eq!(membership["user"]["login"], "bob");
+    assert_eq!(membership["organization"]["login"], "acme");
+    let other = "/user/memberships/orgs/other";
+    assert_eq!(bob.status(Method::GET, other, Value::Null).await, 404);
+
+    github.set_membership("bob", Membership::Invited);
+    assert_eq!(bob.get(own).await["state"], "pending");
+    github.set_membership("bob", Membership::None);
+    assert_eq!(bob.status(Method::GET, own, Value::Null).await, 404);
+    // Someone who leaves the organization leaves its teams too.
+    let alice = Person::new(&github, &app, "alice");
+    let team = "/orgs/acme/teams/approvers/memberships/bob";
+    assert_eq!(alice.status(Method::GET, team, Value::Null).await, 404);
+
+    github.uninstall(app.id, "alice");
+    assert_eq!(alice.status(Method::GET, own, Value::Null).await, 403);
+}
+
+#[tokio::test]
 async fn unsupported_requests_are_easy_to_notice() {
     let github = github().await;
     let app = installed_app(&github, "http://127.0.0.1:1/");
@@ -845,4 +872,24 @@ async fn webhooks_do_not_follow_redirects() {
     github.webhooks_sent().await;
     assert_eq!(receiver.events().len(), 1);
     assert_eq!(github.deliveries()[0].status_code, 307);
+}
+
+#[tokio::test]
+async fn apps_and_sign_ins_survive_a_restart() {
+    let before = github().await;
+    let app = installed_app(&before, "http://127.0.0.1:1/");
+    let token = before.sign_in(app.id, "alice").access_token;
+
+    let after = github().await;
+    after.restore_apps(&before.save_apps()).unwrap();
+    let alice = Person { github: after.clone(), token };
+    assert_eq!(alice.get("/user/installations").await["total_count"], 1);
+    let tokens = after.sign_in(app.id, "bob");
+    let bob = Person { github: after.clone(), token: tokens.access_token };
+    assert_eq!(bob.get("/user").await["login"], "bob");
+    let jwt = app_token(&after, &app, 60);
+    let url = format!("{}/app", after.urls().api);
+    let response = client().get(url).bearer_auth(jwt).send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_ne!(after.add_app(AppInput::for_tests(CALLBACK, "http://127.0.0.1:1/")).id, app.id);
 }

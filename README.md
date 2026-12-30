@@ -4,8 +4,8 @@ GitHub Custom UI will be a web page for your GitHub Actions, deployments and env
 it yourself, and shape it to fit your team. People will sign in with their own GitHub account. Teams can
 add their own pages.
 
-The project is still young. Today you can start it, and you can write your own pages. You can't sign in
-yet, so for now you will only see the sign-in page.
+The project is still young. Today you can start it, sign in, and write your own pages. The standard pages
+for runs and deployments are not there yet.
 
 ## Try it
 
@@ -15,13 +15,78 @@ You need Docker, with Docker Compose. Open a terminal in this folder and run:
 docker compose up --watch
 ```
 
-The first start takes a few minutes. When it is ready, open <http://localhost:5173>.
+The first start takes a few minutes. When it is ready, the log shows a link that starts the setup. Open it,
+and follow the steps. You register an app, install it, and then sign in.
 
 You don't need a GitHub account for this. The project comes with a small stand-in for GitHub, and it runs
-on your own computer. The page does not use it yet.
+on your own computer. It lets you sign in as Alice, Bob or Carol, without a password.
 
 You can leave everything running while you work. When you change the web page, you see the result at once.
 When you change the server, it restarts by itself. That can take a moment.
+
+## Try it with the real GitHub
+
+For this you need a GitHub organization, and you need to be one of its owners.
+
+First, make a secret key. This command prints one:
+
+```sh
+openssl rand -base64 32
+```
+
+Next, create a file called `.env` in this folder. Put in the name of your organization and your key:
+
+```sh
+GITHUB_ORG=your-organization
+ENCRYPTION_KEY=your-key
+```
+
+Then start everything with this command:
+
+```sh
+docker compose -f compose.yaml -f compose.github.yaml up --watch
+```
+
+Open the setup link from the log, and follow the steps. GitHub creates an app that belongs to your
+organization. Only you decide which repos it can see.
+
+When you are done, you can remove everything again. Delete the app on GitHub, and then run:
+
+```sh
+docker compose -f compose.yaml -f compose.github.yaml down --volumes
+```
+
+## Settings for the server
+
+The server reads its settings from environment variables. The commands above already set them for you. You
+only need this list when you host it yourself.
+
+- `PUBLIC_URL` is the address that people open, like `https://ci.example.com`.
+- `GITHUB_ORG` is the name of your GitHub organization.
+- `GITHUB_TEAM` is optional. Set it to let in only the members of one team. Use the short name from the
+  address of the team's page on GitHub.
+- `ENCRYPTION_KEY` protects what the server stores. Keep it safe, and keep it apart from the database.
+- `DATABASE_URL` is the address of your PostgreSQL database.
+- `WEBHOOK_URL` is where GitHub sends its updates. You can usually leave it out.
+- `PORT` is the port that the server listens on. It is 4000 if you leave it out.
+
+Only members of your organization can sign in. If you set `GITHUB_TEAM`, only members of that team can.
+People in the teams below it count too. Someone who leaves loses their access here after about ten minutes.
+If GitHub is down, it can take up to an hour.
+
+Did you rename the team on GitHub? Then please change `GITHUB_TEAM` too.
+
+GitHub remembers `PUBLIC_URL` and `WEBHOOK_URL` from the setup. If you change one of them later, please
+change it in the settings of your app on GitHub too.
+
+If you lose the key, you have to do the setup again. Delete the app on GitHub, set a new key, and run the
+server once with the word `forget-app`. In the setup for the real GitHub, the command is:
+
+```sh
+docker compose -f compose.yaml -f compose.github.yaml run --rm backend cargo run -p backend forget-app
+```
+
+After that, start the server as usual, and open the setup link from the log.
 
 ## Find your way around
 

@@ -49,4 +49,27 @@ anything it does not support, so extend it rather than work around it. It is a m
 security depends on also has to be tried on the real one.
 
 In the development stack it listens on <http://localhost:4010>, with an example organization called `acme`.
-The backend does not use it yet.
+It keeps apps and sign-ins in `STATE_FILE`, because the backend's database remembers them too.
+
+## Signing in
+
+- To act as the signed-in person, take a `SignedIn` argument in the handler and call GitHub with its `get`
+  or `send`. They refresh the token when needed. Never read tokens from the database yourself.
+- Only active members of the organization get in, or of the team in `GITHUB_TEAM`. `access.rs` checks that before
+  anything about a person is saved. `SignedIn` checks again every ten minutes, and gives up an hour after the
+  last good check if GitHub does not answer. The team is known only by its slug.
+- All windows of a browser share one session. So the SDK sends the ID of the person that it shows, and
+  `SignedIn` refuses the request if someone else is signed in. Every handler that changes something has to
+  take `SignedIn`.
+- GitHub accepts a refresh token once. `sessions.rs` locks for that, within one copy of the backend and between
+  several. Don't hold a database connection during other calls to GitHub.
+- `get` follows redirects within the API. `send` gives them back, for example for log downloads.
+- No token, code or key goes to the browser, the log or an error message. Types that hold one have no `Debug`.
+- The backend serves the pages under `/auth` itself. `/auth/sign-in?returnTo=/path` starts a sign-in.
+- Without a registered app, the backend logs the setup link when it starts. The code in it comes from
+  `ENCRYPTION_KEY`.
+
+## Database
+
+Migrations in `crates/backend/migrations` run when the backend starts. Never change one that is on `main`.
+Tests that need the tables use `#[sqlx::test(migrator = "backend::MIGRATIONS")]`.

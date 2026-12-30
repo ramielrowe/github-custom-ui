@@ -68,7 +68,7 @@ export function SdkProvider({ api, registry, loading, failed, signedOut, childre
     const { person, organization, disabledActions } = session;
     return (
       <SessionContext value={{ person, organization, disabledActions, signOut }}>
-        <PersonData key={person.id} api={api} onSignedOut={checkAgain}>
+        <PersonData key={person.id} api={api} personId={person.id} onPersonGone={checkAgain}>
           {children}
         </PersonData>
       </SessionContext>
@@ -78,11 +78,17 @@ export function SdkProvider({ api, registry, loading, failed, signedOut, childre
 }
 
 /** Holds the data of one person. It goes away with them, so the next person never sees it. */
-function PersonData(props: { api: ApiClient; onSignedOut: () => void; children: ReactNode }) {
-  const { api, onSignedOut, children } = props;
+function PersonData(props: {
+  api: ApiClient;
+  personId: number;
+  onPersonGone: () => void;
+  children: ReactNode;
+}) {
+  const { personId, onPersonGone, children } = props;
+  const [api] = useState(() => props.api.as(personId));
   const [queries] = useState(() => {
     const onError = (error: unknown) => {
-      if (isCode(error, "not_signed_in")) onSignedOut();
+      if (isCode(error, "not_signed_in", "person_changed")) onPersonGone();
     };
     return new QueryClient({
       queryCache: new QueryCache({ onError }),

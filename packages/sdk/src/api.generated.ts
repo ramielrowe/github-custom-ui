@@ -590,7 +590,7 @@ export interface components {
             url: components["schemas"]["Link"];
         };
         /** @enum {string} */
-        ErrorCode: "invalid_request" | "not_signed_in" | "forbidden" | "action_disabled" | "not_found" | "conflict" | "rate_limited" | "internal" | "not_implemented" | "github_unavailable";
+        ErrorCode: "invalid_request" | "not_signed_in" | "person_changed" | "forbidden" | "action_disabled" | "not_found" | "conflict" | "rate_limited" | "internal" | "not_implemented" | "github_unavailable";
         ErrorDetail: {
             code: components["schemas"]["ErrorCode"];
             /** @description Safe to show to the person. */

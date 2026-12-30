@@ -92,6 +92,37 @@ impl Simulator {
         })
     }
 
+    /// How many sign-ins still work, to any app.
+    pub fn sign_in_count(&self) -> usize {
+        self.with(|state| state.grants.len())
+    }
+
+    /// Gives the apps and sign-ins as text, so that another simulator can go on with them.
+    pub fn save_apps(&self) -> String {
+        self.with(|state| {
+            let saved = json!({ "apps": state.apps, "grants": state.grants });
+            serde_json::to_string(&saved).expect("plain data")
+        })
+    }
+
+    /// Goes on with what [`Self::save_apps`] gave.
+    pub fn restore_apps(&self, saved: &str) -> serde_json::Result<()> {
+        #[derive(Deserialize)]
+        struct Saved {
+            apps: BTreeMap<u64, App>,
+            grants: Vec<Grant>,
+        }
+        let saved: Saved = serde_json::from_str(saved)?;
+        self.with(|state| {
+            let installations = saved.apps.values().filter_map(|app| app.installation.as_ref());
+            let ids = installations.map(|each| each.id).chain(saved.apps.keys().copied());
+            state.skip_ids(ids.max().unwrap_or(0));
+            state.apps = saved.apps;
+            state.grants = saved.grants;
+        });
+        Ok(())
+    }
+
     /// Acts out a person removing the app from their GitHub account. Their tokens stop working.
     pub fn revoke_authorization(&self, app: u64, login: &str) {
         self.with(|state| {
