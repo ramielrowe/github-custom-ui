@@ -1,13 +1,16 @@
 use super::{
     approvals::ApprovalPolicy,
     common::{Link, Page, PageQuery, Person, RepoRef, Sha},
+    repo_api::RepoApi,
 };
 use crate::{
-    error::{ApiError, ApiResult},
+    error::ApiResult,
     extract::{Path, Query},
+    sessions::{Account, SignedIn},
 };
 use axum::Json;
 use chrono::{DateTime, Utc};
+use futures_util::future::try_join_all;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
@@ -63,6 +66,101 @@ pub struct DeploymentQuery {
     pub sha: Option<Sha>,
 }
 
+/// Each deployment on a page needs its own request, and all of them run at the same time.
+const PAGE_SIZE: u32 = 20;
+
+#[derive(Deserialize)]
+struct GitHubDeployment {
+    id: u64,
+    environment: String,
+    r#ref: String,
+    sha: Sha,
+    description: Option<String>,
+    creator: Option<Account>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+}
+
+#[derive(Deserialize)]
+struct Status {
+    state: String,
+    environment_url: Option<String>,
+    log_url: Option<String>,
+    target_url: Option<String>,
+    created_at: DateTime<Utc>,
+}
+
+impl DeploymentState {
+    fn from_github(state: &str) -> Self {
+        match state {
+            "pending" | "queued" | "waiting" => Self::Pending,
+            "in_progress" => Self::Running,
+            "success" => Self::Success,
+            "failure" | "error" => Self::Failure,
+            "inactive" => Self::Inactive,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+impl Status {
+    /// Actions links the status to its job, and GitHub names the run nowhere else.
+    fn run_id(&self) -> Option<u64> {
+        let link =
+            [&self.log_url, &self.target_url].into_iter().flatten().find(|url| !url.is_empty());
+        let (_, rest) = link?.split_once("/actions/runs/")?;
+        rest.split(['/', '?', '#']).next()?.parse().ok()
+    }
+}
+
+impl GitHubDeployment {
+    /// Asks for the newest status, because the deployment itself does not say how it went.
+    async fn complete(self, api: &RepoApi) -> ApiResult<Deployment> {
+        let statuses: Vec<Status> =
+            api.get(&format!("/deployments/{}/statuses?per_page=1", self.id)).await?;
+        let status = statuses.first();
+        Ok(Deployment {
+            id: self.id,
+            repo: api.repo.clone(),
+            environment: self.environment,
+            r#ref: self.r#ref,
+            sha: self.sha,
+            description: self.description.filter(|text| !text.is_empty()),
+            state: status.map_or(DeploymentState::Pending, |status| {
+                DeploymentState::from_github(&status.state)
+            }),
+            created_by: Person::from_github(self.creator),
+            created_at: self.created_at,
+            updated_at: status.map_or(self.updated_at, |status| status.created_at),
+            run_id: status.and_then(Status::run_id),
+            environment_url: status
+                .and_then(|status| status.environment_url.as_deref())
+                .and_then(Link::new),
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct GitHubEnvironment {
+    name: String,
+    html_url: String,
+}
+
+impl GitHubEnvironment {
+    async fn complete(self, api: &RepoApi) -> ApiResult<Option<Environment>> {
+        let filters = [("environment", Some(&*self.name))];
+        let convert = |list: Vec<GitHubDeployment>| list;
+        let latest = api.list("/deployments", &filters, 1, None, convert).await?;
+        let latest_deployment = match latest.items.into_iter().next() {
+            Some(deployment) => Some(deployment.complete(api).await?),
+            None => None,
+        };
+        let Some(url) = Link::new(&self.html_url) else { return Ok(None) };
+        let repo = api.repo.clone();
+        Ok(Some(Environment { repo, name: self.name, latest_deployment, approval: None, url }))
+    }
+}
+
 #[utoipa::path(
     get,
     path = "/repos/{owner}/{name}/environments",
@@ -70,10 +168,20 @@ pub struct DeploymentQuery {
     responses((status = 200, body = Page<Environment>))
 )]
 pub async fn list_environments(
-    _path: Path<RepoRef>,
-    _query: Query<PageQuery>,
+    person: SignedIn,
+    Path(path): Path<RepoRef>,
+    Query(input): Query<PageQuery>,
 ) -> ApiResult<Json<Page<Environment>>> {
-    Err(ApiError::not_implemented())
+    #[derive(Deserialize)]
+    struct Environments {
+        environments: Vec<GitHubEnvironment>,
+    }
+    let api = RepoApi::new(person, path.owner, path.name)?;
+    let convert = |list: Environments| list.environments;
+    let page = api.list("/environments", &[], PAGE_SIZE, input.cursor.as_deref(), convert).await?;
+    let items = try_join_all(page.items.into_iter().map(|each| each.complete(&api))).await?;
+    let items = items.into_iter().flatten().collect();
+    Ok(Json(Page { items, next_cursor: page.next_cursor }))
 }
 
 /// List deployments, newest first.
@@ -84,8 +192,37 @@ pub async fn list_environments(
     responses((status = 200, body = Page<Deployment>))
 )]
 pub async fn list_deployments(
-    _path: Path<RepoRef>,
-    _query: Query<DeploymentQuery>,
+    person: SignedIn,
+    Path(path): Path<RepoRef>,
+    Query(input): Query<DeploymentQuery>,
 ) -> ApiResult<Json<Page<Deployment>>> {
-    Err(ApiError::not_implemented())
+    let api = RepoApi::new(person, path.owner, path.name)?;
+    let filters = [("environment", input.environment.as_deref()), ("sha", input.sha.as_deref())];
+    let convert = |list: Vec<GitHubDeployment>| list;
+    let page =
+        api.list("/deployments", &filters, PAGE_SIZE, input.cursor.as_deref(), convert).await?;
+    let items = try_join_all(page.items.into_iter().map(|each| each.complete(&api))).await?;
+    Ok(Json(Page { items, next_cursor: page.next_cursor }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_run_comes_from_the_link_of_the_status() {
+        let run_id = |log: &str, target: &str| {
+            let status = json!({
+                "state": "success", "created_at": "2026-12-30T12:00:00Z",
+                "environment_url": null, "log_url": log, "target_url": target,
+            });
+            serde_json::from_value::<Status>(status).unwrap().run_id()
+        };
+        let run = "https://github.com/acme/web/actions/runs/12";
+        assert_eq!(run_id(&format!("{run}/job/34"), ""), Some(12));
+        assert_eq!(run_id("", run), Some(12));
+        assert_eq!(run_id("https://example.com/deploys/12", ""), None);
+        assert_eq!(run_id("", ""), None);
+    }
 }

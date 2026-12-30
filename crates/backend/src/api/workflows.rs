@@ -1,10 +1,27 @@
-use super::common::{Link, Name, Page, PageQuery, Permission, RepoRef};
+use super::{
+    common::{Link, Name, Page, PageQuery, Permission, RepoRef},
+    repo_api::{RepoApi, encode, query},
+    repos::{Access, read_repo},
+    runs::change,
+    session::ActionName,
+};
 use crate::{
-    error::{ApiError, ApiResult},
+    audit,
+    error::{ApiResult, ErrorCode},
     extract::{self, Path, Query},
+    github::GitHubError,
+    sessions::SignedIn,
+    workflow_file,
 };
 use axum::{Json, http::StatusCode};
+use base64::{
+    Engine,
+    alphabet::STANDARD,
+    engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig},
+};
+use reqwest::Method;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use std::collections::BTreeMap;
 use utoipa::{IntoParams, ToSchema};
 
@@ -92,10 +109,48 @@ pub enum InputValue {
     Flag(bool),
 }
 
+impl InputValue {
+    /// GitHub passes every value on as text.
+    fn into_text(self) -> String {
+        match self {
+            Self::Text(text) => text,
+            Self::Number(number) => number.to_string(),
+            Self::Flag(flag) => flag.to_string(),
+        }
+    }
+}
+
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Dispatched {
     pub run_id: u64,
+}
+
+#[derive(Deserialize)]
+struct GitHubWorkflow {
+    id: u64,
+    name: String,
+    path: String,
+    state: String,
+    html_url: String,
+}
+
+impl GitHubWorkflow {
+    /// GitHub has several states for a workflow that is switched off.
+    fn is_enabled(&self) -> bool {
+        self.state == "active"
+    }
+
+    fn convert(self, repo: &RepoRef) -> Option<Workflow> {
+        Some(Workflow {
+            enabled: self.is_enabled(),
+            id: self.id,
+            repo: repo.clone(),
+            name: self.name,
+            path: self.path,
+            url: Link::new(&self.html_url)?,
+        })
+    }
 }
 
 #[utoipa::path(
@@ -105,10 +160,44 @@ pub struct Dispatched {
     responses((status = 200, body = Page<Workflow>))
 )]
 pub async fn list_workflows(
-    _path: Path<RepoRef>,
-    _query: Query<PageQuery>,
+    person: SignedIn,
+    Path(path): Path<RepoRef>,
+    Query(input): Query<PageQuery>,
 ) -> ApiResult<Json<Page<Workflow>>> {
-    Err(ApiError::not_implemented())
+    #[derive(Deserialize)]
+    struct Workflows {
+        workflows: Vec<GitHubWorkflow>,
+    }
+    let api = RepoApi::new(person, path.owner, path.name)?;
+    let convert = |list: Workflows| {
+        let known = list.workflows.into_iter().filter(|workflow| workflow.state != "deleted");
+        known.filter_map(|workflow| workflow.convert(&api.repo)).collect()
+    };
+    let page = api.list("/actions/workflows", &[], 100, input.cursor.as_deref(), convert);
+    Ok(Json(page.await?))
+}
+
+/// Reads a text file at a branch or tag. Gives nothing if either does not exist.
+async fn read_file(api: &RepoApi, path: &str, reference: &str) -> ApiResult<Option<String>> {
+    #[derive(Deserialize)]
+    struct File {
+        /// Empty for a large file.
+        content: String,
+    }
+    let path = path.split('/').map(encode).collect::<Vec<_>>().join("/");
+    let file = format!("/contents/{path}?{}", query(&[("ref", Some(reference))]));
+    let file: File = match api.get(&file).await {
+        Err(error) if error.code == ErrorCode::NotFound => return Ok(None),
+        file => file?,
+    };
+    // GitHub breaks the text into lines.
+    let content: String = file.content.split_whitespace().collect();
+    let config =
+        GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent);
+    let bytes = GeneralPurpose::new(&STANDARD, config)
+        .decode(content)
+        .map_err(|error| GitHubError::Unexpected(error.to_string()))?;
+    Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
 }
 
 /// Describe the form that starts a workflow.
@@ -119,10 +208,35 @@ pub async fn list_workflows(
     responses((status = 200, body = WorkflowForm))
 )]
 pub async fn get_workflow_form(
-    _path: Path<WorkflowPath>,
-    _query: Query<WorkflowFormQuery>,
+    person: SignedIn,
+    Path(path): Path<WorkflowPath>,
+    Query(input): Query<WorkflowFormQuery>,
 ) -> ApiResult<Json<WorkflowForm>> {
-    Err(ApiError::not_implemented())
+    let api = RepoApi::new(person, path.owner, path.name)?;
+    let address = format!("/actions/workflows/{}", path.workflow_id);
+    let (repo, workflow) = tokio::try_join!(read_repo(&api), api.get::<GitHubWorkflow>(&address))?;
+    let reference = input.r#ref.unwrap_or(repo.default_branch);
+
+    let (inputs, problem) = match read_file(&api, &workflow.path, &reference).await? {
+        None => (Vec::new(), Some(format!("{reference} does not have this workflow"))),
+        Some(text) => match workflow_file::inputs(&text) {
+            Ok(inputs) => (inputs, None),
+            Err(problem) => (Vec::new(), Some(problem.to_string())),
+        },
+    };
+    let switched_off = &api.person.state.settings.disabled_actions;
+    let reason = if switched_off.contains(&ActionName::WorkflowDispatch) {
+        Some("Starting workflows is switched off here".into())
+    } else if repo.archived {
+        Some("This repo is archived".into())
+    } else if repo.access < Access::Write {
+        Some("You need write access to this repo".into())
+    } else if !workflow.is_enabled() {
+        Some("This workflow is disabled".into())
+    } else {
+        problem
+    };
+    Ok(Json(WorkflowForm { r#ref: reference, can_start: Permission::unless(reason), inputs }))
 }
 
 /// Start a workflow.
@@ -134,10 +248,33 @@ pub async fn get_workflow_form(
     responses((status = 200, body = Dispatched))
 )]
 pub async fn dispatch_workflow(
-    _path: Path<WorkflowPath>,
-    _body: extract::Json<DispatchBody>,
+    person: SignedIn,
+    Path(path): Path<WorkflowPath>,
+    extract::Json(body): extract::Json<DispatchBody>,
 ) -> ApiResult<Json<Dispatched>> {
-    Err(ApiError::not_implemented())
+    #[derive(Deserialize)]
+    struct Started {
+        workflow_run_id: u64,
+    }
+    let api = RepoApi::new(person, path.owner, path.name)?;
+    let details = json!({
+        "workflowId": path.workflow_id,
+        "ref": &body.r#ref,
+        // Without the values, because someone could type a password into the wrong field.
+        "inputs": body.inputs.keys().collect::<Vec<_>>(),
+    });
+    let inputs: BTreeMap<_, _> =
+        body.inputs.into_iter().map(|(name, value)| (name, value.into_text())).collect();
+    let request = json!({ "ref": body.r#ref, "inputs": inputs });
+
+    let repo = api.clone();
+    let work = async move {
+        let address = format!("/actions/workflows/{}/dispatches", path.workflow_id);
+        let response = api.send(Method::POST, &address, Some(&request)).await?;
+        let started: Started = response.json().await.map_err(GitHubError::from)?;
+        Ok(Dispatched { run_id: started.workflow_run_id })
+    };
+    Ok(Json(audit::change(&repo, ActionName::WorkflowDispatch, details, work).await?))
 }
 
 #[utoipa::path(
@@ -146,8 +283,11 @@ pub async fn dispatch_workflow(
     params(WorkflowPath),
     responses((status = 204))
 )]
-pub async fn enable_workflow(_path: Path<WorkflowPath>) -> ApiResult<StatusCode> {
-    Err(ApiError::not_implemented())
+pub async fn enable_workflow(
+    person: SignedIn,
+    Path(path): Path<WorkflowPath>,
+) -> ApiResult<StatusCode> {
+    set_enabled(person, path, ActionName::WorkflowEnable, "enable").await
 }
 
 #[utoipa::path(
@@ -156,6 +296,20 @@ pub async fn enable_workflow(_path: Path<WorkflowPath>) -> ApiResult<StatusCode>
     params(WorkflowPath),
     responses((status = 204))
 )]
-pub async fn disable_workflow(_path: Path<WorkflowPath>) -> ApiResult<StatusCode> {
-    Err(ApiError::not_implemented())
+pub async fn disable_workflow(
+    person: SignedIn,
+    Path(path): Path<WorkflowPath>,
+) -> ApiResult<StatusCode> {
+    set_enabled(person, path, ActionName::WorkflowDisable, "disable").await
+}
+
+async fn set_enabled(
+    person: SignedIn,
+    path: WorkflowPath,
+    action: ActionName,
+    how: &str,
+) -> ApiResult<StatusCode> {
+    let api = RepoApi::new(person, path.owner, path.name)?;
+    let address = format!("/actions/workflows/{}/{how}", path.workflow_id);
+    change(api, action, json!({ "workflowId": path.workflow_id }), Method::PUT, address).await
 }

@@ -262,6 +262,8 @@ pub struct Job {
     pub started_at: DateTime<Utc>,
     pub completed_at: Option<DateTime<Utc>>,
     pub steps: Vec<Step>,
+    /// GitHub deletes logs after a while, and people can do it too.
+    pub log_deleted: bool,
 }
 
 #[derive(Clone, Debug)]

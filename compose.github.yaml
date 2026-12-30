@@ -6,6 +6,7 @@ services:
       GITHUB_ORG: ${GITHUB_ORG:?Set it in the file .env, as the README says}
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:?Set it in the file .env, as the README says}
       GITHUB_TEAM: ${GITHUB_TEAM:-}
+      DISABLED_ACTIONS: ${DISABLED_ACTIONS:-}
       # GitHub sends webhooks only to a public address. Without one, it sends none.
       WEBHOOK_URL: ${WEBHOOK_URL:-}
       SIMULATED_GITHUB_URL: ""

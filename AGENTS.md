@@ -75,6 +75,17 @@ It keeps apps and sign-ins in `STATE_FILE`, because the backend's database remem
 - Without a registered app, the backend logs the setup link when it starts. The code in it comes from
   `ENCRYPTION_KEY`.
 
+## Data and actions
+
+- Handlers about a repo go through `RepoApi`, which refuses repos outside the organization.
+- Every change goes through `audit::change`. It checks `DISABLED_ACTIONS` and writes to `audit_log`, also when
+  GitHub refuses. Its details must not hold what people typed, because that could be secret.
+- `SignedIn::get` always asks GitHub, with an ETag. An answer that did not change is free of the person's rate
+  limit. The copies in `answers.rs` belong to one session.
+- `/github` reads only the paths in `ALLOWED` in `api/github.rs`. Add none that answer with a file, a redirect
+  or a token.
+- Cursors are GitHub's page numbers.
+
 ## Database
 
 Migrations in `crates/backend/migrations` run when the backend starts. Never change one that is on `main`.

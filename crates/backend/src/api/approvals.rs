@@ -7,6 +7,7 @@ use super::common::{FullName, Link, Page, Permission, Person, RepoRef, Sha};
 use crate::{
     error::{ApiError, ApiResult},
     extract::{self, Path, Query},
+    sessions::SignedIn,
 };
 use axum::Json;
 use chrono::{DateTime, Utc};
@@ -165,12 +166,18 @@ pub struct CancelApprovalBody {
 
 /// List approvals across repos, newest first.
 #[utoipa::path(get, path = "/approvals", params(ApprovalQuery), responses((status = 200, body = Page<Approval>)))]
-pub async fn list_approvals(_query: Query<ApprovalQuery>) -> ApiResult<Json<Page<Approval>>> {
+pub async fn list_approvals(
+    _person: SignedIn,
+    _query: Query<ApprovalQuery>,
+) -> ApiResult<Json<Page<Approval>>> {
     Err(ApiError::not_implemented())
 }
 
 #[utoipa::path(get, path = "/approvals/{approvalId}", params(ApprovalPath), responses((status = 200, body = Approval)))]
-pub async fn get_approval(_path: Path<ApprovalPath>) -> ApiResult<Json<Approval>> {
+pub async fn get_approval(
+    _person: SignedIn,
+    _path: Path<ApprovalPath>,
+) -> ApiResult<Json<Approval>> {
     Err(ApiError::not_implemented())
 }
 
@@ -183,6 +190,7 @@ pub async fn get_approval(_path: Path<ApprovalPath>) -> ApiResult<Json<Approval>
     responses((status = 200, body = Approval))
 )]
 pub async fn request_approval(
+    _person: SignedIn,
     _path: Path<RepoRef>,
     _body: extract::Json<RequestApprovalBody>,
 ) -> ApiResult<Json<Approval>> {
@@ -198,6 +206,7 @@ pub async fn request_approval(
     responses((status = 200, body = Approval))
 )]
 pub async fn approve(
+    _person: SignedIn,
     _path: Path<ApprovalPath>,
     _body: extract::Json<DecideApprovalBody>,
 ) -> ApiResult<Json<Approval>> {
@@ -212,6 +221,7 @@ pub async fn approve(
     responses((status = 200, body = Approval))
 )]
 pub async fn reject(
+    _person: SignedIn,
     _path: Path<ApprovalPath>,
     _body: extract::Json<DecideApprovalBody>,
 ) -> ApiResult<Json<Approval>> {
@@ -227,6 +237,7 @@ pub async fn reject(
     responses((status = 200, body = Approval))
 )]
 pub async fn cancel_approval(
+    _person: SignedIn,
     _path: Path<ApprovalPath>,
     _body: extract::Json<CancelApprovalBody>,
 ) -> ApiResult<Json<Approval>> {

@@ -72,6 +72,9 @@ only need this list when you host it yourself.
   `packages/shell/dist`. Only people who are signed in can load the files in it.
   If you leave this out, the server shows no web page. The commands above leave it out, because they start
   the web page on its own.
+- `DISABLED_ACTIONS` is optional. It switches off things that people can do here. For example,
+  `run.cancel,workflow.disable` means that nobody can cancel a run or disable a workflow. The other names
+  are `run.rerun`, `workflow.dispatch` and `workflow.enable`.
 - `PORT` is the port that the server listens on. It is 4000 if you leave it out.
 
 Only members of your organization can sign in. If you set `GITHUB_TEAM`, only members of that team can.
@@ -79,6 +82,10 @@ People in the teams below it count too. Someone who leaves loses their access he
 If GitHub is down, it can take up to an hour.
 
 Did you rename the team on GitHub? Then please change `GITHUB_TEAM` too.
+
+The server keeps a record of every change that people make with it. You find it in the database, in the
+table `audit_log`. It says who did what, when, and how it ended. It does not keep the values that people
+type into the form for a workflow, only the names of the fields.
 
 GitHub remembers `PUBLIC_URL` and `WEBHOOK_URL` from the setup. If you change one of them later, please
 change it in the settings of your app on GitHub too.

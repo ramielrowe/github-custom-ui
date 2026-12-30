@@ -111,7 +111,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List the repos that this person can see and the app is installed on. */
+        /**
+         * List the repos that this person can see and the app is installed on. A part can have no items and
+         *     still not be the last one, when `search` is given.
+         */
         get: operations["list_repos"];
         put?: never;
         post?: never;
@@ -608,7 +611,10 @@ export interface components {
         /** @description A repo, written as `owner/name`. */
         FullName: string;
         GitHubData: {
-            /** @description GitHub's answer, unchanged. */
+            /**
+             * @description GitHub's answer. Only `download_url` and `temp_clone_token` are null, because they can hold a
+             *     token.
+             */
             data: unknown;
             /** @description The `path` of the next page, when GitHub says there is one. */
             nextPath: string | null;
@@ -680,49 +686,49 @@ export interface components {
         Link: string;
         /** @description The name of an owner or a repo. It is safe to put in a GitHub address. */
         Name: string;
-        /** @description One part of a list. */
+        /** @description One part of a list. If the list changes in the meantime, an item can also be in the next part. */
         Page_Approval: {
             items: components["schemas"]["Approval"][];
             /** @description Pass it as `cursor` to get the next part. Null at the end. Its content has no meaning to callers. */
             nextCursor: string | null;
         };
-        /** @description One part of a list. */
+        /** @description One part of a list. If the list changes in the meantime, an item can also be in the next part. */
         Page_Artifact: {
             items: components["schemas"]["Artifact"][];
             /** @description Pass it as `cursor` to get the next part. Null at the end. Its content has no meaning to callers. */
             nextCursor: string | null;
         };
-        /** @description One part of a list. */
+        /** @description One part of a list. If the list changes in the meantime, an item can also be in the next part. */
         Page_Deployment: {
             items: components["schemas"]["Deployment"][];
             /** @description Pass it as `cursor` to get the next part. Null at the end. Its content has no meaning to callers. */
             nextCursor: string | null;
         };
-        /** @description One part of a list. */
+        /** @description One part of a list. If the list changes in the meantime, an item can also be in the next part. */
         Page_Environment: {
             items: components["schemas"]["Environment"][];
             /** @description Pass it as `cursor` to get the next part. Null at the end. Its content has no meaning to callers. */
             nextCursor: string | null;
         };
-        /** @description One part of a list. */
+        /** @description One part of a list. If the list changes in the meantime, an item can also be in the next part. */
         Page_Job: {
             items: components["schemas"]["Job"][];
             /** @description Pass it as `cursor` to get the next part. Null at the end. Its content has no meaning to callers. */
             nextCursor: string | null;
         };
-        /** @description One part of a list. */
+        /** @description One part of a list. If the list changes in the meantime, an item can also be in the next part. */
         Page_Repo: {
             items: components["schemas"]["Repo"][];
             /** @description Pass it as `cursor` to get the next part. Null at the end. Its content has no meaning to callers. */
             nextCursor: string | null;
         };
-        /** @description One part of a list. */
+        /** @description One part of a list. If the list changes in the meantime, an item can also be in the next part. */
         Page_Run: {
             items: components["schemas"]["Run"][];
             /** @description Pass it as `cursor` to get the next part. Null at the end. Its content has no meaning to callers. */
             nextCursor: string | null;
         };
-        /** @description One part of a list. */
+        /** @description One part of a list. If the list changes in the meantime, an item can also be in the next part. */
         Page_Workflow: {
             items: components["schemas"]["Workflow"][];
             /** @description Pass it as `cursor` to get the next part. Null at the end. Its content has no meaning to callers. */
