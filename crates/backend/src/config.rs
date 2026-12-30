@@ -1,7 +1,8 @@
-use crate::{api::common::Name, github::GitHubUrls};
+use crate::{api::common::Name, frontend::Frontend, github::GitHubUrls};
 use anyhow::{Context, anyhow, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use sqlx::postgres::PgConnectOptions;
+use std::path::Path;
 use url::Url;
 
 /// Has no `Debug`, because that would print secrets.
@@ -24,6 +25,8 @@ pub struct Settings {
     pub team: Option<Name>,
     pub encryption_key: [u8; 32],
     pub github: GitHubUrls,
+    /// The built frontend, or none if something else serves it, like in development.
+    pub frontend: Option<Frontend>,
 }
 
 impl Config {
@@ -96,6 +99,9 @@ impl Settings {
                 }
                 None => GitHubUrls::default(),
             },
+            frontend: get("FRONTEND_DIR")
+                .map(|folder| Frontend::open(Path::new(&folder)))
+                .transpose()?,
         })
     }
 }
@@ -144,6 +150,7 @@ mod tests {
             ),
             ("GITHUB_TEAM", "hunter/2", "GITHUB_TEAM is not the short name of a team"),
             ("GITHUB_ORG", "hunter/2", "GITHUB_ORG is not the name of an organization"),
+            ("FRONTEND_DIR", "/hunter2", "FRONTEND_DIR has no index.html"),
             (
                 "ENCRYPTION_KEY",
                 "aHVudGVyMg==",

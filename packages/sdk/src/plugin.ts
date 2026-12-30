@@ -17,8 +17,6 @@ export interface Replaceables {
   /** The frame around every page. `children` is the page. */
   layout: { children: ReactNode };
   "page.home": PageProps<"/">;
-  /** What signed-out people see. Link to `signInUrl` with a normal `<a>`. */
-  "page.sign-in": { signInUrl: string };
   "run-status": { state: RunState; conclusion: Conclusion | null };
 }
 

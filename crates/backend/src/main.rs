@@ -39,6 +39,12 @@ async fn main() -> anyhow::Result<()> {
         Some(_) => anyhow::bail!("the commands are `openapi` and `forget-app`"),
     }
 
+    if config.settings.frontend.is_none() {
+        info!(
+            "FRONTEND_DIR is not set, so there is no web page here. Set it to the built frontend, \
+             except in development"
+        );
+    }
     let state = AppState::new(database, config.settings);
     match GitHubApp::load(&state).await? {
         Some(app) => app.check_organization(&state).await?,

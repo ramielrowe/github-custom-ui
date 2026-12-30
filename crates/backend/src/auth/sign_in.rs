@@ -1,6 +1,6 @@
 use super::{
     cookies,
-    pages::{Problem, organization_settings},
+    pages::{Problem, layout, organization_settings},
     trips::{self, Trip},
 };
 use crate::{
@@ -10,9 +10,13 @@ use crate::{
     extract::Query,
     github::{Auth, TokenError, Tokens},
     github_app::GitHubApp,
-    sessions::{self, Account},
+    sessions::{self, Account, SignedIn},
 };
-use axum::{extract::State, http::StatusCode, response::Redirect};
+use axum::{
+    extract::State,
+    http::{StatusCode, Uri},
+    response::{Html, Redirect},
+};
 use axum_extra::extract::CookieJar;
 use maud::html;
 use serde::Deserialize;
@@ -28,6 +32,35 @@ use url::Url;
 pub struct StartQuery {
     /// The page to open after signing in.
     return_to: Option<String>,
+}
+
+fn with_return_to(address: &str, page: &str) -> String {
+    let query =
+        url::form_urlencoded::Serializer::new(String::new()).append_pair("returnTo", page).finish();
+    format!("{address}?{query}")
+}
+
+/// The address of the page for people who are not signed in, and who wanted to open `wanted`.
+pub fn signed_out_page(wanted: &Uri) -> String {
+    with_return_to("/auth/signed-out", wanted.path_and_query().map_or("/", |page| page.as_str()))
+}
+
+/// The only page that people see without signing in. It tells nothing about the frontend.
+pub async fn signed_out(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    query: Query<StartQuery>,
+) -> Result<Result<Redirect, Html<String>>, Problem> {
+    let return_to = local_page(&state.settings.public_url, query.0.return_to.as_deref());
+    if SignedIn::find(&state, &jar).await?.is_some() {
+        return Ok(Ok(Redirect::to(&return_to)));
+    }
+    let sign_in = with_return_to("/auth/sign-in", &return_to);
+    let content = html! {
+        p { "You are not signed in." }
+        p { a.button href=(sign_in) { "Sign in with GitHub" } }
+    };
+    Ok(Err(layout("Sign in", content)))
 }
 
 /// Sends the browser to GitHub.

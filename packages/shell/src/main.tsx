@@ -7,7 +7,15 @@ import "./shell.css";
 
 function start(): ReactNode {
   try {
-    return <App api={createClient()} registry={createRegistry(plugins)} />;
+    const registry = createRegistry(plugins);
+    // It replaces this page, so that the back button does not lead to it.
+    return (
+      <App
+        api={createClient()}
+        registry={registry}
+        leaveFor={(address) => window.location.replace(address)}
+      />
+    );
   } catch (error) {
     console.error(error);
     return <p role="alert">The plugins do not fit together. {(error as Error).message}.</p>;

@@ -18,6 +18,7 @@ fn state(database: PgPool) -> AppState {
         team: None,
         encryption_key: [1; 32],
         github: GitHubUrls::default(),
+        frontend: None,
     };
     AppState::new(database, settings)
 }

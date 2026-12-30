@@ -12,6 +12,7 @@ use backend::{
     AppState, app,
     config::Settings,
     error::ErrorCode,
+    frontend::Frontend,
     github::GitHubUrls,
     github_app::{GitHubApp, Registration},
     sessions::SignedIn,
@@ -24,6 +25,9 @@ use serde_json::{Value, json};
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use std::{
     collections::BTreeMap,
+    fs,
+    os::unix::fs::symlink,
+    path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -57,6 +61,7 @@ fn settings(github: &Simulator) -> Settings {
         team: None,
         encryption_key: [1; 32],
         github: GitHubUrls::simulated(&url, &url),
+        frontend: None,
     }
 }
 
@@ -1070,4 +1075,156 @@ async fn a_page_that_shows_someone_else_is_refused(database: PgPool) {
             Err(code) => assert!(String::from_utf8_lossy(&body).contains(code), "{method} {code}"),
         }
     }
+}
+
+/// A built frontend with a plugin, in a folder of its own.
+fn frontend() -> Frontend {
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
+    let count = COUNT.fetch_add(1, Ordering::Relaxed);
+    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("frontend-{count}"));
+    fs::create_dir_all(folder.join("assets")).unwrap();
+    fs::write(folder.join("index.html"), "<p>the page with acme-plugin</p>").unwrap();
+    fs::write(folder.join("assets/acme-plugin.js"), "acmePlugin()").unwrap();
+    Frontend::open(&folder).unwrap()
+}
+
+/// What the backend answers itself, also when the frontend has a page for everything else.
+async fn expect_other_answers(browser: &mut Browser) {
+    let missing = ["/api/missing", "/webhooks/missing", "/auth/missing", "/health/missing"];
+    let missing = missing.map(|path| ("GET", path));
+    for (method, path) in missing.into_iter().chain([("POST", "/"), ("DELETE", "/assets/x.js")]) {
+        let page = browser.send(method, path).await;
+        assert_eq!(page.status, StatusCode::NOT_FOUND, "{method} {path}");
+        assert_eq!(page.json()["error"]["code"], "not_found");
+    }
+}
+
+/// What someone without a session gets for the frontend's addresses, whether they exist or not.
+async fn expect_nothing_from_frontend(browser: &mut Browser) {
+    for path in [
+        "/",
+        "/index.html",
+        "/assets/acme-plugin.js",
+        "/assets/missing.js",
+        "/%61ssets/acme-plugin.js",
+        "//assets/acme-plugin.js",
+        "/auth/../index.html",
+        "/releases?tab=1",
+    ] {
+        for method in ["GET", "HEAD"] {
+            let page = browser.send(method, path).await;
+            if path.starts_with("/auth/") {
+                assert_eq!(page.status, StatusCode::NOT_FOUND);
+            } else {
+                let return_to: String =
+                    url::form_urlencoded::byte_serialize(path.as_bytes()).collect();
+                assert_eq!(page.location(), format!("/auth/signed-out?returnTo={return_to}"));
+                assert_eq!(page.text, "");
+                assert_eq!(page.headers["cache-control"], "no-store");
+                assert!(!page.headers.contains_key("last-modified"));
+            }
+            assert!(!page.text.contains("lugin"), "{}", page.text);
+        }
+    }
+    expect_other_answers(browser).await;
+}
+
+#[sqlx::test(migrator = "backend::MIGRATIONS")]
+async fn only_signed_in_people_get_the_frontend(database: PgPool) {
+    let github = github().await;
+    registered(&github, &database).await;
+    let settings = Settings { frontend: Some(frontend()), ..settings(&github) };
+    let state = AppState::new(database.clone(), settings);
+    let mut browser = Browser::new(&state);
+
+    expect_nothing_from_frontend(&mut browser).await;
+    let signed_out = browser.get("/auth/signed-out?returnTo=%2Freleases%3Ftab%3D1").await;
+    assert_eq!(signed_out.status, StatusCode::OK);
+    assert!(signed_out.text.contains("href=\"/auth/sign-in?returnTo=%2Freleases%3Ftab%3D1\""));
+    assert!(!signed_out.text.contains("lugin"));
+    assert_eq!(signed_out.headers["cache-control"], "no-store");
+    let elsewhere = browser.get("/auth/signed-out?returnTo=%2F%2Fevil.example").await;
+    assert!(elsewhere.text.contains("href=\"/auth/sign-in?returnTo=%2F\""));
+
+    // Eve has a GitHub account, but cannot see the organization.
+    let refused = browser.sign_in("eve", "/auth/sign-in").await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    expect_nothing_from_frontend(&mut browser).await;
+
+    browser.sign_in("alice", "/auth/sign-in").await;
+    for path in ["/", "/index.html", "/releases?tab=1", "/authors", "/releases/v1.js", "//assets"] {
+        let page = browser.get(path).await;
+        assert_eq!(
+            (page.status, &*page.text),
+            (StatusCode::OK, "<p>the page with acme-plugin</p>")
+        );
+        assert_eq!(page.headers["cache-control"], "no-store");
+        assert_eq!(page.headers["content-security-policy"], "frame-ancestors 'none'");
+        assert_eq!(page.headers["cross-origin-resource-policy"], "same-origin");
+    }
+    let script = browser.get("/assets/acme-plugin.js").await;
+    assert_eq!((script.status, &*script.text), (StatusCode::OK, "acmePlugin()"));
+    assert_eq!(script.headers["content-type"], "text/javascript");
+    assert_eq!(script.headers["cache-control"], "no-store");
+    assert_eq!(browser.get("/assets/missing.js").await.status, StatusCode::NOT_FOUND);
+    assert_eq!(browser.get("/assets").await.status, StatusCode::OK);
+    let head = browser.send("HEAD", "/").await;
+    assert_eq!((head.status, &*head.text), (StatusCode::OK, ""));
+    expect_other_answers(&mut browser).await;
+    assert_eq!(browser.get("/auth/signed-out?returnTo=%2Fx").await.location(), "/x");
+
+    // The cookie can live on in another program after signing out.
+    let old = browser.cookies.clone();
+    browser.send("DELETE", "/api/v1/session").await;
+    expect_nothing_from_frontend(&mut browser).await;
+    browser.cookies = old;
+    expect_nothing_from_frontend(&mut browser).await;
+
+    // Bob leaves the organization, and the last check of that is no longer recent.
+    browser.sign_in("bob", "/auth/sign-in").await;
+    assert_eq!(browser.get("/assets/acme-plugin.js").await.status, StatusCode::OK);
+    github.set_membership("bob", Membership::None);
+    age_checks(&database, "11 minutes").await;
+    expect_nothing_from_frontend(&mut browser).await;
+}
+
+#[sqlx::test(migrator = "backend::MIGRATIONS")]
+async fn nobody_gets_the_frontend_when_sessions_cannot_be_checked(database: PgPool) {
+    let github = github().await;
+    registered(&github, &database).await;
+    let settings = Settings { frontend: Some(frontend()), ..settings(&github) };
+    let state = AppState::new(database.clone(), settings);
+    let mut browser = Browser::new(&state);
+    browser.sign_in("alice", "/auth/sign-in").await;
+    assert_eq!(browser.get("/").await.status, StatusCode::OK);
+
+    sqlx::query("alter table sessions rename to gone").execute(&database).await.unwrap();
+    for path in ["/", "/assets/acme-plugin.js", "/auth/signed-out"] {
+        let page = browser.get(path).await;
+        assert_eq!(page.status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(!page.text.contains("lugin"));
+    }
+}
+
+#[sqlx::test(migrator = "backend::MIGRATIONS")]
+async fn a_new_frontend_can_be_published_by_switching_a_link(database: PgPool) {
+    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("frontend-link");
+    let _ = fs::remove_dir_all(&folder);
+    let link = folder.join("current");
+    let publish = |version: &str| {
+        fs::create_dir_all(folder.join(version)).unwrap();
+        fs::write(folder.join(version).join("index.html"), version).unwrap();
+        let _ = fs::remove_file(&link);
+        symlink(folder.join(version), &link).unwrap();
+    };
+    publish("first");
+
+    let github = github().await;
+    registered(&github, &database).await;
+    let settings = Settings { frontend: Some(Frontend::open(&link).unwrap()), ..settings(&github) };
+    let mut browser = Browser::new(&AppState::new(database, settings));
+    browser.sign_in("alice", "/auth/sign-in").await;
+    assert_eq!(browser.get("/").await.text, "first");
+    publish("second");
+    assert_eq!(browser.get("/").await.text, "second");
 }

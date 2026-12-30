@@ -58,7 +58,7 @@ docker compose -f compose.yaml -f compose.github.yaml down --volumes
 
 ## Settings for the server
 
-The server reads its settings from environment variables. The commands above already set them for you. You
+The server reads its settings from environment variables. The commands above already set what they need. You
 only need this list when you host it yourself.
 
 - `PUBLIC_URL` is the address that people open, like `https://ci.example.com`.
@@ -68,6 +68,10 @@ only need this list when you host it yourself.
 - `ENCRYPTION_KEY` protects what the server stores. Keep it safe, and keep it apart from the database.
 - `DATABASE_URL` is the address of your PostgreSQL database.
 - `WEBHOOK_URL` is where GitHub sends its updates. You can usually leave it out.
+- `FRONTEND_DIR` is the folder with the finished web page. You make it with `npm run build`, and find it in
+  `packages/shell/dist`. Only people who are signed in can load the files in it.
+  If you leave this out, the server shows no web page. The commands above leave it out, because they start
+  the web page on its own.
 - `PORT` is the port that the server listens on. It is 4000 if you leave it out.
 
 Only members of your organization can sign in. If you set `GITHUB_TEAM`, only members of that team can.

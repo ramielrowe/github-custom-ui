@@ -2,13 +2,13 @@
 //! HTML from the backend, so they work before anything else does.
 
 pub mod cookies;
-mod pages;
+pub mod pages;
 mod setup;
 mod sign_in;
 mod trips;
 
 pub use setup::setup_code;
-pub use sign_in::SignInLimit;
+pub use sign_in::{SignInLimit, signed_out_page};
 
 use crate::AppState;
 use axum::{
@@ -30,6 +30,7 @@ pub fn router(state: &AppState) -> Router<AppState> {
     let policy = HeaderValue::from_str(&policy).expect("addresses are plain text");
     Router::new()
         .route("/sign-in", get(sign_in::start))
+        .route("/signed-out", get(sign_in::signed_out))
         .route("/callback", get(sign_in::callback))
         .route("/setup", get(setup::page))
         .route("/setup/created", get(setup::created))

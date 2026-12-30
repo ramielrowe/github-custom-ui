@@ -81,12 +81,14 @@ function open(address: string, plugins: Plugin[], answers: Backend = {}) {
     const name = `${request.method} ${new URL(request.url).pathname.replace("/api/v1", "")}`;
     return backend[name]?.(request) ?? failure("not_implemented", 501);
   });
-  render(<App api={api} registry={createRegistry(plugins)} />);
+  const left: string[] = [];
+  const leaveFor = (address: string) => left.push(address);
+  render(<App api={api} registry={createRegistry(plugins)} leaveFor={leaveFor} />);
   const asked = (name: string) =>
     requests.filter(
       ({ method, url }) => `${method} ${new URL(url).pathname.replace("/api/v1", "")}` === name,
     );
-  return { asked };
+  return { asked, left };
 }
 
 beforeEach(() => {
@@ -99,12 +101,12 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-test("offers to sign in, and to come back to the same page", async () => {
-  const { asked } = open("/releases?a=b", [standard], {
+test("leaves for the backend's sign-in page, and comes back to the same page", async () => {
+  const { asked, left } = open("/releases?a=b", [standard], {
     "GET /session": () => Response.json({ status: "signed_out" }),
   });
-  const link = await screen.findByRole("link", { name: "Sign in with GitHub" });
-  expect(link.getAttribute("href")).toBe("/auth/sign-in?returnTo=%2Freleases%3Fa%3Db");
+  await screen.findByText("You are signed out.");
+  expect(left).toEqual(["/auth/signed-out?returnTo=%2Freleases%3Fa%3Db"]);
   expect(asked("GET /session")[0]?.headers.has("x-custom-ui")).toBe(true);
   expect(asked("GET /repos")).toEqual([]);
 });
@@ -208,7 +210,7 @@ test("a page that failed works again for another address", async () => {
 
 test("signing out hides the data, and the next person starts without it", async () => {
   let session: object = signedIn;
-  const { asked } = open("/", [standard], {
+  const { asked, left } = open("/", [standard], {
     "GET /session": () => Response.json(session),
     "DELETE /session": () => new Response(null, { status: 204 }),
     "GET /repos": () => (session === signedIn ? page(web) : new Promise<Response>(() => {})),
@@ -222,8 +224,9 @@ test("signing out hides the data, and the next person starts without it", async 
   expect(screen.queryByRole("link", { name: "acme/web" })).toBeNull();
 
   fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
-  expect(await screen.findByText("You are not signed in.")).toBeTruthy();
+  expect(await screen.findByText("You are signed out.")).toBeTruthy();
   expect(asked("DELETE /session")).toHaveLength(1);
+  expect(left).toEqual(["/auth/signed-out?returnTo=%2F"]);
 });
 
 test("asks to sign in again when the session has ended", async () => {
@@ -235,7 +238,7 @@ test("asks to sign in again when the session has ended", async () => {
       return failure("not_signed_in", 401);
     },
   });
-  expect(await screen.findByText("You are not signed in.")).toBeTruthy();
+  expect(await screen.findByText("You are signed out.")).toBeTruthy();
 });
 
 test("the page changes when the backend says that someone else is signed in", async () => {
@@ -326,12 +329,12 @@ test("each of several actions at once gets its own result", async () => {
   ]);
 });
 
-test("the sign-in link never leads to another site", async () => {
-  open(`${window.location.origin}//evil.example/a`, [standard], {
+test("signing in never leads to another site", async () => {
+  const { left } = open(`${window.location.origin}//evil.example/a`, [standard], {
     "GET /session": () => Response.json({ status: "signed_out" }),
   });
-  const link = await screen.findByRole("link", { name: "Sign in with GitHub" });
-  expect(link.getAttribute("href")).toBe("/auth/sign-in?returnTo=%2Fevil.example%2Fa");
+  await screen.findByText("You are signed out.");
+  expect(left).toEqual(["/auth/signed-out?returnTo=%2Fevil.example%2Fa"]);
 });
 
 test("a request that failed in a hidden tab is sent again when the person returns", async () => {
@@ -376,10 +379,10 @@ test("a check that was on its way does not undo signing out", async () => {
   fireEvent(window, new Event("visibilitychange"));
   await waitFor(() => expect(checks).toBe(2));
   fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
-  await screen.findByText("You are not signed in.");
+  await screen.findByText("You are signed out.");
   answer(Response.json(signedIn));
   await new Promise((resolve) => setTimeout(resolve, 50));
-  expect(screen.getByText("You are not signed in.")).toBeTruthy();
+  expect(screen.getByText("You are signed out.")).toBeTruthy();
 });
 
 test("tabs tell each other who is signed in", async () => {
