@@ -1,0 +1,3 @@
+# The development stack's database, for running the backend and its tests outside a container.
+[env]
+DATABASE_URL = { value = "postgres://postgres:dev@127.0.0.1/postgres", force = false }
