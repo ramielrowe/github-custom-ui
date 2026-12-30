@@ -295,8 +295,12 @@ export class Proof {
     } else if (approval && run.run_attempt > 1) {
       this.#record(repo, "rerun", refusal, detail);
     } else if (approval) {
-      const deployed = run.conclusion === "success" && approval.status === "used";
-      this.#record(repo, "approved", deployed ? "pass" : "fail", `${detail}, for commit ${approval.sha.slice(0, 7)}`);
+      const allowed = approval.status === "used";
+      // Cancelled, or ended before asking, says nothing about the design.
+      const unclear =
+        run.conclusion === "cancelled" || (run.conclusion !== "success" && !allowed && denial === undefined);
+      const deployed = run.conclusion === "success" && allowed;
+      this.#record(repo, "approved", deployed ? "pass" : unclear ? "info" : "fail", `${detail}, for commit ${approval.sha.slice(0, 7)}`);
       const same = run.actor.login === approval.approvedBy;
       this.#record(repo, "identity", same ? "pass" : "fail", `GitHub shows ${run.actor.login} on run ${run.id}`);
     }

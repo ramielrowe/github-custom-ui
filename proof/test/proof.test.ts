@@ -214,7 +214,7 @@ test("an approved run must check in and succeed, and must show the approver", as
   assert.equal(outcome("identity"), "fail");
 });
 
-test("events from a re-run or a replay do not fill gaps", async () => {
+test("events from a re-run do not fill gaps", async () => {
   await approved();
   const run = (run_attempt: number) => ({ workflow_run: { id: 100, run_attempt } });
   const job = (run_attempt: number) => ({ workflow_job: { id: 7, run_id: 100, run_attempt } });
@@ -253,3 +253,31 @@ test("a repo outside the test is refused even with a matching approval", () => {
   assert.equal(proof.approvals.decide(claims, [REPO]).outcome, "deny");
   assert.equal(proof.approvals.decide(claims, ["o/r"]).outcome, "allow");
 });
+
+test("a replayed event does not fill a gap", async () => {
+  await approved();
+  const run = { workflow_run: { id: 100, run_attempt: 1 } };
+  await send("workflow_run", "requested", run);
+  for (const action of ["queued", "in_progress", "completed"]) {
+    await send("workflow_job", action, { workflow_job: { id: 7, run_id: 100, run_attempt: 1 } });
+  }
+  const now = new Date().toISOString();
+  github.deliveries = `[{"id":5,"guid":"late","delivered_at":"${now}","status_code":502}]`;
+  await proof.replayMissed();
+  await proof.onWebhook("workflow_run", "late", { action: "in_progress", repository: { full_name: REPO }, ...run } as never);
+  await finished(100, "success");
+  assert.equal(outcome("webhooks"), undefined);
+});
+
+for (const [conclusion, checkedIn, expected] of [
+  ["cancelled", true, "info"],
+  ["failure", false, "info"],
+  ["failure", true, "fail"],
+] as const) {
+  test(`an approved run that ends in ${conclusion}, ${checkedIn ? "after" : "before"} checking in, gives ${expected}`, async () => {
+    await approved();
+    if (checkedIn) await proof.verifyRun(github.runToken());
+    await finished(100, conclusion);
+    assert.equal(outcome("approved"), expected);
+  });
+}
