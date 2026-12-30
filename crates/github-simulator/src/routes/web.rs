@@ -4,7 +4,9 @@ use super::{Answer, Failure};
 use crate::{
     Simulator,
     apps::{AppInput, permission_for},
-    state::{App, Grant, ManifestCode, SignInCode, State as GitHub, Status, random_hex},
+    state::{
+        App, Conclusion, Grant, ManifestCode, SignInCode, State as GitHub, Status, random_hex,
+    },
 };
 use axum::{
     Form, Json, Router,
@@ -18,7 +20,7 @@ use axum::{
     routing::{get, post},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use chrono::{SecondsFormat, TimeDelta};
+use chrono::{DateTime, TimeDelta, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -31,6 +33,7 @@ pub fn router() -> Router<Simulator> {
         .route("/organizations/{org}/settings/apps/new", post(register_app))
         .route("/apps/{slug}/installations/new", get(install_app))
         .route("/simulated-logs/{job}", get(log_file))
+        .route("/{picture}", get(avatar))
         .route("/oidc/.well-known/jwks", get(oidc_keys))
         .route("/oidc/.well-known/openid-configuration", get(oidc_configuration))
 }
@@ -312,15 +315,43 @@ async fn log_file(
             state.runs.values().flat_map(|run| &run.attempts).flat_map(|attempt| &attempt.jobs);
         let job = jobs.find(|each| each.id == job && each.status == Status::Completed);
         let steps = job.ok_or_else(Failure::not_found)?.steps.iter();
-        Ok(steps
-            .filter_map(|step| {
-                Some(format!(
-                    "{} {}\n",
-                    step.started_at?.to_rfc3339_opts(SecondsFormat::Micros, true),
-                    step.name
-                ))
-            })
-            .collect())
+        let mut log = String::new();
+        for step in steps {
+            let Some(started) = step.started_at else { continue };
+            let mut line = |at: DateTime<Utc>, text: &str| {
+                // GitHub gives seven digits after the seconds.
+                log += &format!("{}0Z {text}\n", at.format("%Y-%m-%dT%H:%M:%S%.6f"));
+            };
+            line(started, &format!("##[group]{}", step.name));
+            line(started, "shell: /usr/bin/bash -e {0}");
+            line(started, "##[endgroup]");
+            if step.conclusion == Some(Conclusion::Failure) {
+                let ended = step.completed_at.unwrap_or(started);
+                line(ended, "##[error]Process completed with exit code 1.");
+            }
+        }
+        Ok(log)
+    })
+}
+
+/// A picture for a person: the first letter of their name, in a color of their own.
+async fn avatar(
+    State(simulator): State<Simulator>,
+    Path(picture): Path<String>,
+) -> Answer<Response> {
+    simulator.with(|state| {
+        let user = picture.strip_suffix(".png").and_then(|login| state.users.get(login));
+        let user = user.ok_or_else(|| Failure::unsupported(&format!("/{picture}")))?;
+        let letter = user.login.chars().next().unwrap_or('?').to_ascii_uppercase();
+        let hue = user.login.bytes().map(u32::from).sum::<u32>() * 47 % 360;
+        let picture = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
+            <rect width="40" height="40" fill="hsl({hue} 45% 45%)"/>
+            <text x="20" y="28" font-family="sans-serif" font-size="22" text-anchor="middle"
+            fill="white">{}</text></svg>"#,
+            escape(&letter.to_string())
+        );
+        Ok(([(CONTENT_TYPE, "image/svg+xml")], picture).into_response())
     })
 }
 

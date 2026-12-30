@@ -1,4 +1,4 @@
-import type { Conclusion, RunState } from "./api.generated.ts";
+import type { Conclusion, DeploymentState, RunState } from "./api.generated.ts";
 import { replaceable } from "./extend.tsx";
 
 const STATES: Record<RunState, string> = {
@@ -24,7 +24,22 @@ const CONCLUSIONS: Record<Conclusion, string> = {
 
 /** The state of a run, a job or a step. */
 export const RunStatus = replaceable("run-status", ({ state, conclusion }) => (
-  <span className="run-status" data-status={conclusion ?? state}>
+  <span className="status" data-status={conclusion ?? state}>
     {conclusion ? CONCLUSIONS[conclusion] : STATES[state]}
+  </span>
+));
+
+const DEPLOYMENT_STATES: Record<DeploymentState, string> = {
+  pending: "Pending",
+  running: "Running",
+  success: "Succeeded",
+  failure: "Failed",
+  inactive: "Replaced",
+  unknown: "Unknown",
+};
+
+export const DeploymentStatus = replaceable("deployment-status", ({ state }) => (
+  <span className="status" data-status={state}>
+    {DEPLOYMENT_STATES[state]}
   </span>
 ));

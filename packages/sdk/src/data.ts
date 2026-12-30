@@ -70,12 +70,20 @@ export function useRuns(repo: RepoRef, filters: RunFilters = {}): LoadedList<Run
   });
 }
 
-export function useRun(repo: RepoRef, runId: number): Loaded<Run> {
+/** One attempt of a run. Without `attempt`, the latest one. */
+export function useRun(
+  repo: RepoRef,
+  runId: number,
+  { attempt }: Optional<{ attempt: number }> = {},
+): Loaded<Run> {
   return useLoaded({
-    key: keys.run(repo, runId),
+    key: [...keys.run(repo, runId), "attempt", attempt ?? "latest"],
     load: (api, signal) =>
       unwrap(
-        api.GET("/repos/{owner}/{name}/runs/{runId}", { params: { path: { ...at(repo), runId } }, signal }),
+        api.GET("/repos/{owner}/{name}/runs/{runId}", {
+          params: { path: { ...at(repo), runId }, query: given({ attempt }) },
+          signal,
+        }),
       ),
   });
 }

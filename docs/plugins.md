@@ -31,8 +31,11 @@ export default definePlugin({
   can replace each part. If your `run-status` shows `<RunStatus>`, it gets the standard one, so you can
   change only some cases.
 
-The names of all slots and parts, with the props that they pass, are in
-[`plugin.ts`](../packages/sdk/src/plugin.ts).
+Every standard page can be replaced, and most have slots. For example, `run.actions` adds a button to the
+page of a run, and `repo.tabs` adds a link beside the tabs of a repo. The names of all slots and parts, with
+the props that they pass, are in [`plugin.ts`](../packages/sdk/src/plugin.ts).
+
+`<RunStatus>` and `<DeploymentStatus>` show a state in the same way as the standard pages.
 
 List `react` and `@github-custom-ui/sdk` as peer dependencies of the package, so that the frontend has one
 copy of each.
@@ -162,7 +165,7 @@ To try the sample plugin, run:
 CUSTOM_UI_CONFIG=examples/release-board/custom-ui.json docker compose up --watch
 ```
 
-The tests in `packages/shell/test/app.test.tsx` show how to test a plugin with a pretend backend.
+The tests in `packages/shell/test` show how to test a plugin with a pretend backend.
 
 A plugin can do anything in the app that the person viewing the page can do, so review it like any other
 production code.

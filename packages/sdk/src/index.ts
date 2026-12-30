@@ -59,4 +59,4 @@ export {
   useChange,
   useLoad,
 } from "./requests.ts";
-export { RunStatus } from "./run-status.tsx";
+export { DeploymentStatus, RunStatus } from "./status.tsx";

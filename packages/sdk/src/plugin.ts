@@ -1,5 +1,6 @@
 import type { ComponentType, ReactNode } from "react";
-import type { Conclusion, RunState } from "./api.generated.ts";
+import type { Conclusion, DeploymentState, RepoRef, Run, RunState } from "./api.generated.ts";
+import type { Environment } from "./data.ts";
 
 /**
  * The places in standard pages that plugins can add to, with the props that each one passes.
@@ -10,6 +11,14 @@ export interface Slots {
   "home.main": object;
   /** In the header, before the signed-in person. */
   "header.end": object;
+  /** After the tabs that every page of a repo has, for example for a link to a page of the plugin. */
+  "repo.tabs": { repo: RepoRef };
+  /** Beside the buttons on the page of a run. `run` is the attempt that the page shows. */
+  "run.actions": { run: Run };
+  /** Below the jobs on the page of a run. */
+  "run.main": { run: Run };
+  /** In each environment on the page with a repo's environments. */
+  environment: { environment: Environment };
 }
 
 /** The parts that a plugin can replace, with the props that each one gets. Plugins can add their own. */
@@ -17,7 +26,15 @@ export interface Replaceables {
   /** The frame around every page. `children` is the page. */
   layout: { children: ReactNode };
   "page.home": PageProps<"/">;
+  "page.runs": PageProps<"/repos/$owner/$name/runs">;
+  "page.run": PageProps<"/repos/$owner/$name/runs/$runId">;
+  "page.workflows": PageProps<"/repos/$owner/$name/workflows">;
+  "page.workflow": PageProps<"/repos/$owner/$name/workflows/$workflowId">;
+  "page.environments": PageProps<"/repos/$owner/$name/environments">;
+  "page.deployments": PageProps<"/repos/$owner/$name/deployments">;
+  /** The state of a run, a job or a step. */
   "run-status": { state: RunState; conclusion: Conclusion | null };
+  "deployment-status": { state: DeploymentState };
 }
 
 type ParamName<Segment extends string> = Segment extends `$${infer Name}` ? Name : never;

@@ -5,10 +5,7 @@ import {
   definePage,
   definePlugin,
   Link,
-  type Plugin,
   params,
-  type Repo,
-  type Run,
   RunStatus,
   useChange,
   useFilters,
@@ -17,7 +14,6 @@ import {
   useSearchParams,
   useStartWorkflow,
 } from "@github-custom-ui/sdk";
-import { createClient, createRegistry } from "@github-custom-ui/sdk/shell";
 import standard from "@github-custom-ui/standard-pages";
 import {
   focusManager,
@@ -26,86 +22,10 @@ import {
   QueryClientProvider,
   useQuery,
 } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
-import { afterEach, beforeEach, expect, expectTypeOf, test, vi } from "vitest";
-import { App } from "../src/app.tsx";
-
-const alice = { id: 1, login: "alice", avatarUrl: "https://avatars.githubusercontent.com/u/1" };
-const signedIn = { status: "signed_in", person: alice, organization: "acme", disabledActions: [] };
-const web: Repo = {
-  id: 1,
-  owner: "acme",
-  name: "web",
-  access: "write",
-  archived: false,
-  defaultBranch: "main",
-  private: true,
-  url: "https://github.com/acme/web",
-};
-const run: Run = {
-  id: 7,
-  repo: { owner: "acme", name: "web" },
-  title: "Deploy",
-  state: "completed",
-  conclusion: "failure",
-  attempt: 1,
-  attemptStartedBy: alice,
-  startedBy: alice,
-  branch: "main",
-  createdAt: "2026-12-30T12:00:00Z",
-  startedAt: "2026-12-30T12:00:00Z",
-  completedAt: "2026-12-30T12:01:00Z",
-  event: "push",
-  number: 1,
-  sha: "0123456789012345678901234567890123456789",
-  url: "https://github.com/acme/web/actions/runs/7",
-  workflowId: 3,
-  workflowName: "Deploy",
-};
-
-const page = (...items: unknown[]) => Response.json({ items, nextCursor: null });
-const failure = (code: string, status: number) =>
-  Response.json({ error: { code, message: `Because of ${code}`, retryAt: null } }, { status });
-
-type Backend = Record<string, (request: Request) => Response | Promise<Response>>;
-
-/** Opens the app at an address. The backend answers by method and path, and records what it was asked. */
-function open(address: string, plugins: Plugin[], answers: Backend = {}) {
-  window.history.replaceState(null, "", address);
-  const backend: Backend = {
-    "GET /session": () => Response.json(signedIn),
-    "GET /repos": () => page(web),
-    "GET /repos/acme/web/runs": () => page(run),
-    "GET /repos/acme/web/deployments": () => page(),
-    ...answers,
-  };
-  const requests: Request[] = [];
-  const api = createClient(async (input) => {
-    const request = input as Request;
-    requests.push(request.clone());
-    const name = `${request.method} ${new URL(request.url).pathname.replace("/api/v1", "")}`;
-    return backend[name]?.(request) ?? failure("not_implemented", 501);
-  });
-  const left: string[] = [];
-  const leaveFor = (address: string) => left.push(address);
-  render(<App api={api} registry={createRegistry(plugins)} leaveFor={leaveFor} />);
-  const asked = (name: string) =>
-    requests.filter(
-      ({ method, url }) => `${method} ${new URL(url).pathname.replace("/api/v1", "")}` === name,
-    );
-  return { asked, left };
-}
-
-beforeEach(() => {
-  window.scrollTo = () => {};
-});
-afterEach(() => {
-  focusManager.setFocused(undefined);
-  onlineManager.setOnline(true);
-  cleanup();
-  vi.restoreAllMocks();
-});
+import { expect, expectTypeOf, test, vi } from "vitest";
+import { alice, failure, open, page, run, signedIn, web } from "./open.tsx";
 
 test("leaves for the backend's sign-in page, and comes back to the same page", async () => {
   const { asked, left } = open("/releases?a=b", [standard], {
@@ -124,8 +44,10 @@ test("says when the backend fails", async () => {
 
 test("shows the standard pages", async () => {
   open("/", [standard]);
-  expect((await screen.findByRole("link", { name: "acme/web" })).getAttribute("href")).toBe(web.url);
-  expect(document.title).toBe("Home · GitHub Custom UI");
+  expect((await screen.findByRole("link", { name: "acme/web" })).getAttribute("href")).toBe(
+    "/repos/acme/web/runs",
+  );
+  expect(document.title).toBe("Repos · GitHub Custom UI");
   expect(screen.getByText("alice")).toBeTruthy();
 });
 

@@ -1,0 +1,267 @@
+@layer shell {
+  .muted {
+    color: var(--muted);
+  }
+
+  .repo-name {
+    margin: 0 0 0.5rem;
+  }
+
+  .tabs {
+    display: flex;
+    gap: 1.5rem;
+    overflow-x: auto;
+    margin-bottom: 1.5rem;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .tabs a {
+    padding: 0.5rem 0;
+    border-bottom: 2px solid transparent;
+    color: inherit;
+    text-decoration: none;
+  }
+
+  .tabs a:hover {
+    border-color: var(--border);
+  }
+
+  .tabs a[aria-current="page"] {
+    border-color: var(--accent);
+    font-weight: 600;
+  }
+
+  .heading,
+  .actions,
+  .facts,
+  .filters,
+  .links,
+  .confirm,
+  .person {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 1rem;
+  }
+
+  .heading :is(h1, h2) {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .actions {
+    margin: 0.75rem 0;
+  }
+
+  .actions [role="alert"] {
+    margin: 0;
+  }
+
+  .confirm,
+  .person {
+    display: inline-flex;
+    gap: 0.5rem;
+  }
+
+  .person img {
+    border-radius: 50%;
+  }
+
+  .facts {
+    color: var(--muted);
+  }
+
+  .facts > span {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+  }
+
+  .filters {
+    align-items: end;
+    margin-bottom: 1rem;
+  }
+
+  .field {
+    display: grid;
+    gap: 0.25rem;
+    font-size: 0.875rem;
+  }
+
+  .card > .field {
+    max-width: 30rem;
+  }
+
+  .checkbox {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  .table {
+    overflow-x: auto;
+    margin-bottom: 1rem;
+  }
+
+  .table table {
+    width: 100%;
+    border-collapse: collapse;
+  }
+
+  .table :is(th, td) {
+    padding: 0.6rem 1rem 0.6rem 0;
+    border-bottom: 1px solid var(--border);
+    text-align: start;
+    white-space: nowrap;
+  }
+
+  .table th {
+    font-size: 0.875rem;
+    font-weight: 600;
+    color: var(--muted);
+  }
+
+  .table td.wide {
+    min-width: 16rem;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .title {
+    font-weight: 600;
+  }
+
+  .title:not(:hover),
+  .commit:not(:hover) {
+    text-decoration: none;
+  }
+
+  .took {
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(20rem, 100%), 1fr));
+    gap: 1rem;
+    margin-bottom: 1rem;
+  }
+
+  .card {
+    padding: 1rem;
+    border: 1px solid var(--border);
+    border-radius: 0.5rem;
+  }
+
+  .card h2 {
+    margin-top: 0;
+  }
+
+  .card > :last-child {
+    margin-bottom: 0;
+  }
+
+  .start {
+    display: grid;
+    gap: 1rem;
+    max-width: 30rem;
+    margin-top: 1rem;
+  }
+
+  .jobs {
+    display: grid;
+    grid-template-columns: 16rem minmax(0, 1fr);
+    gap: 1.5rem;
+    margin-top: 1.5rem;
+  }
+
+  @media (max-width: 48rem) {
+    .jobs {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  .jobs nav h2 {
+    margin: 0 0 0.5rem;
+    font-size: 1rem;
+  }
+
+  .jobs nav ul,
+  .steps {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .jobs nav button {
+    display: flex;
+    justify-content: space-between;
+    gap: 0.5rem;
+    width: 100%;
+    padding: 0.5rem 0.75rem;
+    border-color: transparent;
+    text-align: start;
+    overflow-wrap: anywhere;
+  }
+
+  .jobs nav button[aria-current="true"] {
+    background: var(--raised);
+    font-weight: 600;
+  }
+
+  .steps li {
+    display: flex;
+    gap: 1rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .steps li > :first-child {
+    flex: 1;
+    overflow-wrap: anywhere;
+  }
+
+  .steps .status {
+    min-width: 7rem;
+  }
+
+  .log {
+    position: relative;
+    max-height: 70vh;
+    overflow: auto;
+    padding: 0.75rem;
+    border-radius: 0.5rem;
+    background: var(--raised);
+    font:
+      0.8125rem / 1.5 ui-monospace,
+      monospace;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .log summary {
+    cursor: pointer;
+    font-weight: 600;
+  }
+
+  .log details > div {
+    padding-inline-start: 1rem;
+  }
+
+  .log [data-kind="error"] {
+    color: var(--danger);
+  }
+
+  .log [data-kind="warning"] {
+    color: var(--attention);
+  }
+
+  .log [data-kind="command"] {
+    color: var(--accent);
+  }
+
+  .log [data-kind="debug"] {
+    color: var(--muted);
+  }
+}

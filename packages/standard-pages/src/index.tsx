@@ -1,36 +1,47 @@
-import { definePage, definePlugin, replaceable, Slot, useRepos } from "@github-custom-ui/sdk";
-
-function Home() {
-  const repos = useRepos();
-  return (
-    <>
-      <h1>Repos</h1>
-      {repos.isLoading && <p>Loading…</p>}
-      {repos.error && <p role="alert">{repos.error.message}</p>}
-      {repos.data?.length === 0 && <p>You cannot see any repo that the app is installed on.</p>}
-      <ul>
-        {repos.data?.map((repo) => (
-          <li key={repo.id}>
-            <a href={repo.url}>
-              {repo.owner}/{repo.name}
-            </a>
-          </li>
-        ))}
-      </ul>
-      {repos.hasMore && (
-        <button type="button" onClick={repos.loadMore} disabled={repos.isLoadingMore}>
-          Show more
-        </button>
-      )}
-      <Slot name="home.main" props={{}} />
-    </>
-  );
-}
+import { definePage, definePlugin, replaceable } from "@github-custom-ui/sdk";
+import { Deployments } from "./deployments.tsx";
+import { Environments } from "./environments.tsx";
+import { Home } from "./home.tsx";
+import { RunDetails } from "./run.tsx";
+import { Runs } from "./runs.tsx";
+import { WorkflowDetails } from "./workflow.tsx";
+import { Workflows } from "./workflows.tsx";
+import "./standard-pages.css";
 
 /** The standard pages. They use only the SDK, like any team's plugin. */
 export default definePlugin({
   id: "standard",
   pages: [
-    definePage({ path: "/", title: "Home", navigation: true, component: replaceable("page.home", Home) }),
+    definePage({ path: "/", title: "Repos", navigation: true, component: replaceable("page.home", Home) }),
+    definePage({
+      path: "/repos/$owner/$name/runs",
+      title: "Runs",
+      component: replaceable("page.runs", Runs),
+    }),
+    definePage({
+      path: "/repos/$owner/$name/runs/$runId",
+      title: "Run",
+      component: replaceable("page.run", RunDetails),
+    }),
+    definePage({
+      path: "/repos/$owner/$name/workflows",
+      title: "Workflows",
+      component: replaceable("page.workflows", Workflows),
+    }),
+    definePage({
+      path: "/repos/$owner/$name/workflows/$workflowId",
+      title: "Workflow",
+      component: replaceable("page.workflow", WorkflowDetails),
+    }),
+    definePage({
+      path: "/repos/$owner/$name/environments",
+      title: "Environments",
+      component: replaceable("page.environments", Environments),
+    }),
+    definePage({
+      path: "/repos/$owner/$name/deployments",
+      title: "Deployments",
+      component: replaceable("page.deployments", Deployments),
+    }),
   ],
 });
