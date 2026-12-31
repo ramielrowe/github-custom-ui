@@ -310,7 +310,7 @@ COMPOSE_FILE=compose.yaml:compose.postgres.yaml:compose.redis.yaml
 ```
 
 For a Redis server that you already have, set only `REDIS_URL`. Give it a memory limit and the eviction policy
-`volatile-lru`, which leaves the data of other applications alone.
+`volatile-lru`, which removes only keys that expire. If other applications keep such keys there, use a separate server.
 
 ### Audit log
 

@@ -184,10 +184,17 @@ impl Follower {
                         None => self.missed = true,
                     }
                 }
-                // Missing some of these is no reason to load everything again.
-                Ok(Change { repo_id: Some(repo_id), signal }) = self.live_data.recv() => {
-                    if self.visible_repos().await.ok()?.is_some_and(|ids| ids.contains(&repo_id)) {
-                        return Some(signal);
+                change = self.live_data.recv() => {
+                    let (repo_id, signal) = match change {
+                        Ok(Change { repo_id: Some(repo_id), signal }) => (repo_id, signal),
+                        // The page may miss the last value of a job. The person's repos are still the same.
+                        Ok(_) | Err(RecvError::Lagged(_)) => return Some(ChangeSignal::Refresh),
+                        Err(RecvError::Closed) => return None,
+                    };
+                    match self.visible_repos().await.ok()? {
+                        Some(visible) if visible.contains(&repo_id) => return Some(signal),
+                        Some(_) => {}
+                        None => self.missed = true,
                     }
                 }
             }

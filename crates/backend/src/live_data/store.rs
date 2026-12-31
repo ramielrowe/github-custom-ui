@@ -9,7 +9,7 @@ use crate::{
 use chrono::{DateTime, Utc};
 use moka::{ops::compute::Op, policy::EvictionPolicy, sync::Cache};
 use redis::{
-    RedisError, RedisResult, Script,
+    ErrorKind, RedisError, RedisResult, Script, ServerErrorKind,
     aio::{ConnectionManager, ConnectionManagerConfig},
 };
 use serde_json::value::RawValue;
@@ -117,6 +117,8 @@ fn is_about_the_connection(error: &RedisError) -> bool {
         || error.is_timeout()
         || error.is_connection_dropped()
         || error.is_unrecoverable_error()
+        // After a switch to another server, the old one can stay connected and only allow reading.
+        || error.kind() == ErrorKind::Server(ServerErrorKind::ReadOnly)
 }
 
 #[derive(Clone)]
