@@ -2,8 +2,10 @@
 
 This file is for what agents need to know. `CLAUDE.md` only points to it.
 
-The README is for people only. Avoid complex grammatical structures, and no em-dashes. Write it in a neutral
-to slightly warm tone. Ensure that it would read well for someone who sub-vocalizes as they read.
+The README is for people only. Assume that readers already understand GitHub, CI/CD, and application and
+infrastructure technologies. Don't explain those basics or oversimplify the prose. Avoid complex grammatical
+structures, and no em-dashes. Write it in a neutral to slightly warm tone. Ensure that it would read well for
+someone who sub-vocalizes as they read.
 
 ## API
 
