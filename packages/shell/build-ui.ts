@@ -50,14 +50,19 @@ function checkTypes(plugins: readonly string[]) {
           "@github-custom-ui/sdk/preview": [join(app, "packages/sdk/src/preview.ts")],
           react: [join(app, "node_modules/@types/react")],
           "react/*": [join(app, "node_modules/@types/react/*")],
+          "react-dom": [join(app, "node_modules/@types/react-dom")],
+          "react-dom/*": [join(app, "node_modules/@types/react-dom/*")],
         },
       },
       files: ["plugins.ts"],
     };
     writeFileSync(join(folder, "tsconfig.json"), JSON.stringify(config));
+    // Without a use of what they export, TypeScript says nothing about a file that is missing.
+    const imports = own.map((name, index) => `import p${index} from ${JSON.stringify(name)};`);
+    const names = own.map((_, index) => `p${index}`).join(", ");
     writeFileSync(
       join(folder, "plugins.ts"),
-      own.map((name) => `import ${JSON.stringify(name)};\n`).join("") || "export {};\n",
+      `import type { Plugin } from "@github-custom-ui/sdk";\n${imports.join("\n")}\n[${names}] satisfies Plugin[];\n`,
     );
     run(app, "npx", "tsc", "-p", folder);
   } finally {

@@ -140,7 +140,11 @@ impl Status {
 /// GitHub gives an empty object or text when there is nothing, and passes on text that holds JSON.
 fn read_payload(payload: Value) -> Value {
     let payload = match payload {
-        Value::String(text) => serde_json::from_str(&text).unwrap_or(Value::String(text)),
+        // Other text can look like JSON too, such as the version 1.10.
+        Value::String(text) => match serde_json::from_str(&text) {
+            Ok(json @ (Value::Object(_) | Value::Array(_))) => json,
+            _ => Value::String(text),
+        },
         other => other,
     };
     match &payload {
@@ -293,7 +297,9 @@ mod tests {
     fn a_payload_can_be_text_or_nothing() {
         assert_eq!(read_payload(json!({ "service": "api" })), json!({ "service": "api" }));
         assert_eq!(read_payload(json!(r#"{"service":"api"}"#)), json!({ "service": "api" }));
-        assert_eq!(read_payload(json!("by hand")), json!("by hand"));
+        for text in ["by hand", "1.10", "null"] {
+            assert_eq!(read_payload(json!(text)), json!(text));
+        }
         for nothing in [json!({}), json!(""), json!("{}"), json!(null)] {
             assert_eq!(read_payload(nothing), Value::Null);
         }

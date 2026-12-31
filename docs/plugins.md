@@ -72,7 +72,8 @@ Hide the button when `rerun.isSwitchedOff` is true. The operator has then switch
 
 For data without a hook, `useGitHub` reads from a list of GitHub addresses that the backend allows. The list
 is in [`github.rs`](../crates/backend/src/api/github.rs). It includes pull requests. If your GitHub App was
-registered without the permission to read them, add "Pull requests: Read-only" in its settings on GitHub.
+registered without the permission to read them, add "Pull requests: Read-only" in its settings on GitHub. Then an
+owner of the organization has to accept the new permission for the installation.
 
 **Approvals are a preview.** Their hooks are in `@github-custom-ui/sdk/preview`, and can still change in any
 version. Follow the permissions in the data, such as `approval.canApprove`: `allowed` says whether to show a
@@ -151,11 +152,14 @@ jobs:
     steps:
       - env:
           GH_TOKEN: ${{ github.token }}
+          SHA: ${{ inputs.sha }}
         run: |
           jq -n --arg sha "$SHA" '{ ref: $sha, environment: "staging", task: "deploy:api",
             auto_merge: false, required_contexts: [], payload: { service: "api", version: "1.4.0" } }' |
             gh api "repos/$GITHUB_REPOSITORY/deployments" --input -
 ```
+
+`deployment: false` does not work in an environment with a custom protection rule from an app.
 
 Then add statuses to the deployment. Set `log_url` to the address of the run, so that the app can link them. Set
 `auto_inactive` to false when several services share an environment. Otherwise, GitHub marks the deployments of the
@@ -419,8 +423,8 @@ Add `node_modules` to `.dockerignore`. The `package.json` can be the one of your
 - The SDK has to be optional here, because npm cannot download it. The builder has it.
 - For several plugins, use npm workspaces. Plugins from a registry work too, as normal dependencies.
 - `build-ui` installs your dependencies, and follows your `package-lock.json` if there is one. It does not check
-  types. `build-ui --check-types` checks them and builds nothing, for example in a separate stage of the
-  `Dockerfile`.
+  types. `build-ui --check-types` checks them and builds nothing. To do both in the `Dockerfile`, write
+  `RUN build-ui --check-types && build-ui`.
 - `main` is the newest version, and can change at any time. To choose when you update, set `VERSION` to one
   of the `sha-` tags from the [list of images](https://github.com/ramielrowe/github-custom-ui/pkgs/container/github-custom-ui).
   Both images have the same tags, and have to match.
