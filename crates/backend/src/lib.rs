@@ -18,6 +18,7 @@ pub mod github_app;
 mod health;
 mod limits;
 pub mod live;
+mod live_data;
 mod oidc;
 mod remote_file;
 pub mod sessions;
@@ -38,6 +39,7 @@ use database::Database;
 use github::GitHub;
 use limits::Limits;
 use live::Live;
+use live_data::LiveData;
 use oidc::SigningKeys;
 use sessions::{AccessChecks, Refreshes};
 use std::sync::Arc;
@@ -60,12 +62,15 @@ pub struct AppState {
     limits: Limits,
     workflow_files: WorkflowFiles,
     signing_keys: SigningKeys,
+    live_data: LiveData,
 }
 
 impl AppState {
     pub fn new(database: impl Into<Database>, settings: Settings) -> Self {
+        let database = database.into();
         Self {
-            database: database.into(),
+            live_data: LiveData::new(&database, settings.redis.as_ref()),
+            database,
             github: GitHub::new(settings.github.clone()),
             vault: Vault::new(&settings.encryption_key),
             settings: Arc::new(settings),
@@ -92,6 +97,8 @@ pub fn app(state: AppState) -> Router {
         .route("/health", get(health::health))
         .route("/webhooks/github", post(webhooks::receive))
         .route("/deploy-check", post(approvals::check::check))
+        .route("/live-data/pass", post(live_data::give_pass))
+        .route("/live-data", post(live_data::publish))
         .nest(API_BASE_PATH, api::router())
         .nest("/auth", auth::router(&state))
         .fallback(frontend::serve)

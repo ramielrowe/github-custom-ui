@@ -1,0 +1,15 @@
+# Adds a Redis server to `compose.yaml` for live data from jobs. The README says how.
+
+services:
+  app:
+    environment:
+      REDIS_URL: redis://redis:6379
+    depends_on: [redis]
+
+  # Only the app can reach it. It keeps nothing on disk, because the data is only for a day.
+  redis:
+    image: redis:8-alpine
+    command: redis-server --save "" --maxmemory 128mb --maxmemory-policy allkeys-lru
+    restart: unless-stopped
+    read_only: true
+    security_opt: ["no-new-privileges:true"]

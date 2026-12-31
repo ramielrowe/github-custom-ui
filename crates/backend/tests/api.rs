@@ -21,6 +21,7 @@ fn state(database: impl Into<Database>) -> AppState {
         team: None,
         encryption_key: [1; 32],
         github: GitHubUrls::default(),
+        redis: None,
         frontend: None,
         disabled_actions: Vec::new(),
     };

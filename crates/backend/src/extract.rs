@@ -1,9 +1,9 @@
 //! Request parts that answer in the API's own error format when the input is wrong.
 
-use crate::error::ApiError;
+use crate::error::{ApiError, ApiResult, ErrorCode};
 use axum::{
     extract::{FromRequest, FromRequestParts},
-    http::{Uri, request::Parts},
+    http::{HeaderMap, Uri, header::AUTHORIZATION, request::Parts},
 };
 use serde::de::DeserializeOwned;
 
@@ -32,4 +32,12 @@ impl<T: DeserializeOwned, S: Sync> FromRequestParts<S> for Query<T> {
         let uri = uri.expect("a part of a valid query is valid");
         Ok(Self(axum_extra::extract::Query::try_from_uri(&uri)?.0))
     }
+}
+
+/// What a workflow job sends to prove who it is.
+pub fn bearer(headers: &HeaderMap) -> ApiResult<&str> {
+    let value = headers.get(AUTHORIZATION).and_then(|value| value.to_str().ok());
+    value.and_then(|value| value.strip_prefix("Bearer ")).ok_or_else(|| {
+        ApiError::new(ErrorCode::NotSignedIn, "Send the job's token as a bearer token")
+    })
 }

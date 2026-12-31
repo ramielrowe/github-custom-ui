@@ -53,7 +53,7 @@ of date.
 
 ## Checks
 
-`npm run check` needs PostgreSQL, from the service `test-database` in `compose.yaml`. Actions minutes are limited, so run the checks
+`npm run check` needs PostgreSQL and Redis, from the services `test-database` and `test-redis` in `compose.yaml`. Actions minutes are limited, so run the checks
 locally, and add the label `run-ci` to a pull request only when someone asks for it. Two traps:
 
 - Another label added after `run-ci` makes the check look passed, though it was skipped.
@@ -113,6 +113,25 @@ Both are on the volume `data`, so that they are deleted together. The stack itse
   a replayed webhook has a good signature.
 - `GET /signals` never ends by itself, so in tests don't wait for its whole body. `Live::stop` ends all streams.
 
+## Live data
+
+`docs/live-data.md` is the guide for teams. The code is in `src/live_data`, `api/live_data.rs` and `actions/live-data`.
+
+- A job sends GitHub's token to `POST /live-data/pass`, and gets a pass that it sends with each `POST /live-data`. The
+  pass is sealed with the `Vault`, so every copy of the backend can read it, and none has to remember it.
+- Tokens for this have another audience than those for `/deploy-check`. Keep them apart: `Purpose` in `oidc.rs`.
+- Where a value goes comes only from the pass, never from the request. The key has the ID of the repo that GitHub
+  gave, and a reader's repo ID comes from a check of their access. So nobody reads a run through another repo.
+- Any script in a job can publish anything. Never let it decide about access or approvals.
+- With SQLite the values are in memory, and with `REDIS_URL` in Redis. PostgreSQL without Redis has none, because several
+  copies could run. `in_both!` in `tests/live_data.rs` tests both kinds.
+- The signal `live_data` has no values either. The backend sends at most one for a run each half second, because a
+  matrix would otherwise fill the queue of `live.rs`, and then every page loads everything again.
+- The command `live-data` must never fail or slow down a job because of the server. It only fails for wrong use. It must
+  not print a pass or a token, because scripts write its output to files.
+- Not tried on the real GitHub yet: that `check_run_id` in the token is the ID of the job in the API, and how long a
+  long job can get new tokens.
+
 ## Data and actions
 
 - Handlers about a repo go through `RepoApi`, which refuses repos outside the organization.
@@ -128,8 +147,8 @@ Both are on the volume `data`, so that they are deleted together. The stack itse
   needs. GitHub's storage sends the whole file for a range that counts from the end, so always name the start.
 - An artifact's content is written by whatever ran in the workflow, on a public repo also by strangers. Send it
   as plain text only, and never base a decision about access or approvals on it.
-- When a whole run starts again, GitHub deletes its earlier artifacts. Not tried yet: what it does when only the
-  failed jobs run again, and reading artifacts with a person's token.
+- When a whole run starts again, GitHub deletes its earlier artifacts. When only the failed jobs run again, it keeps
+  those of the jobs that passed (tried once). Not tried yet: reading artifacts with a person's token.
 
 ## Approvals
 

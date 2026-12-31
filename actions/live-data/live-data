@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# Publishes values of a job while it runs. The step in action.yml puts it on the PATH.
+#
+#   live-data set tests '{"passed": 120, "failed": 2}'
+#   ./summary.sh | live-data set tests -
+#   live-data remove tests
+#
+# The values are only for showing. So trouble with the server is no error, and never holds up a job for long.
+# Only wrong use is an error.
+set -uo pipefail
+umask 077
+
+folder=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+
+say() { echo "live-data: $1" >&2; }
+wrong() { say "$1"; exit 2; }
+
+# The settings and the pass are files, so that secrets never are arguments, which everyone on the machine can see.
+# Each file is written at once, because several scripts can do it at the same time.
+save() { cat > "$folder/$1.$$" && mv -f "$folder/$1.$$" "$folder/$1"; }
+
+switch_off() { say "$1. The job goes on without live data"; save off < /dev/null; }
+
+# After trouble, updates are skipped for a while, so that they don't make the job slow.
+pause() { say "$1. Trying again in 30 seconds"; echo $(($(date +%s) + 30)) | save paused; }
+is_paused() { [[ -e $folder/paused ]] && (($(date +%s) < $(< "$folder/paused"))); }
+
+# Sets `status` and `answer`. The arguments are for curl.
+ask() {
+  answer=$(curl -sS --connect-timeout 3 --max-time 5 -w '\n%{http_code}' -X POST "$@" 2> /dev/null) || answer=$'\n000'
+  status=${answer##*$'\n'}
+  answer=${answer%$'\n'*}
+}
+
+reason() {
+  local text
+  text=$(jq -er .error.message <<< "$answer" 2> /dev/null | tr -d '\r\n') || text="There was no usable answer"
+  echo "$text ($status)"
+}
+
+# Proves with GitHub's token which job this is, and gets a pass for it.
+get_pass() {
+  if [[ -z ${ACTIONS_ID_TOKEN_REQUEST_URL:-} ]]; then
+    switch_off "GitHub gives this job no token. It needs the permission id-token: write, and pull requests from forks cannot have it"
+    return 1
+  fi
+  local token
+  if ! token=$(curl -sSf --retry 2 --max-time 10 --get --data-urlencode "audience=$url/live-data" -H @- \
+    "$ACTIONS_ID_TOKEN_REQUEST_URL" <<< "Authorization: Bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" 2> /dev/null | jq -er .value); then
+    pause "GitHub gave the job no token"
+    return 1
+  fi
+  ask -H @- "$url/live-data/pass" <<< "Authorization: Bearer $token"
+  local pass
+  if [[ $status == 200 ]] && pass=$(jq -er .pass <<< "$answer" 2> /dev/null); then
+    echo "Authorization: Bearer $pass" | save pass
+    return 0
+  fi
+  case $status in
+    4?? | 501) switch_off "$(reason)" ;;
+    *) pause "$(reason)" ;;
+  esac
+  return 1
+}
+
+send() {
+  is_paused && return
+  [[ -s $folder/pass ]] || get_pass || return
+  local tries=0
+  while true; do
+    ask -H "@$folder/pass" -H "Content-Type: application/json" --data-binary @- "$url/live-data" <<< "$1"
+    tries=$((tries + 1))
+    case $status in
+      204) return ;;
+      # The pass has ended, or the server got another key.
+      401) ((tries < 2)) && get_pass || return ;;
+      429)
+        ((tries < 2)) || { say "$(reason)"; return; }
+        sleep 1
+        ;;
+      4??) say "$(reason)"; return ;;
+      501) switch_off "$(reason)"; return ;;
+      *) pause "$(reason)"; return ;;
+    esac
+  done
+}
+
+command=${1:-}
+name=${2:-}
+case $command in
+  connect)
+    url=${name%/}
+    # Without https, someone on the way could read the pass. An address on the same machine is for tests.
+    [[ $url =~ ^(https://[^/]+|http://(localhost|127\.0\.0\.1)(:[0-9]+)?)$ ]] ||
+      { echo "::error::The input url has to be an address like https://ci.example.com"; exit 1; }
+    for tool in curl jq; do
+      command -v "$tool" > /dev/null || { echo "::error::This runner needs the program $tool"; exit 1; }
+    done
+    rm -f "$folder/off" "$folder/paused" "$folder/pass"
+    echo "$url" | save url
+    if trouble=$(get_pass 2>&1); then
+      # Nothing prints it, but a script could.
+      sed 's/^Authorization: Bearer /::add-mask::/' "$folder/pass"
+      echo "Scripts can publish with: live-data set <name> <json>"
+    else
+      echo "::warning::$trouble"
+    fi
+    exit 0
+    ;;
+  set) (($# == 3)) || wrong "use: live-data set <name> <json>, or - to read the JSON from the input" ;;
+  remove) (($# == 2)) || wrong "use: live-data remove <name>" ;;
+  *) wrong "the commands are set and remove" ;;
+esac
+
+[[ $name =~ ^[A-Za-z0-9._-]{1,64}$ ]] || wrong "a name has 1 to 64 letters, digits, dots, hyphens and underscores"
+case $command in
+  remove) value=null ;;
+  *) if [[ $3 == - ]]; then value=$(cat); else value=$3; fi ;;
+esac
+[[ -n $value ]] || { say "the JSON for $name is empty"; exit 0; }
+[[ -e $folder/off ]] && exit 0
+url=$(< "$folder/url")
+send "{\"$name\":$value}"
+exit 0

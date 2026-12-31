@@ -68,6 +68,7 @@ fn settings(github: &Simulator) -> Settings {
         team: None,
         encryption_key: [1; 32],
         github: GitHubUrls::simulated(&url, &url),
+        redis: None,
         frontend: None,
         disabled_actions: Vec::new(),
     }

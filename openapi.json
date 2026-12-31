@@ -1137,6 +1137,81 @@
         }
       }
     },
+    "/repos/{owner}/{name}/runs/{runId}/live-data": {
+      "get": {
+        "summary": "Read what jobs publish while they run. It is forgotten 24 hours after the last update, and can be lost\nearlier.",
+        "operationId": "read_live_data",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Name"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Name"
+            }
+          },
+          {
+            "name": "runId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "attempt",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "description": "Leave it out for every name.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveData"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/repos/{owner}/{name}/runs/{runId}/rerun": {
       "post": {
         "summary": "Run a finished run again, as a new attempt.",
@@ -2048,6 +2123,31 @@
           },
           {
             "type": "object",
+            "description": "A job of the run published live data.",
+            "required": [
+              "repo",
+              "runId",
+              "type"
+            ],
+            "properties": {
+              "repo": {
+                "$ref": "#/components/schemas/RepoRef"
+              },
+              "runId": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "live_data"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
             "description": "Repos or permissions changed for this person.",
             "required": [
               "type"
@@ -2650,6 +2750,48 @@
         "type": "string",
         "format": "uri",
         "description": "A web address that is safe to use as a link. Some come from what people wrote on GitHub."
+      },
+      "LiveData": {
+        "type": "object",
+        "description": "What the jobs of one attempt of a run published while they ran.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LiveValue"
+            },
+            "description": "The latest value of each name from each job."
+          }
+        }
+      },
+      "LiveValue": {
+        "type": "object",
+        "required": [
+          "jobId",
+          "name",
+          "updatedAt",
+          "value"
+        ],
+        "properties": {
+          "jobId": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "value": {
+            "description": "Any script in the job can have written this, so it is only for showing."
+          }
+        }
       },
       "Name": {
         "type": "string",

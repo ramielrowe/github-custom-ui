@@ -6,6 +6,7 @@ pub mod artifacts;
 pub mod common;
 pub mod deployments;
 pub mod github;
+pub mod live_data;
 pub mod repo_api;
 pub mod repos;
 pub mod runs;
@@ -72,6 +73,7 @@ fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(artifacts::list_artifacts))
         .routes(routes!(artifacts::list_artifact_files))
         .routes(routes!(artifacts::read_artifact_file))
+        .routes(routes!(live_data::read_live_data))
         .routes(routes!(runs::get_job_log))
         .routes(routes!(runs::rerun_run))
         .routes(routes!(runs::cancel_run))

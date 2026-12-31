@@ -36,6 +36,12 @@ pub enum ChangeSignal {
         repo: RepoRef,
         approval_id: String,
     },
+    /// A job of the run published live data.
+    #[serde(rename_all = "camelCase")]
+    LiveData {
+        repo: RepoRef,
+        run_id: u64,
+    },
     /// Repos or permissions changed for this person.
     Access,
     /// Signals may have been missed, so everything on the page could be out of date.

@@ -329,6 +329,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/repos/{owner}/{name}/runs/{runId}/live-data": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read what jobs publish while they run. It is forgotten 24 hours after the last update, and can be lost
+         *     earlier.
+         */
+        get: operations["read_live_data"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/repos/{owner}/{name}/runs/{runId}/rerun": {
         parameters: {
             query?: never;
@@ -595,6 +615,12 @@ export interface components {
             /** @enum {string} */
             type: "approval";
         } | {
+            repo: components["schemas"]["RepoRef"];
+            /** Format: int64 */
+            runId: number;
+            /** @enum {string} */
+            type: "live_data";
+        } | {
             /** @enum {string} */
             type: "access";
         } | {
@@ -742,6 +768,20 @@ export interface components {
          * @description A web address that is safe to use as a link. Some come from what people wrote on GitHub.
          */
         Link: string;
+        /** @description What the jobs of one attempt of a run published while they ran. */
+        LiveData: {
+            /** @description The latest value of each name from each job. */
+            items: components["schemas"]["LiveValue"][];
+        };
+        LiveValue: {
+            /** Format: int64 */
+            jobId: number;
+            name: string;
+            /** Format: date-time */
+            updatedAt: string;
+            /** @description Any script in the job can have written this, so it is only for showing. */
+            value: unknown;
+        };
         /** @description The name of an owner or a repo. It is safe to put in a GitHub address. */
         Name: string;
         /** @description One part of a list. If the list changes in the meantime, an item can also be in the next part. */
@@ -962,6 +1002,8 @@ export type InputValue = components['schemas']['InputValue'];
 export type Job = components['schemas']['Job'];
 export type JobLog = components['schemas']['JobLog'];
 export type Link = components['schemas']['Link'];
+export type LiveData = components['schemas']['LiveData'];
+export type LiveValue = components['schemas']['LiveValue'];
 export type Name = components['schemas']['Name'];
 export type PageApproval = components['schemas']['Page_Approval'];
 export type PageArtifact = components['schemas']['Page_Artifact'];
@@ -1637,6 +1679,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Page_Job"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    read_live_data: {
+        parameters: {
+            query: {
+                attempt: number;
+                /** @description Leave it out for every name. */
+                name?: string;
+            };
+            header?: never;
+            path: {
+                owner: components["schemas"]["Name"];
+                name: components["schemas"]["Name"];
+                runId: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LiveData"];
                 };
             };
             /** @description The request failed */

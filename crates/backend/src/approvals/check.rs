@@ -6,13 +6,10 @@ use super::{announce, rules::same_environment, store};
 use crate::{
     AppState,
     error::{ApiError, ApiResult, ErrorCode},
-    oidc::{self, Claims},
+    extract::bearer,
+    oidc::{self, Claims, Purpose},
 };
-use axum::{
-    Json,
-    extract::State,
-    http::{HeaderMap, header::AUTHORIZATION},
-};
+use axum::{Json, extract::State, http::HeaderMap};
 use chrono::{TimeDelta, Utc};
 use serde::Serialize;
 
@@ -25,12 +22,9 @@ pub struct Approved {
 /// The job asks again after `conflict`, `github_unavailable` and `internal`, and gives up after
 /// anything else.
 pub async fn check(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Json<Approved>> {
-    let token = headers.get(AUTHORIZATION).and_then(|value| value.to_str().ok());
-    let token = token.and_then(|value| value.strip_prefix("Bearer "));
-    let token = token.ok_or_else(|| {
-        ApiError::new(ErrorCode::NotSignedIn, "Send the job's token as a bearer token")
-    })?;
-    let claims = oidc::verify(&state.signing_keys, &state.github, &state.settings, token).await?;
+    let token = bearer(&headers)?;
+    let AppState { signing_keys, github, settings, .. } = &state;
+    let claims = oidc::verify(signing_keys, github, settings, Purpose::DeployCheck, token).await?;
     let result = decide(&state, &claims).await;
     if let Err(refused) = &result {
         let Claims { repository, run_id, .. } = &claims;
