@@ -410,10 +410,13 @@ async fn get_log(
 }
 
 async fn rerun(simulator: State<Simulator>, caller: Caller, path: ItemPath) -> Answer<StatusCode> {
-    let (repo, run) = (path.0.1.clone(), path.0.2);
+    let run = path.0.2;
     let answer = start_attempt(simulator.clone(), caller, path, |jobs| (0..jobs.len()).collect())?;
     // Seen on the real GitHub. It was not tried for a new attempt of only some jobs.
-    simulator.with(|state| state.repo_mut(&repo).artifacts.retain(|each| each.run_id != run));
+    simulator.with(|state| {
+        let repo = state.run(run).repo.clone();
+        state.repo_mut(&repo).artifacts.retain(|artifact| artifact.run_id != run);
+    });
     Ok(answer)
 }
 

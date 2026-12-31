@@ -429,7 +429,7 @@ async fn only_the_needed_part_of_an_artifact_is_downloaded(database: PgPool) {
 
     // GitHub deletes the artifacts of a run when the whole run starts again.
     github.finish(run);
-    alice.post(&format!("/repos/acme/web/runs/{run}/rerun"), json!({ "jobs": "all" })).await;
+    alice.post(&format!("/repos/acme/Web/runs/{run}/rerun"), json!({ "jobs": "all" })).await;
     assert_eq!(alice.refused("GET", &file, None).await, "not_found");
 }
 
