@@ -37,8 +37,9 @@ use std::{
     },
     time::Duration,
 };
-use support::database::{
-    ago, everything_in, execute, execute_at, on, on_both, with_few_connections,
+use support::{
+    database::{ago, everything_in, execute, execute_at, on, on_both, with_few_connections},
+    has_token,
 };
 use tokio::{net::TcpListener, sync::Semaphore};
 use tower::ServiceExt;
@@ -262,9 +263,9 @@ impl Browser {
         let (parts, body) = response.into_parts();
         let body = to_bytes(body, usize::MAX).await.unwrap();
         let text = String::from_utf8(body.to_vec()).unwrap();
-        for kind in ["ghu_", "ghr_", "BEGIN RSA"] {
-            assert!(!format!("{:?}{text}", parts.headers).contains(kind), "a browser got a secret");
-        }
+        let everything = format!("{:?}{text}", parts.headers);
+        assert!(!has_token(&everything), "a browser got a token");
+        assert!(!everything.contains("BEGIN RSA"), "a browser got a key");
         Page { status: parts.status, headers: parts.headers, text }
     }
 
@@ -412,6 +413,24 @@ async fn from_nothing_to_signed_in(database: Database) {
     let other_key = Settings { encryption_key: [2; 32], ..settings(&github) };
     let error = GitHubApp::load(&AppState::new(database, other_key)).await.err().unwrap();
     assert!(error.to_string().contains("ENCRYPTION_KEY"));
+}
+
+#[tokio::test]
+async fn the_check_for_tokens_finds_them_but_no_random_cookies() {
+    let github = github().await;
+    let app = github.add_app(AppInput::for_tests("https://ci.example.com/", "http://127.0.0.1:1/"));
+    github.install(app.id, "alice", None);
+    let tokens = github.sign_in(app.id, "alice");
+    for token in [&tokens.access_token, &tokens.refresh_token] {
+        assert!(
+            has_token(&format!("{{\"set-cookie\": \"a=ghu_x; b={token}; Path=/\"}}")),
+            "{token}"
+        );
+        assert!(has_token(&token[..20]));
+    }
+    assert!(!has_token(
+        "__Host-custom-ui-session=Zk3ghu_9aQxW7-LmghrTghr_e4b_Yd0s1RkUjPq2N; Path=/"
+    ));
 }
 
 async fn an_app_of_another_organization_is_refused(database: Database) {
