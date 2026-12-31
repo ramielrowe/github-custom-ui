@@ -1,12 +1,22 @@
 import {
+  Cell,
+  Checkbox,
+  Confirm,
   defineFilters,
   definePage,
   definePlugin,
+  Items,
   Link,
+  Loading,
+  Problem,
   params as param,
+  RepoPage,
   type RepoRef,
+  Row,
   type Run,
   RunStatus,
+  Tab,
+  Table,
   useDeployments,
   useFilters,
   useRepos,
@@ -15,7 +25,6 @@ import {
   useRuns,
   useSession,
 } from "@github-custom-ui/sdk";
-import "./release-board.css";
 
 /** Replaces the standard home page. */
 function Welcome() {
@@ -36,22 +45,15 @@ function Releases() {
   return (
     <>
       <h1>Releases</h1>
-      {repos.isLoading && <p>Loading…</p>}
-      {repos.error && <p role="alert">{repos.error.message}</p>}
-      <table className="release-board">
-        <thead>
-          <tr>
-            <th>Repo</th>
-            <th>In production</th>
-            <th>Latest run</th>
-          </tr>
-        </thead>
-        <tbody>
-          {repos.data?.map((repo) => (
-            <ReleaseRow key={repo.id} repo={repo} />
-          ))}
-        </tbody>
-      </table>
+      <Items from={repos} empty="There are no repos yet.">
+        {(repos) => (
+          <Table columns={["Repo", "In production", "Latest run"]}>
+            {repos.map((repo) => (
+              <ReleaseRow key={repo.id} repo={repo} />
+            ))}
+          </Table>
+        )}
+      </Items>
     </>
   );
 }
@@ -62,15 +64,15 @@ function ReleaseRow({ repo }: { repo: RepoRef }) {
   );
   const run = useRuns(repo).data?.[0];
   return (
-    <tr>
-      <td>
+    <Row>
+      <Cell>
         <Link to="/releases/$owner/$name" params={{ owner: repo.owner, name: repo.name }}>
           {repo.name}
         </Link>
-      </td>
-      <td>{production ? production.sha.slice(0, 7) : "Nothing"}</td>
-      <td>{run ? <RunStatus state={run.state} conclusion={run.conclusion} /> : "None"}</td>
-    </tr>
+      </Cell>
+      <Cell>{production ? production.sha.slice(0, 7) : "Nothing"}</Cell>
+      <Cell>{run ? <RunStatus state={run.state} conclusion={run.conclusion} /> : "None"}</Cell>
+    </Row>
   );
 }
 
@@ -82,34 +84,31 @@ function RepoReleases({ params }: { params: RepoRef }) {
   const runs = useRuns(params, { status: failed ? "failure" : undefined });
   const rerun = useRerun();
   return (
-    <>
-      <h1>
-        {params.owner}/{params.name}
-      </h1>
-      <label>
-        <input type="checkbox" checked={failed} onChange={() => change({ failed: !failed })} /> Only failed
-        runs
-      </label>
-      {runs.isLoading && <p>Loading…</p>}
-      {runs.error && <p role="alert">{runs.error.message}</p>}
-      {rerun.error && <p role="alert">{rerun.error.message}</p>}
-      <ul>
+    <RepoPage repo={params}>
+      <h1>Releases</h1>
+      <Checkbox checked={failed} onChange={() => change({ failed: !failed })}>
+        Only failed runs
+      </Checkbox>
+      <Problem error={runs.error} retry={runs.refetch} />
+      <Problem error={rerun.error} />
+      {runs.isLoading && <Loading />}
+      <ul className="my-4 grid gap-2">
         {runs.data?.map((run) => (
-          <li key={run.id}>
-            {run.title} <RunStatus state={run.state} conclusion={run.conclusion} />{" "}
+          <li key={run.id} className="flex flex-wrap items-center gap-3">
+            {run.title}
+            <RunStatus state={run.state} conclusion={run.conclusion} />
             {run.state === "completed" && !rerun.isSwitchedOff && (
-              <button
-                type="button"
+              <Confirm
+                action="Run again"
+                question="Run all jobs again?"
                 disabled={rerun.isRunning}
-                onClick={() => rerun.run({ repo: run.repo, runId: run.id, jobs: "all" })}
-              >
-                Run again
-              </button>
+                onConfirm={() => rerun.run({ repo: run.repo, runId: run.id, jobs: "all" })}
+              />
             )}
           </li>
         ))}
       </ul>
-    </>
+    </RepoPage>
   );
 }
 
@@ -137,13 +136,22 @@ function TestResults({ run }: { run: Run }) {
   return (
     <section>
       <h2>Test results</h2>
-      {results.error && <p role="alert">{results.error.message}</p>}
+      <Problem error={results.error} />
       {results.data && (
         <p>
           {results.data.passed} passed, {results.data.failed} failed
         </p>
       )}
     </section>
+  );
+}
+
+/** Adds a tab to every page of a repo. */
+function ReleasesTab({ repo }: { repo: RepoRef }) {
+  return (
+    <Tab to="/releases/$owner/$name" params={repo}>
+      Releases
+    </Tab>
   );
 }
 
@@ -157,6 +165,6 @@ export default definePlugin({
     definePage({ path: "/releases", title: "Releases", navigation: true, component: Releases }),
     definePage({ path: "/releases/$owner/$name", title: "Releases of a repo", component: RepoReleases }),
   ],
-  slots: { "header.end": [Organization], "run.main": [TestResults] },
+  slots: { "header.end": [Organization], "repo.tabs": [ReleasesTab], "run.main": [TestResults] },
   replace: { "page.home": Welcome },
 });

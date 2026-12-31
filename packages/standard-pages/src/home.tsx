@@ -1,5 +1,17 @@
-import { defineFilters, Link, params, Slot, useFilters, useRepos } from "@github-custom-ui/sdk";
-import { Items, Table, TextFilter } from "./parts.tsx";
+import {
+  Cell,
+  defineFilters,
+  Items,
+  Link,
+  params,
+  Row,
+  Slot,
+  Table,
+  TextFilter,
+  useFilters,
+  useRepos,
+} from "@github-custom-ui/sdk";
+import { Filters } from "./parts.tsx";
 
 const filters = defineFilters({ search: params.text() });
 
@@ -9,9 +21,9 @@ export function Home() {
   return (
     <>
       <h1>Repos</h1>
-      <div className="std-filters">
+      <Filters>
         <TextFilter label="Find a repo" value={search} onChange={(search) => change({ search })} />
-      </div>
+      </Filters>
       <Items
         from={repos}
         empty={
@@ -23,16 +35,16 @@ export function Home() {
         {(items) => (
           <Table columns={["Repo", "Visibility", "Your access"]}>
             {items.map((repo) => (
-              <tr key={repo.id}>
-                <td>
+              <Row key={repo.id}>
+                <Cell>
                   <Link to="/repos/$owner/$name/runs" params={{ owner: repo.owner, name: repo.name }}>
                     {repo.owner}/{repo.name}
                   </Link>
-                  {repo.archived && <span className="std-muted"> Archived</span>}
-                </td>
-                <td>{repo.private ? "Private" : "Public"}</td>
-                <td>{repo.access.charAt(0).toUpperCase() + repo.access.slice(1)}</td>
-              </tr>
+                  {repo.archived && <span className="text-muted"> Archived</span>}
+                </Cell>
+                <Cell>{repo.private ? "Private" : "Public"}</Cell>
+                <Cell>{repo.access.charAt(0).toUpperCase() + repo.access.slice(1)}</Cell>
+              </Row>
             ))}
           </Table>
         )}

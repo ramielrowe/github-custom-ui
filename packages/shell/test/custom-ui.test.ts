@@ -19,6 +19,10 @@ async function buildWith(config: string) {
     file.type === "chunk" ? file.code : String(file.source);
   return {
     html: result.output.filter((file) => file.fileName === "index.html").map(text)[0] ?? "",
+    css: result.output
+      .filter((file) => file.fileName.endsWith(".css"))
+      .map(text)
+      .join("\n"),
     code: result.output
       .filter((file) => file.type === "chunk")
       .map(text)
@@ -38,6 +42,45 @@ test("builds in only the plugins that the operator lists", { timeout: 60_000 }, 
     `<head><meta http-equiv="Content-Security-Policy" content="${policy}">`,
   );
   expect(standard.html).not.toMatch(/<script(?![^>]*\ssrc=)|<style|nonce/);
+});
+
+test("a plugin's theme and class names count only when it is listed", { timeout: 60_000 }, async () => {
+  const [standard, own] = await Promise.all([
+    buildWith("custom-ui.json"),
+    buildWith("examples/own-look/custom-ui.json"),
+  ]);
+  // The order of the layers has to be known before anything else is read, or a plugin could change it.
+  expect(standard.css).toMatch(/^[^{]*(@layer properties\{.*\}\s*)?@layer theme\{/s);
+  expect(standard.css).toContain("--color-accent");
+  expect(standard.css).not.toContain("bg-sidebar");
+  expect(standard.code).toContain("GitHub Custom UI");
+
+  expect(own.css).toContain(".bg-sidebar");
+  expect(own.css).toMatch(/--color-accent:\s*#ffb454/);
+  expect(own.css).not.toMatch(/--color-accent:[^;]*0969da/);
+  expect(own.code).toContain("Acme Control Room");
+});
+
+test("finds the class names and the theme of an installed plugin", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "installed-"));
+  try {
+    const plugin = join(folder, "node_modules/@acme/look");
+    mkdirSync(join(plugin, "dist"), { recursive: true });
+    writeFileSync(join(plugin, "package.json"), JSON.stringify({ name: "@acme/look", type: "module" }));
+    writeFileSync(join(plugin, "theme.css"), "@theme { --color-brand: #123456; }");
+    // Without a name, it only says how to read the files beside it.
+    writeFileSync(join(plugin, "dist/package.json"), JSON.stringify({ type: "module" }));
+    writeFileSync(join(plugin, "dist/index.js"), 'export default { id: "look", uses: "mt-[123px]" };');
+    writeFileSync(join(plugin, "dist/part.js"), 'export const part = "bg-brand";');
+    const config = join(folder, "custom-ui.json");
+    writeFileSync(config, JSON.stringify({ plugins: [join(plugin, "dist/index.js")], connect: [] }));
+
+    const { css } = await buildWith(config);
+    expect(css).toContain("margin-top:123px");
+    expect(css).toMatch(/\.bg-brand\{background-color:var\(--color-brand\)/);
+  } finally {
+    rmSync(folder, { recursive: true });
+  }
 });
 
 test("a plugin that brings its own copies of shared libraries gets the app's", async () => {
@@ -90,6 +133,8 @@ test("refuses settings that would not do what they seem to", () => {
     connect: ["https://a.example"],
   });
   expect(parse({ plugins: [], connect: [], plugin: "a" })).toThrow('unknown setting "plugin"');
+  expect(parse({ plugins: [], connect: [], title: "Acme CI" })().title).toBe("Acme CI");
+  expect(parse({ plugins: [], connect: [], title: " " })).toThrow('"title"');
   expect(parse({ plugins: "a", connect: [] })).toThrow('needs "plugins"');
   for (const address of [
     "https://a.example/",

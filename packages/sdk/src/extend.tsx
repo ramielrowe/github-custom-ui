@@ -29,9 +29,11 @@ export class PluginBoundary extends Component<BoundaryProps, { failed: boolean }
   }
 
   override render() {
-    if (this.state.failed) return <p role="alert">This part of the plugin “{this.props.plugin}” failed.</p>;
+    if (this.state.failed) {
+      return <Alert>This part of the plugin “{this.props.plugin}” failed.</Alert>;
+    }
     // Plugins can load their components with `lazy`.
-    return <Suspense fallback={<p>Loading…</p>}>{this.props.children}</Suspense>;
+    return <Suspense fallback={<Loading />}>{this.props.children}</Suspense>;
   }
 }
 
@@ -58,8 +60,8 @@ const Replaced = createContext<readonly string[]>([]);
 
 /**
  * Makes a component that shows `standard`, unless a plugin replaces it. Inside its own replacement it shows
- * `standard`, so a plugin can add to a part or change only some cases. That includes what it gets as
- * `children`, so avoid parts that contain themselves.
+ * `standard`, so a plugin can add to a part or change only some cases. What it gets as `children` comes from
+ * outside, so a part of the same kind in there is replaced too.
  */
 export function replaceable<Name extends keyof Replaceables>(
   name: Name,
@@ -71,10 +73,29 @@ export function replaceable<Name extends keyof Replaceables>(
     const replacement = useContext(RegistryContext)?.replacements.get(name);
     const replaced = useContext(Replaced);
     if (!replacement || replaced.includes(name)) return <Standard {...props} />;
+    const { children } = props as { children?: ReactNode };
+    const given =
+      children && typeof children !== "function"
+        ? { ...props, children: <Replaced value={replaced}>{children}</Replaced> }
+        : props;
     return (
       <Replaced value={[...replaced, name]}>
-        <Contributed of={replacement} props={props} />
+        <Contributed of={replacement} props={given} />
       </Replaced>
     );
   };
 }
+
+export interface AlertProps {
+  children: ReactNode;
+}
+
+/** Says that something went wrong. */
+export const Alert = replaceable("ui.alert", ({ children }) => (
+  <p role="alert" className="my-4 text-danger">
+    {children}
+  </p>
+));
+
+/** Stands in for what is still loading. */
+export const Loading = replaceable("ui.loading", () => <p className="my-4">Loading…</p>);

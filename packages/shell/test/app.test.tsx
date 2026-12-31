@@ -62,7 +62,7 @@ test("a plugin adds a page, fills a slot and replaces a page", async () => {
   expect(screen.getByRole("link", { name: "Releases" }).getAttribute("aria-current")).toBe("page");
 
   fireEvent.click(screen.getByRole("link", { name: "web" }));
-  expect(await screen.findByRole("heading", { name: "acme/web" })).toBeTruthy();
+  expect(await screen.findByRole("heading", { name: "Releases" })).toBeTruthy();
   expect(window.location.pathname).toBe("/releases/acme/web");
   expect(asked("GET /repos/acme/web/runs")).toHaveLength(1);
 });
@@ -72,6 +72,8 @@ test("an action is sent, and the data it changed is loaded again", async () => {
     "POST /repos/acme/web/runs/7/rerun": () => new Response(null, { status: 204 }),
   });
   fireEvent.click(await screen.findByRole("button", { name: "Run again" }));
+  expect(asked("POST /repos/acme/web/runs/7/rerun")).toEqual([]);
+  fireEvent.click(screen.getByRole("button", { name: "Yes, run again" }));
   await waitFor(() => expect(asked("GET /repos/acme/web/runs")).toHaveLength(2));
   const [sent] = asked("POST /repos/acme/web/runs/7/rerun");
   expect(await sent?.json()).toEqual({ jobs: "all" });
@@ -82,6 +84,7 @@ test("an action that fails says why", async () => {
     "POST /repos/acme/web/runs/7/rerun": () => failure("forbidden", 403),
   });
   fireEvent.click(await screen.findByRole("button", { name: "Run again" }));
+  fireEvent.click(screen.getByRole("button", { name: "Yes, run again" }));
   expect((await screen.findByRole("alert")).textContent).toBe("Because of forbidden");
 });
 

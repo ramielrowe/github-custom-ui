@@ -1,7 +1,10 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join, relative, sep } from "node:path";
+import tailwindcss from "@tailwindcss/vite";
 import type { Plugin } from "vite";
 
 const VIRTUAL = "virtual:custom-ui-plugins";
+const STYLES = join(import.meta.dirname, "src/shell.css");
 /** Only in development, where Vite adds its own inline scripts and styles. */
 const NONCE = "development";
 /** Where avatars come from in the development stack. */
@@ -12,6 +15,8 @@ export interface CustomUiConfig {
   plugins: string[];
   /** Addresses of other services that plugins call, such as `https://releases.example.com`. */
   connect: string[];
+  /** The name of the app, in its header and in the title of each page. */
+  title?: string;
 }
 
 const isTextList = (value: unknown): value is string[] =>
@@ -19,7 +24,7 @@ const isTextList = (value: unknown): value is string[] =>
 
 /** Reads what the operator chose. Anything unexpected is an error, because it ends up in code and a policy. */
 export function parseConfig(text: string): CustomUiConfig {
-  const { plugins, connect, ...others } = JSON.parse(text) as Record<string, unknown>;
+  const { plugins, connect, title, ...others } = JSON.parse(text) as Record<string, unknown>;
   const [other] = Object.keys(others);
   if (other !== undefined) throw new Error(`custom-ui.json has the unknown setting "${other}"`);
   if (!isTextList(plugins)) throw new Error('custom-ui.json needs "plugins", a list of package names');
@@ -30,7 +35,36 @@ export function parseConfig(text: string): CustomUiConfig {
       throw new Error(`"${address}" in custom-ui.json has to be an address without a path or a final slash`);
     }
   }
-  return { plugins, connect };
+  if (title === undefined) return { plugins, connect };
+  if (typeof title !== "string" || !title.trim())
+    throw new Error('"title" in custom-ui.json has to be a text');
+  return { plugins, connect, title };
+}
+
+/** The folder of the package that a file belongs to. */
+function packageFolder(file: string): string {
+  const start = dirname(file);
+  for (let folder = start; folder !== dirname(folder); folder = dirname(folder)) {
+    const about = join(folder, "package.json");
+    // Some packages have more of these files inside, but those have no name.
+    if (existsSync(about) && JSON.parse(readFileSync(about, "utf8")).name) return folder;
+  }
+  return start;
+}
+
+/** Lets Tailwind find the class names in these packages, and read the `theme.css` of each plugin. */
+export function stylesFor(sdk: string, plugins: readonly string[]): string {
+  const path = (...parts: string[]) => {
+    const file = relative(dirname(STYLES), join(...parts)).replaceAll(sep, "/");
+    return JSON.stringify(file.startsWith(".") ? file : `./${file}`);
+  };
+  const themes = plugins.filter((folder) => existsSync(join(folder, "theme.css")));
+  return [
+    // With `static`, all of a theme's variables are there for normal CSS files too.
+    ...themes.map((folder) => `@import ${path(folder, "theme.css")} theme(static);`),
+    '@source ".";',
+    ...[join(sdk, "src"), ...plugins].map((folder) => `@source ${path(folder)};`),
+  ].join("\n");
 }
 
 /** Limits what the page can load and contact, even if someone manages to put their own markup in it. */
@@ -57,11 +91,17 @@ export function contentSecurityPolicy(connect: readonly string[], { development 
 }
 
 /** Builds the plugins from the operator's file into the frontend, and sets its content security policy. */
-export function customUi(configFile: string): Plugin {
+export function customUi(configFile: string): Plugin[] {
+  // Its first part adds to the stylesheet, so it has to come before Tailwind.
+  return [plugins(configFile), ...tailwindcss()];
+}
+
+function plugins(configFile: string): Plugin {
   const read = () => parseConfig(readFileSync(configFile, "utf8"));
   let development = false;
   return {
     name: "custom-ui",
+    enforce: "pre",
     config: (_config, { command, isPreview }) => {
       development = command === "serve" && !isPreview;
       return {
@@ -87,9 +127,21 @@ export function customUi(configFile: string): Plugin {
     load(id) {
       if (id !== `\0${VIRTUAL}`) return;
       this.addWatchFile(configFile);
-      const { plugins } = read();
+      const { plugins, title } = read();
       const imports = plugins.map((name, index) => `import p${index} from ${JSON.stringify(name)};`);
-      return `${imports.join("\n")}\nexport default [${plugins.map((_, index) => `p${index}`).join(", ")}];`;
+      return `${imports.join("\n")}\nexport default [${plugins.map((_, index) => `p${index}`).join(", ")}];
+export const title = ${JSON.stringify(title)};`;
+    },
+    async transform(code, id) {
+      if (id.split("?")[0] !== STYLES) return;
+      this.addWatchFile(configFile);
+      const folderOf = async (name: string) => {
+        const found = await this.resolve(name, id);
+        if (!found) throw new Error(`custom-ui.json lists "${name}", which is not installed`);
+        return packageFolder(found.id);
+      };
+      const folders = await Promise.all(read().plugins.map(folderOf));
+      return `${code}\n${stylesFor(await folderOf("@github-custom-ui/sdk"), folders)}`;
     },
     transformIndexHtml: () => [
       {

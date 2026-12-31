@@ -16,7 +16,9 @@
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
+    "@github-custom-ui/example-own-look": "^0.0.0",
     "@github-custom-ui/example-release-board": "0.0.0",
+    "@tailwindcss/vite": "^4.3.5",
     "@tanstack/react-query": "^5.109.0",
     "@testing-library/react": "^16.3.3",
     "@types/node": "^26.6.12",
@@ -24,6 +26,7 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.4.0",
     "jsdom": "^31.3.0",
+    "tailwindcss": "^4.3.5",
     "vite": "^8.4.6"
   }
 }

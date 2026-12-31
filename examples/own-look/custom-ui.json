@@ -1,0 +1,5 @@
+{
+  "title": "Acme Control Room",
+  "plugins": ["@github-custom-ui/standard-pages", "@github-custom-ui/example-own-look"],
+  "connect": []
+}

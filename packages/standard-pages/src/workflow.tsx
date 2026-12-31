@@ -1,9 +1,21 @@
 import {
+  Button,
+  Card,
+  Checkbox,
   defineFilters,
+  Field,
+  Input,
   type InputValue,
+  Items,
+  Load,
   type PageProps,
+  Problem,
   params as param,
+  RepoPage,
   type RepoRef,
+  Select,
+  Textarea,
+  TextFilter,
   useFilters,
   useGitHub,
   useNavigate,
@@ -16,8 +28,7 @@ import {
 } from "@github-custom-ui/sdk";
 import { type FormEvent, useState } from "react";
 import { useAll } from "./hooks.ts";
-import { Items, Load, Problem, TextFilter } from "./parts.tsx";
-import { RepoPage } from "./repo.tsx";
+import { FIELDS, Heading } from "./parts.tsx";
 import { RunTable } from "./runs.tsx";
 import { EnableOrDisable } from "./workflows.tsx";
 
@@ -34,30 +45,32 @@ export function WorkflowDetails({ params }: PageProps<"/repos/$owner/$name/workf
   const runs = useRuns(repo, { workflowId });
   return (
     <RepoPage repo={repo}>
-      <div className="std-heading">
+      <Heading>
         <h1>{workflow?.name ?? "Workflow"}</h1>
         {workflow && <EnableOrDisable workflow={workflow} />}
-      </div>
-      <p className="std-muted">
+      </Heading>
+      <p className="my-4 text-muted">
         {workflow && <a href={workflow.url}>{workflow.path}</a>}
         {workflow?.enabled === false && " This workflow is disabled."}
       </p>
       <Problem error={workflows.error} retry={workflows.refetch} />
 
-      <section className="std-card">
+      <Card>
         <h2>Start a run</h2>
-        <RefField repo={repo} value={ref ?? form.data?.ref} onChange={(ref) => change({ ref })} />
+        <div className="max-w-120">
+          <RefField repo={repo} value={ref ?? form.data?.ref} onChange={(ref) => change({ ref })} />
+        </div>
         <Load from={form}>
           {(form) =>
             form.canStart.allowed ? (
               // Another branch can have other fields, so it starts with a new form.
               <StartForm key={form.ref} repo={repo} workflowId={workflowId} form={form} />
             ) : (
-              <p className="std-muted">{form.canStart.reason}.</p>
+              <p className="my-4 text-muted">{form.canStart.reason}.</p>
             )
           }
         </Load>
-      </section>
+      </Card>
 
       <h2>Runs</h2>
       <Items from={runs} empty="This workflow has no runs yet.">
@@ -84,9 +97,8 @@ function RefField({ repo, value = "", onChange }: RefFieldProps) {
   if (typing) return <TextFilter label="Branch or tag" value={value} onChange={onChange} />;
   const other = "\n";
   return (
-    <label className="std-field">
-      Branch or tag
-      <select
+    <Field label="Branch or tag">
+      <Select
         value={value}
         onChange={({ target }) => (target.value === other ? setTyping(true) : onChange(target.value))}
       >
@@ -97,8 +109,8 @@ function RefField({ repo, value = "", onChange }: RefFieldProps) {
           </option>
         ))}
         <option value={other}>Type another name…</option>
-      </select>
-    </label>
+      </Select>
+    </Field>
   );
 }
 
@@ -122,14 +134,14 @@ function StartForm({ repo, workflowId, form }: StartFormProps) {
     });
   };
   return (
-    <form className="std-start" onSubmit={submit}>
+    <form className={FIELDS} onSubmit={submit}>
       {form.inputs.map((input) => (
         <InputControl key={input.name} repo={repo} input={input} />
       ))}
       <div>
-        <button type="submit" className="primary" disabled={start.isRunning}>
+        <Button type="submit" variant="primary" disabled={start.isRunning}>
           Start on {form.ref}
-        </button>
+        </Button>
       </div>
       <Problem error={start.error} />
     </form>
@@ -161,33 +173,30 @@ function InputControl({ repo, input }: { repo: RepoRef; input: WorkflowInput }) 
   const label = (
     <span>
       {description || name}
-      {input.required && field.type !== "boolean" && <span className="std-muted"> (required)</span>}
+      {input.required && field.type !== "boolean" && <span className="text-muted"> (required)</span>}
     </span>
   );
   if (field.type === "boolean") {
     return (
-      <label className="std-checkbox">
-        <input type="checkbox" name={name} defaultChecked={field.default} />
+      <Checkbox name={name} defaultChecked={field.default}>
         {label}
-      </label>
+      </Checkbox>
     );
   }
   const common = { name, required, defaultValue: String(field.default ?? "") };
   return (
-    // biome-ignore lint/a11y/noLabelWithoutControl: each kind of field has one
-    <label className="std-field">
-      {label}
+    <Field label={label}>
       {/* A text field would silently join the lines. */}
       {field.type === "string" &&
         (common.defaultValue.includes("\n") ? (
-          <textarea rows={4} {...common} />
+          <Textarea rows={4} {...common} />
         ) : (
-          <input type="text" {...common} />
+          <Input type="text" {...common} />
         ))}
-      {field.type === "number" && <input type="number" step="any" {...common} />}
+      {field.type === "number" && <Input type="number" step="any" {...common} />}
       {field.type === "choice" && <Choice options={field.options} {...common} />}
       {field.type === "environment" && <EnvironmentChoice repo={repo} {...common} />}
-    </label>
+    </Field>
   );
 }
 
@@ -199,14 +208,14 @@ interface ChoiceProps {
 
 function Choice({ options, defaultValue, ...select }: ChoiceProps & { options: readonly string[] }) {
   return (
-    <select {...select} defaultValue={defaultValue}>
+    <Select {...select} defaultValue={defaultValue}>
       {!options.includes(defaultValue) && <option value={defaultValue}>{defaultValue}</option>}
       {options.map((option) => (
         <option key={option} value={option}>
           {option}
         </option>
       ))}
-    </select>
+    </Select>
   );
 }
 
@@ -219,12 +228,12 @@ function EnvironmentChoice({ repo, ...choice }: ChoiceProps & { repo: RepoRef })
   if (isLoading) {
     // Being required and empty, it keeps the person from starting before it is ready.
     return (
-      <select required aria-busy="true">
+      <Select required aria-busy="true">
         <option value="">Loading…</option>
-      </select>
+      </Select>
     );
   }
   const list = (data?.data as { environments?: { name: string }[] } | undefined)?.environments;
-  if (!list || data?.nextPath) return <input type="text" {...choice} />;
+  if (!list || data?.nextPath) return <Input type="text" {...choice} />;
   return <Choice options={list.map(({ name }) => name)} {...choice} />;
 }

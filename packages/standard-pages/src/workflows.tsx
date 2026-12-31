@@ -1,14 +1,20 @@
 import {
+  Button,
+  Cell,
+  Confirm,
+  Items,
   Link,
   type PageProps,
+  Problem,
+  RepoPage,
+  Row,
+  Table,
   useDisableWorkflow,
   useEnableWorkflow,
   useWorkflows,
   type Workflow,
 } from "@github-custom-ui/sdk";
 import { useCanWrite } from "./hooks.ts";
-import { Confirm, Items, Problem, Table } from "./parts.tsx";
-import { RepoPage } from "./repo.tsx";
 
 export function Workflows({ params: repo }: PageProps<"/repos/$owner/$name/workflows">) {
   return (
@@ -18,21 +24,21 @@ export function Workflows({ params: repo }: PageProps<"/repos/$owner/$name/workf
         {(workflows) => (
           <Table columns={["Workflow", "File", "State"]}>
             {workflows.map((workflow) => (
-              <tr key={workflow.id}>
-                <td>
+              <Row key={workflow.id}>
+                <Cell>
                   <Link
                     to="/repos/$owner/$name/workflows/$workflowId"
                     params={{ ...workflow.repo, workflowId: String(workflow.id) }}
-                    className="std-title"
+                    className="font-semibold no-underline hover:underline"
                   >
                     {workflow.name}
                   </Link>
-                </td>
-                <td>
+                </Cell>
+                <Cell>
                   <a href={workflow.url}>{workflow.path}</a>
-                </td>
-                <td>{workflow.enabled ? "Enabled" : <span className="std-muted">Disabled</span>}</td>
-              </tr>
+                </Cell>
+                <Cell>{workflow.enabled ? "Enabled" : <span className="text-muted">Disabled</span>}</Cell>
+              </Row>
             ))}
           </Table>
         )}
@@ -60,9 +66,9 @@ export function EnableOrDisable({ workflow }: { workflow: Workflow }) {
         />
       )}
       {!workflow.enabled && !enable.isSwitchedOff && (
-        <button key="enable" type="button" disabled={enable.isRunning} onClick={() => enable.run(target)}>
+        <Button key="enable" disabled={enable.isRunning} onClick={() => enable.run(target)}>
           Enable
-        </button>
+        </Button>
       )}
       <Problem error={workflow.enabled ? disable.error : enable.error} />
     </>

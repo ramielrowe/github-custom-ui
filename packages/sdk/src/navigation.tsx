@@ -74,3 +74,6 @@ export function useNavigation(): { path: string; title: string }[] {
     .pages.filter((page) => page.navigation)
     .map(({ path, title }) => ({ path, title }));
 }
+
+/** The name of the app, which the operator can choose in `custom-ui.json`. */
+export const useAppTitle = (): string => useRequired(RegistryContext).title;
