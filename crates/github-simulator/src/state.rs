@@ -1,6 +1,7 @@
 use crate::{Urls, keys::KeyPair};
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use uuid::Uuid;
 
@@ -56,6 +57,10 @@ impl State {
 
     pub fn new_id(&mut self) -> u64 {
         self.next_id += 1;
+        self.next_id
+    }
+
+    pub fn last_id(&self) -> u64 {
         self.next_id
     }
 
@@ -134,6 +139,10 @@ pub struct Repo {
     /// By path.
     pub workflows: BTreeMap<String, Workflow>,
     pub environments: BTreeMap<String, Environment>,
+    /// What rulesets say about the default branch, as GitHub describes it.
+    pub branch_rules: Vec<Value>,
+    /// The older kind of protection for the default branch.
+    pub classic_protection: bool,
     /// Oldest first.
     pub deployments: Vec<Deployment>,
     pub artifacts: Vec<Artifact>,

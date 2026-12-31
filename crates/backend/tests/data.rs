@@ -1,24 +1,17 @@
 //! Reads and changes things through the API like a page does, against the simulated GitHub.
 
+mod support;
+
 use axum::{
     Router,
     body::{Body, to_bytes},
-    http::{Request, StatusCode},
+    http::Request,
 };
-use backend::{
-    AppState,
-    api::session::ActionName,
-    app,
-    config::Settings,
-    github::GitHubUrls,
-    github_app::{GitHubApp, Registration},
-    sessions::{self, Account},
-};
-use github_simulator::{AppInput, RepoInput, Role, Simulator};
+use backend::{AppState, api::session::ActionName, github::GitHubUrls};
+use github_simulator::{RepoInput, Role, Simulator};
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use tower::ServiceExt;
-use url::Url;
+use support::{Backend, Person, app_of, settings};
 
 const CI: &str = ".github/workflows/ci.yml";
 const CI_FILE: &str = "
@@ -44,25 +37,6 @@ jobs:
     steps: [{ name: Ship, run: ./ship.sh }]
 ";
 
-struct Backend {
-    github: Simulator,
-    state: AppState,
-    app_id: u64,
-}
-
-fn settings(github: GitHubUrls, disabled_actions: Vec<ActionName>) -> Settings {
-    Settings {
-        public_url: "https://ci.example.com".parse().unwrap(),
-        webhook_url: None,
-        organization: "acme".to_owned().try_into().unwrap(),
-        team: None,
-        encryption_key: [1; 32],
-        github,
-        frontend: None,
-        disabled_actions,
-    }
-}
-
 /// A backend for one private repo. Alice can write to it, Bob can read it, and Eve does not see it.
 async fn backend(database: &PgPool, disabled_actions: Vec<ActionName>) -> Backend {
     let github = Simulator::start("acme").await;
@@ -73,98 +47,7 @@ async fn backend(database: &PgPool, disabled_actions: Vec<ActionName>) -> Backen
     let files = [(CI, CI_FILE), (DEPLOY, DEPLOY_FILE), ("docs/a b.md", "Read me\n")];
     github.add_repo("web", RepoInput { private: true, access: &access, files: &files });
 
-    let url = Url::parse(&github.urls().web).unwrap();
-    let settings = settings(GitHubUrls::simulated(&url, &url), disabled_actions);
-    let state = AppState::new(database.clone(), settings);
-    let app = github.add_app(AppInput::for_tests("https://ci.example.com/", "http://127.0.0.1:1/"));
-    github.install(app.id, "alice", None);
-    let registration = json!({
-        "id": app.id, "slug": app.slug, "client_id": app.client_id,
-        "client_secret": app.client_secret, "pem": app.private_key_pem(),
-        "webhook_secret": null, "owner": { "id": 1, "login": "acme" },
-    });
-    let registration: Registration = serde_json::from_value(registration).unwrap();
-    assert!(GitHubApp::save(&state, &registration).await.unwrap());
-    Backend { github, state, app_id: app.id }
-}
-
-impl Backend {
-    async fn sign_in(&self, login: &str) -> Person {
-        let tokens = self.github.sign_in(self.app_id, login);
-        let tokens = json!({ "access_token": tokens.access_token, "expires_in": 28800,
-            "refresh_token": tokens.refresh_token });
-        let user = reqwest::Client::builder().user_agent("tests").no_proxy().build().unwrap();
-        let user = user.get(format!("{}/user", self.github.urls().api));
-        let user = user.bearer_auth(tokens["access_token"].as_str().unwrap());
-        let account: Account = user.send().await.unwrap().json().await.unwrap();
-        let id = account.id;
-        let app = GitHubApp::load(&self.state).await.unwrap().unwrap();
-        let tokens = serde_json::from_value(tokens).unwrap();
-        let cookie = sessions::create(&self.state, &app, account, tokens).await.unwrap();
-        Person { app: app_of(&self.state), cookie, id }
-    }
-}
-
-fn app_of(state: &AppState) -> Router {
-    app(state.clone())
-}
-
-struct Person {
-    app: Router,
-    cookie: String,
-    id: u64,
-}
-
-impl Person {
-    async fn send(&self, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
-        let request = Request::builder()
-            .method(method)
-            .uri(format!("/api/v1{path}"))
-            .header("cookie", format!("__Host-custom-ui-session={}", self.cookie))
-            .header("x-custom-ui", "1")
-            .header("x-custom-ui-person", self.id)
-            .header("content-type", "application/json")
-            .body(body.map_or_else(Body::empty, |body| Body::from(body.to_string())));
-        let response = self.app.clone().oneshot(request.unwrap()).await.unwrap();
-        let status = response.status();
-        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        assert!(!String::from_utf8_lossy(&body).contains("ghu_"), "a browser got a token");
-        (status, serde_json::from_slice(&body).unwrap_or_default())
-    }
-
-    async fn get(&self, path: &str) -> Value {
-        let (status, body) = self.send("GET", path, None).await;
-        assert_eq!(status, StatusCode::OK, "{path}: {body}");
-        body
-    }
-
-    async fn post(&self, path: &str, body: Value) -> Value {
-        let (status, answer) = self.send("POST", path, Some(body)).await;
-        assert!(status.is_success(), "{path}: {status} {answer}");
-        answer
-    }
-
-    /// The code of the error.
-    async fn refused(&self, method: &str, path: &str, body: Option<Value>) -> String {
-        let (status, body) = self.send(method, path, body).await;
-        assert!(!status.is_success(), "{path}: {body}");
-        body["error"]["code"].as_str().unwrap_or_else(|| panic!("{path}: {status}")).to_owned()
-    }
-
-    /// Follows the cursor to the end, and gives one field of every item.
-    async fn all(&self, path: &str, field: &str) -> Vec<Value> {
-        let mut found = Vec::new();
-        let mut cursor = String::new();
-        loop {
-            let separator = if path.contains('?') { '&' } else { '?' };
-            let page = self.get(&format!("{path}{separator}cursor={cursor}")).await;
-            found.extend(page["items"].as_array().unwrap().iter().map(|item| item[field].clone()));
-            match page["nextCursor"].as_str() {
-                Some(next) => cursor = next.to_owned(),
-                None => return found,
-            }
-        }
-    }
+    support::start(database, github, disabled_actions).await
 }
 
 #[sqlx::test(migrator = "backend::MIGRATIONS")]
@@ -662,6 +545,8 @@ async fn bad_input_is_refused_in_the_api_error_format(database: PgPool) {
         ("GET", "/repos/acme/a%2Fb", None),
         ("GET", "/repos/../web", None),
         ("GET", "/approvals?repo=../../x", None),
+        ("GET", "/approvals?cursor=x", None),
+        ("GET", "/approvals?state=waiting", None),
         ("GET", "/github?path=", None),
         ("POST", dispatch, None),
         ("POST", dispatch, Some(json!({ "ref": "main", "other": 1 }))),
@@ -675,11 +560,21 @@ async fn bad_input_is_refused_in_the_api_error_format(database: PgPool) {
     for path in ["/repos/acme/web/runs?branch=&status=&workflowId=&cursor", "/repos?search="] {
         alice.get(path).await;
     }
-    // Approvals are not built yet, but their input is checked already.
     for query in ["?repo=&state=&canApprove=&environment&cursor=", "?repo=acme/web&repo=acme%2Fapi"]
     {
-        let path = format!("/approvals{query}");
-        assert_eq!(alice.refused("GET", &path, None).await, "not_implemented", "{path}");
+        assert_eq!(alice.get(&format!("/approvals{query}")).await["items"], json!([]), "{query}");
+    }
+    let approvals = "/repos/acme/web/approvals";
+    for body in [
+        json!({ "environment": "" }),
+        json!({ "environment": "x".repeat(256) }),
+        json!({ "environment": "production", "sha": "main" }),
+        json!({ "environment": "production", "comment": "x".repeat(2001) }),
+        json!({ "environment": "production", "comment": "a\u{0}b" }),
+        // No rules say who approves it.
+        json!({ "environment": "production" }),
+    ] {
+        assert_eq!(alice.refused("POST", approvals, Some(body)).await, "invalid_request");
     }
 }
 

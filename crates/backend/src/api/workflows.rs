@@ -1,12 +1,12 @@
 use super::{
-    common::{Link, Name, Page, PageQuery, Permission, RepoRef},
+    common::{Link, Name, Page, PageQuery, Permission, RepoRef, Sha},
     repo_api::{RepoApi, encode, query},
     repos::{Access, read_repo},
     runs::change,
     session::ActionName,
 };
 use crate::{
-    audit,
+    approvals, audit,
     error::{ApiError, ApiResult, ErrorCode},
     extract::{self, Path, Query},
     github::GitHubError,
@@ -21,7 +21,7 @@ use base64::{
 };
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use utoipa::{IntoParams, ToSchema};
 
@@ -180,27 +180,39 @@ pub async fn list_workflows(
     Ok(Json(page.await?))
 }
 
-/// Reads a text file at a branch or tag. Gives nothing if either does not exist.
-async fn read_file(api: &RepoApi, path: &str, reference: &str) -> ApiResult<Option<String>> {
-    #[derive(Deserialize)]
-    struct File {
-        /// Empty for a large file.
-        content: String,
+/// A file, as GitHub sends it.
+#[derive(Deserialize)]
+struct File {
+    /// Empty for a large file.
+    content: String,
+}
+
+impl File {
+    fn text(self) -> ApiResult<String> {
+        // GitHub breaks the text into lines.
+        let content: String = self.content.split_whitespace().collect();
+        let config =
+            GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent);
+        let bytes = GeneralPurpose::new(&STANDARD, config)
+            .decode(content)
+            .map_err(|error| GitHubError::Unexpected(error.to_string()))?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
+}
+
+/// Reads a text file at a branch or tag. Gives nothing if either does not exist.
+pub async fn read_file(api: &RepoApi, path: &str, reference: &str) -> ApiResult<Option<String>> {
     let path = path.split('/').map(encode).collect::<Vec<_>>().join("/");
     let file = format!("/contents/{path}?{}", query(&[("ref", Some(reference))]));
-    let file: File = match api.get(&file).await {
-        Err(error) if error.code == ErrorCode::NotFound => return Ok(None),
-        file => file?,
-    };
-    // GitHub breaks the text into lines.
-    let content: String = file.content.split_whitespace().collect();
-    let config =
-        GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent);
-    let bytes = GeneralPurpose::new(&STANDARD, config)
-        .decode(content)
-        .map_err(|error| GitHubError::Unexpected(error.to_string()))?;
-    Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
+    match api.get::<File>(&file).await {
+        Err(error) if error.code == ErrorCode::NotFound => Ok(None),
+        file => file?.text().map(Some),
+    }
+}
+
+/// Reads a text file by the ID that Git gives to its content.
+pub async fn read_blob(api: &RepoApi, sha: &Sha) -> ApiResult<String> {
+    api.get::<File>(&format!("/git/blobs/{}", &**sha)).await?.text()
 }
 
 /// Describe the form that starts a workflow.
@@ -218,9 +230,18 @@ pub async fn get_workflow_form(
     let api = RepoApi::new(person, path.owner, path.name)?;
     let address = format!("/actions/workflows/{}", path.workflow_id);
     let (repo, workflow) = tokio::try_join!(read_repo(&api), api.get::<GitHubWorkflow>(&address))?;
-    let reference = input.r#ref.unwrap_or(repo.default_branch);
+    let reference = input.r#ref.unwrap_or_else(|| repo.default_branch.clone());
 
-    let (inputs, problem) = match read_file(&api, &workflow.path, &reference).await? {
+    let rules = async {
+        match approvals::read_head(&api, &repo.default_branch).await? {
+            Some(head) => approvals::load_rules(&api, &head).await,
+            None => Ok(None),
+        }
+    };
+    let (file, rules) = tokio::try_join!(read_file(&api, &workflow.path, &reference), rules)?;
+    let needs_approval = matches!(rules, Some(Ok(rules)) if rules.uses_workflow(&workflow.path));
+
+    let (inputs, problem) = match file {
         None => (Vec::new(), Some(format!("{reference} does not have this workflow"))),
         Some(text) => match workflow_file::inputs(&text) {
             Ok(inputs) => (inputs, None),
@@ -236,10 +257,35 @@ pub async fn get_workflow_form(
         Some("You need write access to this repo".into())
     } else if !workflow.is_enabled() {
         Some("This workflow is disabled".into())
+    } else if needs_approval {
+        Some("This workflow needs an approval. Ask for a deployment under Environments".into())
     } else {
         problem
     };
     Ok(Json(WorkflowForm { r#ref: reference, can_start: Permission::unless(reason), inputs }))
+}
+
+/// Starts a workflow, given by its ID or the name of its file. Gives the ID of the run.
+pub async fn start(api: &RepoApi, workflow: &str, request: &Value) -> ApiResult<u64> {
+    #[derive(Deserialize)]
+    struct Started {
+        workflow_run_id: u64,
+    }
+    let workflow = format!("/actions/workflows/{workflow}");
+    let answer = api.send(Method::POST, &format!("{workflow}/dispatches"), Some(request)).await;
+    let response = match answer {
+        // GitHub gives this for a disabled workflow too.
+        Err(error) if error.code == ErrorCode::InvalidRequest => {
+            let workflow = api.get::<GitHubWorkflow>(&workflow).await;
+            if workflow.is_ok_and(|workflow| !workflow.is_enabled()) {
+                return Err(ApiError::new(ErrorCode::Conflict, "This workflow is disabled"));
+            }
+            return Err(error);
+        }
+        answer => answer?,
+    };
+    let started: Started = response.json().await.map_err(GitHubError::from)?;
+    Ok(started.workflow_run_id)
 }
 
 /// Start a workflow.
@@ -255,10 +301,6 @@ pub async fn dispatch_workflow(
     Path(path): Path<WorkflowPath>,
     extract::Json(body): extract::Json<DispatchBody>,
 ) -> ApiResult<Json<Dispatched>> {
-    #[derive(Deserialize)]
-    struct Started {
-        workflow_run_id: u64,
-    }
     let api = RepoApi::new(person, path.owner, path.name)?;
     // The names go into the record even if GitHub then refuses them, so they cannot be endless.
     if body.inputs.len() > 25 || body.inputs.keys().any(|name| name.len() > LONGEST_NAME) {
@@ -279,23 +321,8 @@ pub async fn dispatch_workflow(
 
     let repo = api.clone();
     let work = async move {
-        let workflow = format!("/actions/workflows/{}", path.workflow_id);
-        let answer =
-            api.send(Method::POST, &format!("{workflow}/dispatches"), Some(&request)).await;
-        let response = match answer {
-            // GitHub gives this for a disabled workflow too.
-            Err(error) if error.code == ErrorCode::InvalidRequest => {
-                let workflow = api.get::<GitHubWorkflow>(&workflow).await;
-                if workflow.is_ok_and(|workflow| !workflow.is_enabled()) {
-                    let message = "This workflow is disabled";
-                    return Err(ApiError::new(ErrorCode::Conflict, message));
-                }
-                return Err(error);
-            }
-            answer => answer?,
-        };
-        let started: Started = response.json().await.map_err(GitHubError::from)?;
-        Ok(Dispatched { run_id: started.workflow_run_id })
+        let run_id = start(&api, &path.workflow_id.to_string(), &request).await?;
+        Ok(Dispatched { run_id })
     };
     Ok(Json(audit::change(&repo, ActionName::WorkflowDispatch, details, work).await?))
 }

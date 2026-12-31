@@ -775,7 +775,13 @@ async fn team_membership_and_files_can_be_read() {
     assert_eq!(bob.get(&format!("{team}/eve")).await["state"], "pending");
 
     let folder = "/repos/acme/web/contents/.github/workflows";
-    assert_eq!(bob.status(Method::GET, folder, Value::Null).await, 501);
+    let list = bob.get(folder).await;
+    let entry = list.as_array().unwrap().iter().find(|entry| entry["path"] == DEPLOY).unwrap();
+    assert_eq!((&entry["name"], &entry["type"]), (&json!("deploy.yml"), &json!("file")));
+    let blob = format!("/repos/acme/web/git/blobs/{}", entry["sha"].as_str().unwrap());
+    let blob = bob.get(&blob).await["content"].as_str().unwrap().replace('\n', "");
+    let text = base64::engine::general_purpose::STANDARD.decode(blob).unwrap();
+    assert_eq!(text, DEPLOY_FILE.as_bytes());
     let file = bob.get(&format!("/repos/acme/web/contents/{DEPLOY}?ref=main")).await;
     let content = file["content"].as_str().unwrap().replace('\n', "");
     let text = base64::engine::general_purpose::STANDARD.decode(content).unwrap();
@@ -783,6 +789,43 @@ async fn team_membership_and_files_can_be_read() {
 
     github.uninstall(app.id, "alice");
     assert_eq!(bob.status(Method::GET, &format!("{team}/alice"), Value::Null).await, 403);
+}
+
+#[tokio::test]
+async fn branches_can_be_compared_and_have_rules() {
+    let github = github().await;
+    let app = installed_app(&github, "http://127.0.0.1:1/");
+    let bob = Person::new(&github, &app, "bob");
+    let first = github.head("web", "main");
+    let other = github.push("web", "other", "alice", "Other", &[("a", "1")]);
+    let second = github.push("web", "main", "alice", "Second", &[("b", "2")]);
+
+    let web = "/repos/acme/web";
+    let status = async |base: &str| {
+        let path = format!("{web}/compare/{base}...main?per_page=1&page=2");
+        bob.get(&path).await["status"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(status(&first).await, "ahead");
+    assert_eq!(status(&second).await, "identical");
+    assert_eq!(status(&other).await, "diverged");
+    let back = bob.get(&format!("{web}/compare/{second}...{first}")).await;
+    assert_eq!(back["status"], "behind");
+    let id = bob.get(web).await["id"].clone();
+    assert_eq!(bob.get(&format!("/repositories/{id}")).await["name"], "web");
+    let unknown = format!("{web}/compare/{}...main?per_page=1&page=2", "a".repeat(40));
+    assert_eq!(bob.status(Method::GET, &unknown, Value::Null).await, 404);
+
+    let branch = bob.get(&format!("{web}/branches/main")).await;
+    assert_eq!((&branch["commit"]["sha"], &branch["protected"]), (&json!(second), &json!(false)));
+    assert_eq!(bob.get(&format!("{web}/rules/branches/main")).await, json!([]));
+    github.protect("web", 2);
+    assert_eq!(bob.get(&format!("{web}/branches/main")).await["protected"], true);
+    let rules = bob.get(&format!("{web}/rules/branches/main")).await;
+    assert_eq!(rules[0]["parameters"]["required_approving_review_count"], 2);
+
+    github.add_environment("web", "production", Some(&["main"]));
+    let policies = format!("{web}/environments/production/deployment-branch-policies");
+    assert_eq!(bob.get(&policies).await["branch_policies"][0]["name"], "main");
 }
 
 #[tokio::test]
@@ -908,4 +951,10 @@ async fn apps_and_sign_ins_survive_a_restart() {
     let response = client().get(url).bearer_auth(jwt).send().await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert_ne!(after.add_app(AppInput::for_tests(CALLBACK, "http://127.0.0.1:1/")).id, app.id);
+
+    // The backend remembers runs, so a later simulator must not use their IDs again.
+    let run = before.dispatch("web", DEPLOY, "main", "bob");
+    let third = github().await;
+    third.restore_apps(&before.save_apps()).unwrap();
+    assert!(third.dispatch("web", DEPLOY, "main", "bob") > run);
 }

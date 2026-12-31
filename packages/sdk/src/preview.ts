@@ -109,16 +109,11 @@ export function useReject(): Action<Decision, Approval> {
 }
 
 /** Withdraws a request. */
-export function useCancelApproval(): Action<Decision, Approval> {
+export function useCancelApproval(): Action<{ approval: Approval }, Approval> {
   return useAction(
     "approval.cancel",
-    (api, { approval, comment = null }) =>
-      unwrap(
-        api.POST("/approvals/{approvalId}/cancel", {
-          params: { path: { approvalId: approval.id } },
-          body: { comment },
-        }),
-      ),
+    (api, { approval }) =>
+      unwrap(api.POST("/approvals/{approvalId}/cancel", { params: { path: { approvalId: approval.id } } })),
     (queries, { approval }) =>
       refresh(queries, [{ type: "approval", repo: approval.repo, approvalId: approval.id }]),
   );

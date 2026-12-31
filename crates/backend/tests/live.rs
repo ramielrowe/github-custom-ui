@@ -227,6 +227,36 @@ async fn people_hear_only_about_repos_that_they_can_see(database: PgPool) {
     assert!(bob.is_silent().await);
 }
 
+#[sqlx::test(migrator = "backend::MIGRATIONS")]
+async fn the_run_of_an_approval_changes_the_approval_too(database: PgPool) {
+    let setup = setup(&database).await;
+    setup.listen().await;
+    let run = setup.run("web");
+    setup.github.webhooks_sent().await;
+    let alice = setup.sign_in("alice").await;
+    let request = Request::get("/api/v1/repos/acme/web").header("cookie", &alice);
+    let request = request.body(Body::empty()).unwrap();
+    let response = app(setup.copies[0].clone()).oneshot(request).await.unwrap();
+    let web = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let web: Value = serde_json::from_slice(&web).unwrap();
+    let id: i64 = sqlx::query_scalar(
+        "insert into approvals (repo_id, repo_owner, repo_name, environment, sha, state, run_id,
+            requested_by_id, requested_by_login, requested_by_avatar, decided_by_id, decided_at)
+         values ($1, 'acme', 'web', 'production', 'x', 'approved', $2, 1, 'a', 'a', 2, now())
+         returning id",
+    )
+    .bind(web["id"].as_i64())
+    .bind(i64::try_from(run).unwrap())
+    .fetch_one(&database)
+    .await
+    .unwrap();
+
+    let mut signals = setup.follow(&alice).await;
+    setup.github.finish(run);
+    let expected = json!({ "type": "approval", "repo": repo("web"), "approvalId": id.to_string() });
+    while signals.next().await.unwrap() != expected {}
+}
+
 const TEN_MINUTES: u64 = 10 * 60;
 
 #[sqlx::test(migrator = "backend::MIGRATIONS")]

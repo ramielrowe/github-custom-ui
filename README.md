@@ -10,6 +10,7 @@ The project is still young. Today it can:
 - list workflow runs, with their jobs, steps and logs
 - dispatch, re-run and cancel workflow runs, and enable or disable workflows
 - show the latest deployment of each environment, and the deployment history
+- require an approval from a team before a deployment, without GitHub's required reviewers
 - load plugins with your own pages and components
 
 Logs are available once a job has finished. Until then, the page links to the live log on GitHub.
@@ -26,6 +27,9 @@ docker compose up --watch
 The first start takes a few minutes, because it compiles the backend. When it is ready, the backend logs a
 setup link. Open it to register and install the app, then sign in as Alice, Bob or Carol. The simulator asks
 for no password.
+
+To try approvals, request a deployment to production as Alice, on the Environments page of a repo. Then sign in
+as Bob and approve it.
 
 Frontend changes reload in the browser. Changes to the Rust code restart the backend and the simulator.
 
@@ -62,8 +66,9 @@ docker compose -f compose.yaml -f compose.github.yaml down --volumes
 ### Webhook tunnel
 
 The override also starts a Cloudflare quick tunnel, so that GitHub can deliver webhooks to your machine. It
-needs no Cloudflare account. It exposes only the webhook endpoint, and the backend verifies the signature of
-every delivery. The hostname changes on each start, and the backend updates the app's webhook URL to match.
+needs no Cloudflare account. It exposes only two endpoints: the one for webhooks, and the one where deploy jobs
+check their [approval](#deployment-approvals). The backend verifies the signature of every webhook and every job
+token. The hostname changes on each start, and the backend updates the app's webhook URL to match.
 
 If the tunnel is not up within a minute, the backend logs a warning and starts without it. What to do next
 depends on the setup:
@@ -83,17 +88,17 @@ If your app was registered before this project had the tunnel, [register it agai
 The backend is configured through environment variables. The Compose files set the required ones for
 development.
 
-| Variable           | Required | Description                                                                                                                                                                                     |
-| ------------------ | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `PUBLIC_URL`       | yes      | The origin that browsers use, such as `https://ci.example.com`. It must use HTTPS, except on localhost.                                                                                         |
-| `GITHUB_ORG`       | yes      | The GitHub organization to serve.                                                                                                                                                               |
-| `ENCRYPTION_KEY`   | yes      | 32 random bytes in base64. It encrypts the stored credentials, so keep it apart from the database.                                                                                              |
-| `DATABASE_URL`     | yes      | The PostgreSQL connection URL.                                                                                                                                                                  |
-| `GITHUB_TEAM`      | no       | The slug of a team. Only its members can sign in, including members of its child teams.                                                                                                         |
-| `WEBHOOK_URL`      | no       | Where GitHub delivers webhooks. With an HTTPS `PUBLIC_URL`, it defaults to `/webhooks/github` on that origin.                                                                                   |
-| `FRONTEND_DIR`     | no       | The built frontend, which `npm run build` writes to `packages/shell/dist`. Without it, the backend serves no frontend. The Compose stack leaves it out, because Vite serves the frontend there. |
-| `DISABLED_ACTIONS` | no       | A comma-separated list of actions to turn off for everyone: `run.cancel`, `run.rerun`, `workflow.dispatch`, `workflow.enable` and `workflow.disable`.                                           |
-| `PORT`             | no       | The port to listen on. The default is 4000.                                                                                                                                                     |
+| Variable           | Required | Description                                                                                                                                                                                                                         |
+| ------------------ | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PUBLIC_URL`       | yes      | The origin that browsers use, such as `https://ci.example.com`. It must use HTTPS, except on localhost.                                                                                                                             |
+| `GITHUB_ORG`       | yes      | The GitHub organization to serve.                                                                                                                                                                                                   |
+| `ENCRYPTION_KEY`   | yes      | 32 random bytes in base64. It encrypts the stored credentials, so keep it apart from the database.                                                                                                                                  |
+| `DATABASE_URL`     | yes      | The PostgreSQL connection URL.                                                                                                                                                                                                      |
+| `GITHUB_TEAM`      | no       | The slug of a team. Only its members can sign in, including members of its child teams.                                                                                                                                             |
+| `WEBHOOK_URL`      | no       | Where GitHub delivers webhooks. With an HTTPS `PUBLIC_URL`, it defaults to `/webhooks/github` on that origin.                                                                                                                       |
+| `FRONTEND_DIR`     | no       | The built frontend, which `npm run build` writes to `packages/shell/dist`. Without it, the backend serves no frontend. The Compose stack leaves it out, because Vite serves the frontend there.                                     |
+| `DISABLED_ACTIONS` | no       | A comma-separated list of actions to turn off for everyone: `run.cancel`, `run.rerun`, `workflow.dispatch`, `workflow.enable`, `workflow.disable`, `approval.request`, `approval.approve`, `approval.reject` and `approval.cancel`. |
+| `PORT`             | no       | The port to listen on. The default is 4000.                                                                                                                                                                                         |
 
 If you change `PUBLIC_URL` after the setup, also update the homepage, callback and setup URLs in the GitHub
 App's settings. The backend updates a changed `WEBHOOK_URL` on GitHub by itself. If there was no webhook URL
@@ -114,11 +119,21 @@ The frontend bundle contains your plugins, so the backend serves it only to peop
 Open pages update through webhooks, so GitHub has to be able to reach `WEBHOOK_URL`. Without webhooks,
 everything else still works, and a reload shows the current state.
 
+### Deployment approvals
+
+With approvals, one person requests a deployment and a member of an approver team approves it. The backend then
+dispatches the deploy workflow as the approver, and a step in the deploy job verifies the approval. This works on
+private repos with the GitHub Team plan.
+
+Runners have to be able to reach `/deploy-check` on the origin of `PUBLIC_URL` or `WEBHOOK_URL`. While the backend
+is down, protected deployments stop. [Approve deployments](docs/approvals.md) covers the setup of a repo, the
+GitHub settings that approvals rely on, and the emergency procedure.
+
 ### Audit log
 
 Every change that someone makes through the app is recorded in the `audit_log` table, with the person, the
 repo, the action, the time and the outcome. For workflow dispatches, it records the names of the inputs but
-not their values, because those could contain secrets.
+not their values, because those could contain secrets. Comments on approvals are only in the `approvals` table.
 
 ### Register the app again
 
@@ -159,8 +174,9 @@ The frontend is TypeScript and React. The backend is Rust.
 - `packages/shell`: the frontend application that loads the plugins
 - `packages/standard-pages`: the built-in pages, which are a plugin too
 - `packages/sdk`: the plugin SDK
+- `actions/check-approval`: the step that verifies an approval in a deploy job
 - `examples/release-board`: a sample plugin
-- `crates/backend`: the API, sign-in and webhook handling
+- `crates/backend`: the API, sign-in, approvals and webhook handling
 - `crates/github-simulator`: the GitHub simulator for development and tests
 
 ## Development

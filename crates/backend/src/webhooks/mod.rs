@@ -8,6 +8,7 @@ use crate::{
         common::{Name, RepoRef},
         signals::ChangeSignal,
     },
+    approvals::{self, store},
     github_app::GitHubApp,
     live::{self, Change},
 };
@@ -78,7 +79,16 @@ async fn handle(state: &AppState, headers: &HeaderMap, body: Body) -> Result<(),
         (StatusCode::BAD_REQUEST, "The webhook was not understood")
     })?;
     let Some(change) = change else { return Ok(()) };
-    live::publish(&state.database, &change).await.map_err(|error| failed(&error))
+    live::publish(&state.database, &change).await.map_err(|error| failed(&error))?;
+    // The end of a run can also be the end of a deployment that was approved.
+    if let Change { repo_id: Some(repo_id), signal: ChangeSignal::Run { run_id, .. } } = change {
+        let (repo_id, run_id) = (store::id(repo_id), store::id(run_id));
+        let approval = store::of_run(&state.database, repo_id, run_id).await;
+        if let Some(row) = approval.map_err(|error| failed(&error))? {
+            approvals::announce(state, &row).await;
+        }
+    }
+    Ok(())
 }
 
 fn is_signed(secret: &str, body: &[u8], signature: &[u8]) -> bool {

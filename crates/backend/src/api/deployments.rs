@@ -2,9 +2,15 @@ use super::{
     approvals::ApprovalPolicy,
     common::{Link, Page, PageQuery, Person, RepoRef, Sha},
     repo_api::RepoApi,
+    repos::{Repo, read_repo},
 };
 use crate::{
-    error::ApiResult,
+    approvals::{
+        policy::{BranchLimit, RepoPolicy},
+        rules::same_environment,
+        store,
+    },
+    error::{ApiError, ApiResult},
     extract::{Path, Query},
     sessions::{Account, SignedIn},
 };
@@ -150,24 +156,59 @@ impl GitHubDeployment {
     }
 }
 
+async fn complete(
+    api: &RepoApi,
+    repo_id: u64,
+    list: Vec<GitHubDeployment>,
+) -> ApiResult<Vec<Deployment>> {
+    let mut list = try_join_all(list.into_iter().map(|each| each.complete(api))).await?;
+    let runs: Vec<_> = list.iter().filter_map(|each| each.run_id).map(store::id).collect();
+    if runs.is_empty() {
+        return Ok(list);
+    }
+    // GitHub names the newest commit at the time, and not the one that was approved.
+    for (run, environment, sha) in
+        store::deployed(&api.person.state.database, store::id(repo_id), &runs).await?
+    {
+        let sha = Sha::try_from(sha).map_err(ApiError::internal)?;
+        for each in &mut list {
+            let is_same = same_environment(&each.environment, &environment);
+            if is_same && each.run_id.map(store::id) == Some(run) {
+                each.sha = sha.clone();
+            }
+        }
+    }
+    Ok(list)
+}
+
 #[derive(Deserialize)]
 struct GitHubEnvironment {
     name: String,
     html_url: String,
+    deployment_branch_policy: Option<BranchLimit>,
 }
 
 impl GitHubEnvironment {
-    async fn complete(self, api: &RepoApi) -> ApiResult<Option<Environment>> {
+    async fn complete(
+        self,
+        api: &RepoApi,
+        repo: &Repo,
+        policy: Option<&RepoPolicy>,
+    ) -> ApiResult<Option<Environment>> {
         let filters = [("environment", Some(&*self.name))];
         let convert = |list: Vec<GitHubDeployment>| list;
         let latest = api.list("/deployments", &filters, 1, None, convert).await?;
-        let latest_deployment = match latest.items.into_iter().next() {
-            Some(deployment) => Some(deployment.complete(api).await?),
+        let latest_deployment = complete(api, repo.id, latest.items).await?.into_iter().next();
+        let approval = match policy {
+            Some(policy) => {
+                let limit = self.deployment_branch_policy.as_ref();
+                policy.describe(api, repo, &self.name, limit).await?
+            }
             None => None,
         };
         let Some(url) = Link::new(&self.html_url) else { return Ok(None) };
         let repo = api.repo.clone();
-        Ok(Some(Environment { repo, name: self.name, latest_deployment, approval: None, url }))
+        Ok(Some(Environment { repo, name: self.name, latest_deployment, approval, url }))
     }
 }
 
@@ -189,8 +230,10 @@ pub async fn list_environments(
     let api = RepoApi::new(person, path.owner, path.name)?;
     let convert = |list: Environments| list.environments;
     let page = api.list("/environments", &[], PAGE_SIZE, input.cursor.as_deref(), convert).await?;
-    let items = try_join_all(page.items.into_iter().map(|each| each.complete(&api))).await?;
-    let items = items.into_iter().flatten().collect();
+    let repo = read_repo(&api).await?;
+    let policy = RepoPolicy::load(&api, &repo).await?;
+    let items = page.items.into_iter().map(|each| each.complete(&api, &repo, policy.as_ref()));
+    let items = try_join_all(items).await?.into_iter().flatten().collect();
     Ok(Json(Page { items, next_cursor: page.next_cursor }))
 }
 
@@ -211,7 +254,7 @@ pub async fn list_deployments(
     let convert = |list: Vec<GitHubDeployment>| list;
     let page =
         api.list("/deployments", &filters, PAGE_SIZE, input.cursor.as_deref(), convert).await?;
-    let items = try_join_all(page.items.into_iter().map(|each| each.complete(&api))).await?;
+    let items = complete(&api, read_repo(&api).await?.id, page.items).await?;
     Ok(Json(Page { items, next_cursor: page.next_cursor }))
 }
 

@@ -16,7 +16,7 @@
   "paths": {
     "/approvals": {
       "get": {
-        "summary": "List approvals across repos, newest first.",
+        "summary": "List approvals across repos, newest first. A part can have no items and still not be the last one,\nwhen `canApprove` is given.",
         "operationId": "list_approvals",
         "parameters": [
           {
@@ -180,7 +180,7 @@
     },
     "/approvals/{approvalId}/cancel": {
       "post": {
-        "summary": "Withdraw a request.",
+        "summary": "Withdraw a request. Only the person who asked can do it.",
         "operationId": "cancel_approval",
         "parameters": [
           {
@@ -192,16 +192,6 @@
             }
           }
         ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CancelApprovalBody"
-              }
-            }
-          },
-          "required": true
-        },
         "responses": {
           "200": {
             "description": "OK",
@@ -1466,6 +1456,7 @@
           "canReject",
           "comment",
           "decisions",
+          "deployedSha",
           "environment",
           "id",
           "outcome",
@@ -1477,7 +1468,8 @@
           "sha",
           "state",
           "style",
-          "updatedAt"
+          "updatedAt",
+          "warning"
         ],
         "properties": {
           "canApprove": {
@@ -1501,6 +1493,17 @@
               "$ref": "#/components/schemas/ApprovalDecision"
             }
           },
+          "deployedSha": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Sha",
+                "description": "The commit of the last approval that was deployed there, to compare with. Null if there is none, or\nif this request is not waiting any more."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "environment": {
             "type": "string"
           },
@@ -1512,7 +1515,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/ApprovalOutcome",
-                "description": "Null until `state` is `done`."
+                "description": "Null until `state` is `done`, and also after that if someone deleted the run on GitHub."
               },
               {
                 "type": "null"
@@ -1570,6 +1573,13 @@
           "updatedAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "warning": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What went wrong with the approval itself, written for people."
           }
         }
       },
@@ -1755,18 +1765,6 @@
             "description": "Downloads the artifact from GitHub."
           }
         }
-      },
-      "CancelApprovalBody": {
-        "type": "object",
-        "properties": {
-          "comment": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "additionalProperties": false
       },
       "CancelRunBody": {
         "type": "object",

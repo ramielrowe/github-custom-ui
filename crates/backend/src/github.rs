@@ -2,6 +2,7 @@
 
 use crate::error::{ApiError, ErrorCode};
 use chrono::{DateTime, TimeDelta, Utc};
+use jsonwebtoken::jwk::JwkSet;
 use reqwest::{
     Client, Method, Response, StatusCode,
     header::{CONTENT_LENGTH, HeaderMap, IF_NONE_MATCH, LINK, RANGE},
@@ -25,6 +26,8 @@ pub struct GitHubUrls {
     /// The website, as the backend reaches it. Only a simulated GitHub has another address here.
     pub web_internal: String,
     pub api: String,
+    /// Who signs the tokens with which jobs prove which run they belong to.
+    pub oidc: String,
 }
 
 impl Default for GitHubUrls {
@@ -33,6 +36,7 @@ impl Default for GitHubUrls {
             web: "https://github.com".into(),
             web_internal: "https://github.com".into(),
             api: "https://api.github.com".into(),
+            oidc: "https://token.actions.githubusercontent.com".into(),
         }
     }
 }
@@ -44,6 +48,7 @@ impl GitHubUrls {
             web: for_browsers.as_str().trim_end_matches('/').to_owned(),
             web_internal: internal.to_owned(),
             api: format!("{internal}/api"),
+            oidc: format!("{internal}/oidc"),
         }
     }
 }
@@ -218,6 +223,16 @@ impl GitHub {
         path: &str,
     ) -> Result<T, GitHubError> {
         Ok(self.send(auth, Method::GET, path, None).await?.json().await?)
+    }
+
+    /// The keys with which GitHub signs the tokens of jobs.
+    pub async fn signing_keys(&self) -> Result<JwkSet, GitHubError> {
+        let url = format!("{}/.well-known/jwks", self.urls.oidc);
+        let response = self.http.get(url).send().await?;
+        if !response.status().is_success() {
+            return Err(failure(response).await);
+        }
+        Ok(response.json().await?)
     }
 
     /// Downloads the last part of a file from an address that GitHub gave for it, with at most `most`

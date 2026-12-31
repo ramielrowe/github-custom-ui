@@ -71,7 +71,8 @@ For data without a hook, `useGitHub` reads from a list of GitHub addresses that 
 is in [`github.rs`](../crates/backend/src/api/github.rs).
 
 **Approvals are a preview.** Their hooks are in `@github-custom-ui/sdk/preview`, and can still change in any
-version.
+version. Follow the permissions in the data, such as `approval.canApprove`: `allowed` says whether to show a
+button, and `reason` says why not. [Approve deployments](approvals.md) explains how approvals work.
 
 ## Use data from your own service
 

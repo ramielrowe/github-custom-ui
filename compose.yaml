@@ -69,6 +69,8 @@ services:
     command: cargo run --locked -p github-simulator
     environment:
       INTERNAL_URL: http://github:4010
+      # Deploy jobs ask here whether they were approved.
+      BACKEND_URL: http://backend:4000
       # The backend's database remembers its app, so the simulated GitHub has to as well.
       STATE_FILE: /app/target/simulated-github.json
       RUST_LOG: info
