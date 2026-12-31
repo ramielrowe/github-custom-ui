@@ -406,8 +406,9 @@ details:
 
 [Write a plugin](docs/plugins.md) covers the SDK. There are two working samples:
 [`examples/release-board`](examples/release-board) adds pages, and [`examples/own-look`](examples/own-look) changes
-the look of everything. The guide has [a screenshot of that look](docs/plugins.md#give-the-whole-app-your-own-look). The [example shop](https://github.com/ramielrowe-test-org/custom-ui-test) is a complete plugin in a
-repo of its own, with the workflows behind it.
+the look of everything. The guide has [a screenshot of that look](docs/plugins.md#give-the-whole-app-your-own-look).
+The [example shop](https://github.com/ramielrowe-test-org/custom-ui-test) is a complete plugin in a repo of its own,
+with the workflows behind it.
 
 ## Repository layout
 
