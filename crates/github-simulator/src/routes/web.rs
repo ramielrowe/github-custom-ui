@@ -14,7 +14,7 @@ use axum::{
     extract::{Path, Query, State},
     http::{
         HeaderMap, StatusCode,
-        header::{ACCEPT, CONTENT_TYPE},
+        header::{ACCEPT, CONTENT_RANGE, CONTENT_TYPE, RANGE},
     },
     response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
@@ -33,6 +33,7 @@ pub fn router() -> Router<Simulator> {
         .route("/organizations/{org}/settings/apps/new", post(register_app))
         .route("/apps/{slug}/installations/new", get(install_app))
         .route("/simulated-logs/{job}", get(log_file))
+        .route("/simulated-artifacts/{artifact}", get(artifact_file))
         .route("/{picture}", get(avatar))
         .route("/oidc/.well-known/jwks", get(oidc_keys))
         .route("/oidc/.well-known/openid-configuration", get(oidc_configuration))
@@ -297,15 +298,60 @@ async fn install_app(
 }
 
 #[derive(Deserialize)]
-struct LogQuery {
+struct DownloadQuery {
     expires: i64,
+}
+
+/// GitHub keeps artifacts in a storage service, which can send parts of them. All of this was seen on
+/// the real one, also that it ignores a range that counts from the end.
+async fn artifact_file(
+    State(simulator): State<Simulator>,
+    Path(id): Path<u64>,
+    Query(query): Query<DownloadQuery>,
+    headers: HeaderMap,
+) -> Answer<Response> {
+    simulator.with(|state| {
+        if query.expires < state.now().timestamp() {
+            return Err(Failure::new(StatusCode::FORBIDDEN, "The address has expired"));
+        }
+        let mut artifacts = state.repos.values_mut().flat_map(|repo| &mut repo.artifacts);
+        let artifact = artifacts.find(|each| each.id == id).ok_or_else(Failure::not_found)?;
+        let size = artifact.content.len();
+        let range = headers.get(RANGE).and_then(|range| {
+            let (start, end) = range.to_str().ok()?.strip_prefix("bytes=")?.split_once('-')?;
+            let start: usize = start.parse().ok()?;
+            Some((start, end.parse().map_or(size, |end: usize| size.min(end + 1))))
+        });
+        let kind = match artifact.name.rsplit_once('.') {
+            _ if artifact.zipped => "application/zip",
+            Some((_, "json")) => "application/json",
+            Some((_, "html")) => "text/html",
+            _ => "application/octet-stream",
+        };
+        let Some((start, end)) = range else {
+            artifact.sent += size;
+            return Ok(([(CONTENT_TYPE, kind)], artifact.content.clone()).into_response());
+        };
+        if start >= size {
+            let message = "The range specified is invalid for the current size of the resource.";
+            return Err(Failure::new(StatusCode::RANGE_NOT_SATISFIABLE, message));
+        }
+        if artifact.breaks && start > 0 {
+            return Err(Failure::new(StatusCode::SERVICE_UNAVAILABLE, "The server is busy."));
+        }
+        artifact.sent += end - start;
+        let range = format!("bytes {start}-{}/{size}", end - 1);
+        let headers = [(CONTENT_TYPE, kind.to_owned()), (CONTENT_RANGE, range)];
+        let part = artifact.content.slice(start..end);
+        Ok((StatusCode::PARTIAL_CONTENT, headers, part).into_response())
+    })
 }
 
 /// A job's log, for a minute after the API gave out the address.
 async fn log_file(
     State(simulator): State<Simulator>,
     Path(job): Path<u64>,
-    Query(query): Query<LogQuery>,
+    Query(query): Query<DownloadQuery>,
 ) -> Answer<String> {
     simulator.with(|state| {
         if query.expires < state.now().timestamp() {

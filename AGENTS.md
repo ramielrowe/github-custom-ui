@@ -110,6 +110,12 @@ It keeps apps and sign-ins in `STATE_FILE`, because the backend's database remem
 - `/github` reads only the paths in `ALLOWED` in `api/github.rs`. Add none that answer with a file, a redirect
   or a token.
 - Cursors are GitHub's page numbers, except for approvals, where they are the ID of the last one.
+- `api/artifacts.rs` reads one file from an artifact, and `remote_file.rs` fetches only the parts that this
+  needs. GitHub's storage sends the whole file for a range that counts from the end, so always name the start.
+- An artifact's content is written by whatever ran in the workflow, on a public repo also by strangers. Send it
+  as plain text only, and never base a decision about access or approvals on it.
+- When a whole run starts again, GitHub deletes its earlier artifacts. Not tried yet: what it does when only the
+  failed jobs run again, and reading artifacts with a person's token.
 
 ## Approvals
 

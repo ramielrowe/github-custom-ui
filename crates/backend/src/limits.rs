@@ -9,11 +9,14 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 /// How many answers from GitHub one person can read at the same time.
 const REQUESTS_EACH: usize = 10;
 
-/// How many logs one person can download at the same time.
+/// How many logs and files from artifacts one person can download at the same time.
 const DOWNLOADS_EACH: usize = 3;
 
 /// How many logs can be on their way for all people together.
 const DOWNLOADS: usize = 20;
+
+/// How many files can be read from artifacts for all people together. They can be larger than logs.
+const ARTIFACTS: usize = 8;
 
 struct Person {
     requests: Arc<Semaphore>,
@@ -24,6 +27,7 @@ struct Person {
 pub struct Limits {
     people: Cache<u64, Arc<Person>>,
     downloads: Arc<Semaphore>,
+    artifacts: Arc<Semaphore>,
 }
 
 impl Default for Limits {
@@ -31,6 +35,7 @@ impl Default for Limits {
         Self {
             people: Cache::builder().time_to_idle(Duration::from_secs(10 * 60)).build(),
             downloads: Arc::new(Semaphore::new(DOWNLOADS)),
+            artifacts: Arc::new(Semaphore::new(ARTIFACTS)),
         }
     }
 }
@@ -57,6 +62,11 @@ impl Limits {
     pub async fn download(&self, person: u64) -> [OwnedSemaphorePermit; 2] {
         let own = permit(&self.person(person).downloads).await;
         [own, permit(&self.downloads).await]
+    }
+
+    pub async fn artifact(&self, person: u64) -> [OwnedSemaphorePermit; 2] {
+        let own = permit(&self.person(person).downloads).await;
+        [own, permit(&self.artifacts).await]
     }
 }
 

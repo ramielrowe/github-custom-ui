@@ -3,6 +3,7 @@
 use anyhow::Context;
 use chrono::{TimeDelta, Utc};
 use github_simulator::{RepoInput, Role, Simulator, Status, Step, Urls};
+use serde_json::json;
 use std::{env, fs, time::Duration};
 use tokio::net::TcpListener;
 
@@ -156,7 +157,13 @@ fn add_example(github: &Simulator) {
         github.advance_time(TimeDelta::days(1));
         github.push(repo, "main", "bob", "Describe the setup", &[("docs/setup.md", "Run it.\n")]);
         for run in github.active_runs() {
-            github.add_artifact(run, "test-report", 48_200);
+            let summary = json!({ "passed": 41, "failed": 0, "skipped": 2, "seconds": 73.5 });
+            let slowest = json!([{ "name": "signs in", "seconds": 9.1 }]);
+            let files = [
+                ("summary.json", &*summary.to_string()),
+                ("details/slowest.json", &slowest.to_string()),
+            ];
+            github.add_artifact(run, "test-results", &files);
         }
         play(github);
         github.push(repo, "faster-start", "bob", "Start faster", &[("start.sh", "exec app\n")]);

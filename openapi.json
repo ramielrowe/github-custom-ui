@@ -450,6 +450,127 @@
         }
       }
     },
+    "/repos/{owner}/{name}/artifacts/{artifactId}/file": {
+      "get": {
+        "summary": "Read one text file from an artifact, of at most 10 MB. The content behind an artifact's ID never\nchanges. The answer is the text itself, so callers of openapi-fetch need `parseAs: \"text\"`.",
+        "operationId": "read_artifact_file",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Name"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Name"
+            }
+          },
+          {
+            "name": "artifactId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "description": "The path of a file in the artifact, such as `details/7.json`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/repos/{owner}/{name}/artifacts/{artifactId}/files": {
+      "get": {
+        "summary": "List the files in an artifact.",
+        "operationId": "list_artifact_files",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Name"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Name"
+            }
+          },
+          {
+            "name": "artifactId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactFiles"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/repos/{owner}/{name}/deployments": {
       "get": {
         "summary": "List deployments, newest first.",
@@ -810,6 +931,7 @@
     },
     "/repos/{owner}/{name}/runs/{runId}/artifacts": {
       "get": {
+        "summary": "List the artifacts of a run. After a new attempt, the ones from before can be gone.",
         "operationId": "list_artifacts",
         "parameters": [
           {
@@ -836,6 +958,15 @@
               "type": "integer",
               "format": "int64",
               "minimum": 0
+            }
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "description": "Only artifacts with exactly this name.",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           },
           {
@@ -1766,6 +1897,44 @@
           }
         }
       },
+      "ArtifactFile": {
+        "type": "object",
+        "required": [
+          "path",
+          "sizeBytes"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Folders are separated by `/`."
+          },
+          "sizeBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unpacked, as the archive says.",
+            "minimum": 0
+          }
+        }
+      },
+      "ArtifactFiles": {
+        "type": "object",
+        "required": [
+          "files",
+          "truncated"
+        ],
+        "properties": {
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ArtifactFile"
+            }
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "There are more files than the ones listed here."
+          }
+        }
+      },
       "CancelRunBody": {
         "type": "object",
         "properties": {
@@ -2126,6 +2295,7 @@
           "not_found",
           "conflict",
           "rate_limited",
+          "too_large",
           "internal",
           "not_implemented",
           "github_unavailable"

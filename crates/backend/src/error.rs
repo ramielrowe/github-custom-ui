@@ -26,6 +26,8 @@ pub enum ErrorCode {
     /// The thing changed since the page was loaded, or it is in the wrong state.
     Conflict,
     RateLimited,
+    /// It is larger than what this API gives out.
+    TooLarge,
     Internal,
     /// This version of the backend does not support it.
     NotImplemented,
@@ -42,6 +44,7 @@ impl ErrorCode {
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::Conflict | Self::PersonChanged => StatusCode::CONFLICT,
             Self::RateLimited => StatusCode::TOO_MANY_REQUESTS,
+            Self::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
             Self::NotImplemented => StatusCode::NOT_IMPLEMENTED,
             Self::GithubUnavailable => StatusCode::BAD_GATEWAY,

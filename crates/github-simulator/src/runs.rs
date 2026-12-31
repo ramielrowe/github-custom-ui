@@ -7,7 +7,9 @@ use crate::{
     workflow_file::WorkflowFile,
 };
 use chrono::TimeDelta;
+use rawzip::ZipArchiveWriter;
 use serde_json::{Value, json};
+use std::io::Write;
 use uuid::Uuid;
 
 impl Simulator {
@@ -65,18 +67,44 @@ impl Simulator {
         });
     }
 
-    pub fn add_artifact(&self, run: u64, name: &str, size: u64) {
+    /// Uploads files as one artifact, like `actions/upload-artifact` does.
+    pub fn add_artifact(&self, run: u64, name: &str, files: &[(&str, &str)]) -> u64 {
+        let mut archive = ZipArchiveWriter::new(Vec::new());
+        for (path, content) in files {
+            let (mut entry, config) = archive.new_file(path).start().expect("a valid path");
+            let mut writer = config.wrap(&mut entry);
+            writer.write_all(content.as_bytes()).expect("memory can be written");
+            let (_, end) = writer.finish().expect("memory can be written");
+            entry.finish(end).expect("memory can be written");
+        }
+        self.add_archive(run, name, archive.finish().expect("memory can be written"))
+    }
+
+    /// Uploads an archive with any content, which can also be a bad one.
+    pub fn add_archive(&self, run: u64, name: &str, archive: Vec<u8>) -> u64 {
+        self.with(|state| state.add_artifact(run, name, archive, true))
+    }
+
+    /// Uploads one file as it is, like `actions/upload-artifact` does with `archive: false`. The
+    /// artifact gets the name of the file.
+    pub fn add_file_artifact(&self, run: u64, file: &str, content: &[u8]) -> u64 {
+        self.with(|state| state.add_artifact(run, file, content.to_vec(), false))
+    }
+
+    /// From now on, every part of an artifact but the first fails to download.
+    pub fn break_artifact(&self, repo: &str, artifact: u64) {
         self.with(|state| {
-            let artifact = Artifact {
-                id: state.new_id(),
-                run_id: run,
-                name: name.to_owned(),
-                size,
-                created_at: state.now(),
-            };
-            let repo = state.run(run).repo.clone();
-            state.repo_mut(&repo).artifacts.push(artifact);
+            let mut artifacts = state.repo_mut(repo).artifacts.iter_mut();
+            artifacts.find(|each| each.id == artifact).expect("the artifact exists").breaks = true;
         });
+    }
+
+    /// How many bytes of an artifact have been downloaded.
+    pub fn artifact_bytes_sent(&self, repo: &str, artifact: u64) -> usize {
+        self.with(|state| {
+            let mut artifacts = state.repo(repo).artifacts.iter();
+            artifacts.find(|each| each.id == artifact).expect("the artifact exists").sent
+        })
     }
 
     /// The token that GitHub gives a running job, so it can prove which run it belongs to.
@@ -225,6 +253,23 @@ impl State {
             .collect();
         self.start_attempt(id, by, jobs);
         Ok(())
+    }
+
+    fn add_artifact(&mut self, run_id: u64, name: &str, content: Vec<u8>, zipped: bool) -> u64 {
+        let id = self.new_id();
+        let artifact = Artifact {
+            id,
+            run_id,
+            name: name.to_owned(),
+            content: content.into(),
+            zipped,
+            breaks: false,
+            sent: 0,
+            created_at: self.now(),
+        };
+        let repo = self.run(run_id).repo.clone();
+        self.repo_mut(&repo).artifacts.push(artifact);
+        id
     }
 
     /// Asks a run to stop. Its jobs end with the next `advance`, or at once when forced. Gives false

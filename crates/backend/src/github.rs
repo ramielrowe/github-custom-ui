@@ -4,7 +4,7 @@ use crate::error::{ApiError, ErrorCode};
 use chrono::{DateTime, TimeDelta, Utc};
 use jsonwebtoken::jwk::JwkSet;
 use reqwest::{
-    Client, Method, Response, StatusCode,
+    Client, Method, RequestBuilder, Response, StatusCode,
     header::{CONTENT_LENGTH, HeaderMap, IF_NONE_MATCH, LINK, RANGE},
     redirect::Policy,
 };
@@ -225,6 +225,12 @@ impl GitHub {
         Ok(self.send(auth, Method::GET, path, None).await?.json().await?)
     }
 
+    /// A download from an address that GitHub gave for a file. The address works without a token, so it is
+    /// a secret, and the request has none.
+    pub fn download(&self, address: &str, timeout: Duration) -> RequestBuilder {
+        self.http.get(address).timeout(timeout)
+    }
+
     /// The keys with which GitHub signs the tokens of jobs.
     pub async fn signing_keys(&self) -> Result<JwkSet, GitHubError> {
         let url = format!("{}/.well-known/jwks", self.urls.oidc);
@@ -243,7 +249,7 @@ impl GitHub {
         address: &str,
         most: usize,
     ) -> Result<Option<FileEnd>, GitHubError> {
-        let get = || self.http.get(address).timeout(DOWNLOAD_TIMEOUT);
+        let get = || self.download(address, DOWNLOAD_TIMEOUT);
         let mut response = get().send().await?;
         let status = response.status();
         if matches!(status, StatusCode::NOT_FOUND | StatusCode::GONE) {
