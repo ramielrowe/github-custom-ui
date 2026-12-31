@@ -181,7 +181,8 @@ All SQL is in `crates/backend/src/database`. Other modules call its functions an
 - `Dockerfile` makes it, and `deploy/compose.yaml` is the example with one container and SQLite. The other
   files in `deploy` are overrides for PostgreSQL.
 - CI publishes two images to `ghcr.io` after the checks pass on `main`, each as `main` and `sha-<commit>`. A
-  commit gets none if newer ones arrive while it waits. Pull requests build no images. So build both in the
+  commit gets none if newer ones arrive while it waits. Don't run an old workflow run again, because that would
+  move `main` back. Pull requests build no images. So build both in the
   session after a change to them, the second with `--target builder`.
 - The second is the stage `builder`. Teams build the frontend of their own repo in it, with `build-ui`, which is
   `packages/shell/build-ui.ts`. They put the result on top of the production image of the same tag. So the paths
