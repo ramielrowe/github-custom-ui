@@ -179,8 +179,9 @@ All SQL is in `crates/backend/src/database`. Other modules call its functions an
 ## Production image
 
 - `Dockerfile` makes it, and `deploy/compose.yaml` is the example with one container and SQLite. The other
-  files in `deploy` are overrides for PostgreSQL. CI does not build
-  the image, to save Actions minutes. So build it in the session after a change to it.
+  files in `deploy` are overrides for PostgreSQL.
+- CI publishes the image to `ghcr.io` after the checks pass on `main`, as `main` and `sha-<commit>`. It does not
+  build the image on pull requests. So build it in the session after a change to it.
 - The final image has no shell and no other tools. What an operator needs inside becomes a command of the backend,
   like `backup`. The builder of the backend has to use the same Debian release, because of glibc.
 - A command that opens the database takes the lock on the SQLite file, so it only runs while the app is stopped.
