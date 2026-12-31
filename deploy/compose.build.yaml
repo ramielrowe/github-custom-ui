@@ -1,0 +1,10 @@
+# Makes `compose.yaml` build the image from this repo, with the plugins in it, instead of downloading one.
+
+services:
+  app:
+    image: github-custom-ui
+    platform: !reset null
+    build:
+      context: ..
+      args:
+        CUSTOM_UI_CONFIG: ${CUSTOM_UI_CONFIG:-custom-ui.json}
