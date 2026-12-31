@@ -485,8 +485,8 @@ async fn lists_have_parts_and_filters(database: PgPool) {
     assert_eq!(alice.all("/approvals", "id").await, newest_first);
 
     // One repo with trouble does not hide the others.
-    let folder = [(".github/approvals.yml/x", "x")];
-    github.push("api", "main", "alice", "Break it", &folder);
+    let state = with_trouble(&backend, "/repos/acme/api/contents", 403).await;
+    let alice = Person { app: app_of(&state), ..alice };
     let body = json!({ "environment": "staging" });
     let code = alice.refused("POST", "/repos/acme/api/approvals", Some(body)).await;
     assert_eq!(code, "conflict");
