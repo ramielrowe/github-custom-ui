@@ -53,7 +53,7 @@ of date.
 
 ## Checks
 
-`npm run check` needs the database from the development stack. Actions minutes are limited, so run the checks
+`npm run check` needs PostgreSQL, from the service `test-database` in `compose.yaml`. Actions minutes are limited, so run the checks
 locally, and add the label `run-ci` to a pull request only when someone asks for it. Two traps:
 
 - Another label added after `run-ci` makes the check look passed, though it was skipped.
@@ -78,6 +78,7 @@ security depends on also has to be tried on the real one.
 
 In the development stack it listens on <http://localhost:4010>, with an example organization called `acme`.
 It keeps apps and sign-ins in `STATE_FILE`, because the backend's database remembers them too.
+Both are on the volume `data`, so that they are deleted together. The stack itself uses SQLite.
 
 ## Signing in
 
@@ -177,7 +178,8 @@ All SQL is in `crates/backend/src/database`. Other modules call its functions an
 
 ## Production image
 
-- `Dockerfile` makes it, and `deploy/compose.yaml` is the example with one container and SQLite. CI does not build
+- `Dockerfile` makes it, and `deploy/compose.yaml` is the example with one container and SQLite. The other
+  files in `deploy` are overrides for PostgreSQL. CI does not build
   the image, to save Actions minutes. So build it in the session after a change to it.
 - The final image has no shell and no other tools. What an operator needs inside becomes a command of the backend,
   like `backup`. The builder of the backend has to use the same Debian release, because of glibc.
