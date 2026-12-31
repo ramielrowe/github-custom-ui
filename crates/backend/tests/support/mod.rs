@@ -1,5 +1,10 @@
 //! A backend and people who use it like a page does.
 
+// Each file with tests uses other parts of this.
+#![allow(dead_code, unused_imports, unused_macros)]
+
+pub mod database;
+
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -10,13 +15,13 @@ use backend::{
     api::session::ActionName,
     app,
     config::Settings,
+    database::Database,
     github::GitHubUrls,
     github_app::{GitHubApp, Registration},
     sessions::{self, Account},
 };
 use github_simulator::{AppInput, Simulator};
 use serde_json::{Value, json};
-use sqlx::PgPool;
 use tower::ServiceExt;
 use url::Url;
 
@@ -41,7 +46,7 @@ pub fn settings(github: GitHubUrls, disabled_actions: Vec<ActionName>) -> Settin
 
 /// A backend for a simulated GitHub, with a registered app that can reach every repo.
 pub async fn start(
-    database: &PgPool,
+    database: &Database,
     github: Simulator,
     disabled_actions: Vec<ActionName>,
 ) -> Backend {

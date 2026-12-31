@@ -46,7 +46,7 @@ impl Config {
                 None => 4000,
             },
             database: Address::parse(&get("DATABASE_URL").context("DATABASE_URL is not set")?)
-                .context("DATABASE_URL is not a PostgreSQL address")?,
+                .context("DATABASE_URL is not the address of a PostgreSQL or SQLite database")?,
             settings: Settings::from_env(get)?,
         })
     }
@@ -146,7 +146,12 @@ mod tests {
             (
                 "DATABASE_URL",
                 "postgres://user:hunter2@db:port/app",
-                "DATABASE_URL is not a PostgreSQL address",
+                "DATABASE_URL is not the address of a PostgreSQL or SQLite database",
+            ),
+            (
+                "DATABASE_URL",
+                "sqlite::memory:hunter2",
+                "DATABASE_URL is not the address of a PostgreSQL or SQLite database",
             ),
             ("PUBLIC_URL", "", "PUBLIC_URL is not set"),
             ("PUBLIC_URL", "hunter2", "PUBLIC_URL is not a web address"),

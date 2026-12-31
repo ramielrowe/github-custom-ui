@@ -7,12 +7,15 @@ use axum::{
     body::{Body, to_bytes},
     http::{HeaderMap, Request, StatusCode},
 };
-use backend::{AppState, api::session::ActionName, github::GitHubUrls};
+use backend::{AppState, api::session::ActionName, database::Database, github::GitHubUrls};
 use chrono::TimeDelta;
 use github_simulator::{RepoInput, Role, Simulator};
 use serde_json::{Value, json};
-use sqlx::PgPool;
-use support::{Backend, Person, app_of, settings};
+use support::{
+    Backend, Person, app_of,
+    database::{execute, on, on_both},
+    settings,
+};
 use tower::ServiceExt;
 
 const CI: &str = ".github/workflows/ci.yml";
@@ -40,7 +43,7 @@ jobs:
 ";
 
 /// A backend for one private repo. Alice can write to it, Bob can read it, and Eve does not see it.
-async fn backend(database: &PgPool, disabled_actions: Vec<ActionName>) -> Backend {
+async fn backend(database: &Database, disabled_actions: Vec<ActionName>) -> Backend {
     let github = Simulator::start("acme").await;
     for login in ["alice", "bob", "eve"] {
         github.add_user(login);
@@ -64,8 +67,7 @@ async fn text(person: &Person, path: &str) -> (HeaderMap, String) {
     (parts.headers, String::from_utf8(body.into()).unwrap())
 }
 
-#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
-async fn people_see_the_repos_that_github_lets_them_see(database: PgPool) {
+async fn people_see_the_repos_that_github_lets_them_see(database: Database) {
     let backend = backend(&database, vec![]).await;
     let (alice, bob, eve) = (
         backend.sign_in("alice").await,
@@ -118,8 +120,7 @@ async fn people_see_the_repos_that_github_lets_them_see(database: PgPool) {
     }
 }
 
-#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
-async fn repos_can_be_searched_across_pages(database: PgPool) {
+async fn repos_can_be_searched_across_pages(database: Database) {
     let backend = backend(&database, vec![]).await;
     for number in 0..120 {
         let name = format!("{}-{number:03}", if number % 50 == 49 { "Rare" } else { "service" });
@@ -133,8 +134,7 @@ async fn repos_can_be_searched_across_pages(database: PgPool) {
     assert_eq!(alice.all("/repos?search=nothing", "name").await, [""; 0]);
 }
 
-#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
-async fn runs_jobs_logs_and_artifacts(database: PgPool) {
+async fn runs_jobs_logs_and_artifacts(database: Database) {
     let backend = backend(&database, vec![]).await;
     let github = &backend.github;
     let alice = backend.sign_in("alice").await;
@@ -215,8 +215,7 @@ async fn runs_jobs_logs_and_artifacts(database: PgPool) {
     );
 }
 
-#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
-async fn files_in_artifacts_can_be_read(database: PgPool) {
+async fn files_in_artifacts_can_be_read(database: Database) {
     let backend = backend(&database, vec![]).await;
     let github = &backend.github;
     let alice = backend.sign_in("alice").await;
@@ -289,8 +288,7 @@ async fn files_in_artifacts_can_be_read(database: PgPool) {
     assert_eq!(alice.refused("GET", &file(page, "page.html"), None).await, "not_found");
 }
 
-#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
-async fn only_the_needed_part_of_an_artifact_is_downloaded(database: PgPool) {
+async fn only_the_needed_part_of_an_artifact_is_downloaded(database: Database) {
     let backend = backend(&database, vec![]).await;
     let github = &backend.github;
     let alice = backend.sign_in("alice").await;
@@ -317,8 +315,7 @@ async fn only_the_needed_part_of_an_artifact_is_downloaded(database: PgPool) {
     assert_eq!(alice.refused("GET", &file, None).await, "not_found");
 }
 
-#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
-async fn runs_can_be_filtered_and_paged(database: PgPool) {
+async fn runs_can_be_filtered_and_paged(database: Database) {
     let backend = backend(&database, vec![]).await;
     let github = &backend.github;
     let alice = backend.sign_in("alice").await;
@@ -348,8 +345,7 @@ async fn runs_can_be_filtered_and_paged(database: PgPool) {
     assert_eq!(alice.refused("GET", &format!("{runs}?cursor=x"), None).await, "invalid_request");
 }
 
-#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
-async fn environments_and_deployments(database: PgPool) {
+async fn environments_and_deployments(database: Database) {
     let backend = backend(&database, vec![]).await;
     let github = &backend.github;
     let alice = backend.sign_in("alice").await;
@@ -404,8 +400,7 @@ async fn environments_and_deployments(database: PgPool) {
     assert!(replaced["runId"].is_u64(), "{replaced}");
 }
 
-#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
-async fn workflows_and_their_forms(database: PgPool) {
+async fn workflows_and_their_forms(database: Database) {
     let backend = backend(&database, vec![]).await;
     let github = &backend.github;
     let (alice, bob) = (backend.sign_in("alice").await, backend.sign_in("bob").await);
@@ -457,14 +452,13 @@ async fn workflows_and_their_forms(database: PgPool) {
 
 type Record = (String, String, String, Value, Option<String>, Option<Value>);
 
-async fn records(database: &PgPool) -> Vec<Record> {
+async fn records(database: &Database) -> Vec<Record> {
     let query = "select person_login, action, repo, details, outcome, result from audit_log
                  order by id";
-    sqlx::query_as(query).fetch_all(database).await.unwrap()
+    on!(database, pool => sqlx::query_as(query).fetch_all(pool).await).unwrap()
 }
 
-#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
-async fn changes_are_made_as_the_person_and_recorded(database: PgPool) {
+async fn changes_are_made_as_the_person_and_recorded(database: Database) {
     let backend = backend(&database, vec![]).await;
     let github = &backend.github;
     let (alice, bob) = (backend.sign_in("alice").await, backend.sign_in("bob").await);
@@ -543,20 +537,18 @@ async fn changes_are_made_as_the_person_and_recorded(database: PgPool) {
     );
 }
 
-#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
-async fn nothing_changes_without_a_record(database: PgPool) {
+async fn nothing_changes_without_a_record(database: Database) {
     let backend = backend(&database, vec![]).await;
     let alice = backend.sign_in("alice").await;
     let workflow = backend.github.workflow_id("web", DEPLOY);
-    sqlx::query("drop table audit_log").execute(&database).await.unwrap();
+    execute(&database, "drop table audit_log").await;
     let dispatch = format!("/repos/acme/web/workflows/{workflow}/dispatch");
     let body = Some(json!({ "ref": "main" }));
     assert_eq!(alice.refused("POST", &dispatch, body).await, "internal");
     assert!(backend.github.active_runs().is_empty());
 }
 
-#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
-async fn operators_can_switch_off_every_action(database: PgPool) {
+async fn operators_can_switch_off_every_action(database: Database) {
     let actions = [
         ActionName::WorkflowDispatch,
         ActionName::WorkflowEnable,
@@ -586,8 +578,7 @@ async fn operators_can_switch_off_every_action(database: PgPool) {
     assert!(records(&database).await.is_empty());
 }
 
-#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
-async fn other_github_data_comes_from_a_list_of_paths(database: PgPool) {
+async fn other_github_data_comes_from_a_list_of_paths(database: Database) {
     let backend = backend(&database, vec![]).await;
     let alice = backend.sign_in("alice").await;
     let read = |path: &str| {
@@ -626,8 +617,7 @@ async fn other_github_data_comes_from_a_list_of_paths(database: PgPool) {
     }
 }
 
-#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
-async fn asking_again_is_free_when_nothing_changed(database: PgPool) {
+async fn asking_again_is_free_when_nothing_changed(database: Database) {
     let backend = backend(&database, vec![]).await;
     let (alice, bob) = (backend.sign_in("alice").await, backend.sign_in("bob").await);
     let run = backend.github.dispatch("web", DEPLOY, "main", "alice");
@@ -652,8 +642,7 @@ async fn asking_again_is_free_when_nothing_changed(database: PgPool) {
     assert!(body["error"]["retryAt"].is_string());
 }
 
-#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
-async fn bad_input_is_refused_in_the_api_error_format(database: PgPool) {
+async fn bad_input_is_refused_in_the_api_error_format(database: Database) {
     let backend = backend(&database, vec![]).await;
     let alice = backend.sign_in("alice").await;
     let dispatch = "/repos/acme/web/workflows/3/dispatch";
@@ -750,8 +739,7 @@ async fn with_moved_repo(backend: &Backend, new_owner: &'static str) -> AppState
     AppState::new(backend.state.database.clone(), settings(urls, vec![]))
 }
 
-#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
-async fn a_repo_that_moved_is_found_only_within_the_organization(database: PgPool) {
+async fn a_repo_that_moved_is_found_only_within_the_organization(database: Database) {
     let backend = backend(&database, vec![]).await;
     let alice = backend.sign_in("alice").await;
     let run = backend.github.dispatch("web", DEPLOY, "main", "alice");
@@ -775,4 +763,22 @@ async fn a_repo_that_moved_is_found_only_within_the_organization(database: PgPoo
     for path in ["/repos/acme/old", &runs, &log, "/github?path=/repos/acme/old"] {
         assert_eq!(alice.refused("GET", path, None).await, "not_found", "{path}");
     }
+}
+
+on_both! {
+    people_see_the_repos_that_github_lets_them_see,
+    repos_can_be_searched_across_pages,
+    runs_jobs_logs_and_artifacts,
+    files_in_artifacts_can_be_read,
+    only_the_needed_part_of_an_artifact_is_downloaded,
+    runs_can_be_filtered_and_paged,
+    environments_and_deployments,
+    workflows_and_their_forms,
+    changes_are_made_as_the_person_and_recorded,
+    nothing_changes_without_a_record,
+    operators_can_switch_off_every_action,
+    other_github_data_comes_from_a_list_of_paths,
+    asking_again_is_free_when_nothing_changed,
+    bad_input_is_refused_in_the_api_error_format,
+    a_repo_that_moved_is_found_only_within_the_organization,
 }

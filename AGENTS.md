@@ -148,10 +148,16 @@ It keeps apps and sign-ins in `STATE_FILE`, because the backend's database remem
 
 All SQL is in `crates/backend/src/database`. Other modules call its functions and don't use `sqlx`.
 
-- Write a query once, with `execute!` or `on!`. Pass times in from the backend, and don't use `now()`. A
-  query with `returning` uses `fetch_all`.
-- Don't call GitHub with a transaction open. The one exception is `sessions::lock`, which exists for that.
+- `Database` is PostgreSQL or SQLite. Write a query once for both, with `execute!` or `on!`. Pass times in
+  from the backend, and don't use `now()`. A query with `returning` uses `fetch_all`, because `fetch_one` hides
+  a failed commit on SQLite.
+- With SQLite, one copy of the backend runs, and a file lock sees to that. What copies tell each other through
+  PostgreSQL, such as live updates and locks on sessions, stays in memory then.
+- SQLite has one writer at a time. Don't call GitHub with a transaction open. The one exception is
+  `sessions::lock` with PostgreSQL.
 - Compare names of environments by `environment_key`, and never with the database's `lower`.
-- Migrations are in `crates/backend/migrations/postgres`, and run when the backend starts. Never change one
-  that is on `main`.
-- Tests that need the tables use `#[sqlx::test(migrator = "backend::database::MIGRATIONS")]`.
+- Migrations are in `crates/backend/migrations`, and run when the backend starts. A change needs one in each
+  folder, with the same number. A test compares columns and names of indexes, but not checks or conditions.
+  Never change one that is on `main`.
+- Tests that need a database are functions that take a `Database` and are listed in `on_both!`. That makes a
+  test with each kind. For PostgreSQL only, use `#[sqlx::test(migrator = "backend::database::POSTGRES_MIGRATIONS")]`.

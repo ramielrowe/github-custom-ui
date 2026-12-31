@@ -1,7 +1,7 @@
 //! The approvals in the database. Each step from one state to the next is one statement that names the
 //! state before, so that two requests at once cannot both take it.
 
-use super::{Database, Result, execute, on};
+use super::{Database, Result, execute, on, sqlite};
 use crate::{
     api::common::{Person, RepoRef, Sha},
     approvals::rules::{Rule, environment_key},
@@ -134,6 +134,24 @@ pub async fn list(
             .fetch_all(pool)
             .await
         }
+        Database::Sqlite(sqlite) => {
+            sqlx::query_as(
+                "select * from approvals
+                 where repo_id in (select value from json_each($1))
+                    and ($2 is null or environment_key = $2)
+                    and (json_array_length($3) = 0
+                        or state in (select value from json_each($3)))
+                    and ($4 is null or id < $4)
+                 order by id desc limit $5",
+            )
+            .bind(sqlite::list(repos)?)
+            .bind(environment)
+            .bind(sqlite::list(states)?)
+            .bind(before)
+            .bind(most)
+            .fetch_all(&sqlite.pool)
+            .await
+        }
     }
 }
 
@@ -264,6 +282,17 @@ pub async fn active(database: &Database, repos: &[i64]) -> Result<Vec<Row>> {
             .fetch_all(pool)
             .await
         }
+        Database::Sqlite(sqlite) => {
+            sqlx::query_as(
+                "select * from approvals
+                 where repo_id in (select value from json_each($1))
+                    and state in ('approved', 'deploying') and run_id is not null
+                 order by id desc limit 50",
+            )
+            .bind(sqlite::list(repos)?)
+            .fetch_all(&sqlite.pool)
+            .await
+        }
     }
 }
 
@@ -378,6 +407,17 @@ pub async fn deployed(
             .bind(repo_id)
             .bind(runs)
             .fetch_all(pool)
+            .await
+        }
+        Database::Sqlite(sqlite) => {
+            sqlx::query_as(
+                "select run_id, environment, sha from approvals
+                 where repo_id = $1 and run_id in (select value from json_each($2))
+                    and checked_at is not null",
+            )
+            .bind(repo_id)
+            .bind(sqlite::list(runs)?)
+            .fetch_all(&sqlite.pool)
             .await
         }
     }
