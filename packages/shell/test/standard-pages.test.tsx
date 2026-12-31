@@ -682,6 +682,15 @@ describe("approvals", () => {
     expect(await screen.findByText(/GitHub did not compare this commit/)).toBeTruthy();
   });
 
+  test("shows an earlier commit also without the link to GitHub", async () => {
+    openStandard("/approvals/9", {
+      "GET /approvals/9": () => Response.json(approval),
+      "GET /repos/acme/web": () => failure("not_found", 404),
+      "GET /github": () => Response.json({ data: { status: "behind" }, nextPath: null }),
+    });
+    expect(await screen.findByText("This goes back to an earlier commit.")).toBeTruthy();
+  });
+
   test("half the name of a repo finds nothing", async () => {
     const { asked } = openStandard("/approvals?repo=acme/", { "GET /approvals": () => page(approval) });
     expect(await screen.findByText("No approvals fit these filters.")).toBeTruthy();

@@ -132,6 +132,8 @@ It keeps apps and sign-ins in `STATE_FILE`, because the backend's database remem
 - The step in `actions/check-approval` runs in `tests/approvals.rs`. It tries again for 409, 5xx and no answer.
 - Lists read single repos by ID while up to ten have approvals, and all of a person's repos after that. The second
   is slow with thousands of repos.
+- Not tried on the real GitHub yet: `/repositories/{id}`, which GitHub does not document. Approvals look missing if it
+  does not work.
 - `policy.rs` finds the step by the folder name `check-approval`. Its warnings are help, and protect nothing.
 - Pull request approvals, the second style, are not built yet.
 

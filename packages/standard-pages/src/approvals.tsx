@@ -228,17 +228,17 @@ function Changes({ approval: { repo, deployedSha, sha } }: { approval: Approval 
 }
 
 function Comparison({ repo, deployed, requested }: { repo: RepoRef; deployed: string; requested: string }) {
-  const { data } = useRepo(repo);
+  const { data, isLoading } = useRepo(repo);
   const range = `${deployed}...${requested}`;
   // The second page leaves out the changed files, which can be many.
   const comparison = useGitHub(
     `/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}/compare/${range}?per_page=1&page=2`,
   );
-  if (!data || comparison.isLoading) return <p className="std-muted">Comparing with what is deployed…</p>;
-  const link = (range: string, text: string) => <a href={`${data.url}/compare/${range}`}>{text}</a>;
+  if (isLoading || comparison.isLoading) return <p className="std-muted">Comparing with what is deployed…</p>;
+  const link = (range: string, text: string) => data && <a href={`${data.url}/compare/${range}`}>{text}</a>;
   const since = link(range, "What is new since the last approved deployment");
   const status = (comparison.data?.data as { status?: string } | undefined)?.status;
-  if (status === "ahead") return <p>{since}</p>;
+  if (status === "ahead") return <p>{since ?? "This builds on the last approved deployment."}</p>;
   // GitHub shows nothing for the new commit then, so the link goes the other way.
   const undone = link(`${requested}...${deployed}`, "What this takes back");
   if (status === "behind") {
