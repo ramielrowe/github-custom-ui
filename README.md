@@ -138,13 +138,12 @@ tunnel.
 
 ## Approve deployments
 
-You can ask for a second pair of eyes before something goes to production. One person asks for a deployment.
-Another person approves it, and only then does it start. This also works for private repos on GitHub's Team
-plan.
+You can require a second person for each deployment to an environment. One person asks for a deployment, and
+another approves it. The approval starts the deploy workflow, and a step in the deploy job checks it. This
+does not use GitHub's required reviewers, so it also works for private repos on the Team plan.
 
-You decide who can approve. You write it in a small file in your repo, and add one step to your deploy
-workflow. The guide [Approve deployments](docs/approvals.md) takes you through it. It also says what to do in
-an emergency.
+A file in the repo names the teams that can approve. The guide [Approve deployments](docs/approvals.md) covers
+the setup, the settings on GitHub that it relies on, and what to do in an emergency.
 
 ## Find your way around
 

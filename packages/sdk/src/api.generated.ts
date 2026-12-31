@@ -445,6 +445,7 @@ export interface components {
             canReject: components["schemas"]["Permission"];
             comment: string | null;
             decisions: components["schemas"]["ApprovalDecision"][];
+            deployedSha: components["schemas"]["Sha"] | null;
             environment: string;
             /** @description Its form depends on the style, so treat it as plain text. */
             id: string;

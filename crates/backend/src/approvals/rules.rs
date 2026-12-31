@@ -24,6 +24,9 @@ pub struct Rule {
     pub allow_self_approval: bool,
 }
 
+/// Each one is a question to GitHub, for everyone who looks at a request.
+const MOST_TEAMS: usize = 10;
+
 /// GitHub ignores upper and lower case in environment names.
 pub fn same_environment(one: &str, other: &str) -> bool {
     one.to_lowercase() == other.to_lowercase()
@@ -42,6 +45,11 @@ impl Rules {
         for (index, (name, rule)) in rules.environments.iter().enumerate() {
             if rule.approvers.is_empty() {
                 return Err(format!("The file {FILE} lists no approvers for {name}"));
+            }
+            if rule.approvers.len() > MOST_TEAMS {
+                return Err(format!(
+                    "The file {FILE} lists more than {MOST_TEAMS} teams for {name}"
+                ));
             }
             if ![".yml", ".yaml"].iter().any(|end| rule.workflow.ends_with(end)) {
                 return Err(format!(
@@ -119,6 +127,7 @@ environments:
             ("[release-approvers, leads]", "[]"),
             ("[release-approvers, leads]", "['@acme/leads']"),
             ("[release-approvers, leads]", ""),
+            ("[release-approvers, leads]", "[a, b, c, d, e, f, g, h, i, j, k]"),
             ("staging:", "production:"),
             ("staging:", "Production:"),
             ("environments:", "environment:"),

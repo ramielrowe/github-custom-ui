@@ -13,8 +13,9 @@ use super::{
 use crate::{
     AppState,
     approvals::{
-        announce, load_rules,
+        Head, announce, load_rules,
         policy::access_problem,
+        read_head,
         store::{self, Row},
         viewer::{Viewer, not_waiting},
     },
@@ -106,6 +107,9 @@ pub struct Approval {
     pub outcome: Option<ApprovalOutcome>,
     /// What went wrong with the approval itself, written for people.
     pub warning: Option<String>,
+    /// The commit of the last approval that was deployed there, to compare with. Null if there is none, or
+    /// if this request is not waiting any more.
+    pub deployed_sha: Option<Sha>,
     pub comment: Option<String>,
     pub requested_by: Option<Person>,
     pub requested_at: DateTime<Utc>,
@@ -186,6 +190,9 @@ const SEARCHED_PAGES: usize = 5;
 
 /// How many repos one request can name.
 const MOST_REPOS: usize = 100;
+
+/// Up to this many repos are read one by one.
+const FEW_REPOS: usize = 10;
 
 const LONGEST_NAME: usize = 255;
 const LONGEST_COMMENT: usize = 2000;
@@ -275,11 +282,9 @@ pub async fn list_approvals(
         states.iter().filter_map(|state| json!(state).as_str().map(str::to_owned)).collect();
 
     let repos = if input.repo.is_empty() {
-        visible_repos(&person).await?
+        repos_with_approvals(&person).await?
     } else {
-        let read = input.repo.iter().map(|name| find_repo(&person, name));
-        let found = try_join_all(read).await?;
-        found.into_iter().flatten().map(|repo| (repo.id, repo)).collect()
+        find_repos(&person, &input.repo).await?
     };
     catch_up(&person, &repos).await?;
     let ids: Vec<_> = repos.keys().copied().map(store::id).collect();
@@ -316,6 +321,25 @@ pub async fn list_approvals(
     Ok(Json(Page { items, next_cursor: before.map(|id: i64| id.to_string()) }))
 }
 
+async fn find_repos(person: &SignedIn, names: &[FullName]) -> ApiResult<HashMap<u64, Repo>> {
+    let found = try_join_all(names.iter().map(|name| find_repo(person, name))).await?;
+    Ok(found.into_iter().flatten().map(|repo| (repo.id, repo)).collect())
+}
+
+/// The repos that can matter for a list. Reading all of a person's repos can take many requests, so this
+/// asks for single ones as long as few have approvals.
+async fn repos_with_approvals(person: &SignedIn) -> ApiResult<HashMap<u64, Repo>> {
+    let database = &person.state.database;
+    let known = store::repos(database, FEW_REPOS as i64 + 1).await?;
+    if known.len() > FEW_REPOS {
+        return visible_repos(person).await;
+    }
+    let names =
+        known.into_iter().map(|(_, owner, name)| FullName::try_from(format!("{owner}/{name}")));
+    let names: Vec<_> = names.collect::<Result<_, _>>().map_err(ApiError::internal)?;
+    find_repos(person, &names).await
+}
+
 /// Gives none for a repo that this person cannot see.
 async fn find_repo(person: &SignedIn, name: &FullName) -> ApiResult<Option<Repo>> {
     let (owner, name) = name.split_once('/').ok_or_else(|| invalid("This is not a repo"))?;
@@ -324,10 +348,15 @@ async fn find_repo(person: &SignedIn, name: &FullName) -> ApiResult<Option<Repo>
         Ok(api) => read_repo(&api).await,
         Err(error) => Err(error),
     };
-    match repo {
-        Err(error) if error.code == ErrorCode::NotFound => Ok(None),
-        repo => repo.map(Some),
-    }
+    let repo = match repo {
+        Err(error) if matches!(error.code, ErrorCode::NotFound | ErrorCode::Forbidden) => {
+            return Ok(None);
+        }
+        repo => repo?,
+    };
+    // Approvals are found by the name, so it has to be the one that the repo has now.
+    store::rename(&person.state.database, store::id(repo.id), &repo.owner, &repo.name).await?;
+    Ok(Some(repo))
 }
 
 /// An approval that the person can see, with its repo as it is now.
@@ -377,27 +406,22 @@ fn forbidden(message: impl Into<String>) -> ApiError {
     ApiError::new(ErrorCode::Forbidden, message)
 }
 
-/// The commit to deploy, which has to be on the default branch. Everything there was reviewed, if the
-/// branch is protected.
-async fn choose_commit(api: &RepoApi, branch: &str, sha: Option<Sha>) -> ApiResult<Sha> {
-    #[derive(Deserialize)]
-    struct Commit {
-        sha: Sha,
-    }
-    #[derive(Deserialize)]
-    struct Branch {
-        commit: Commit,
-    }
+/// The commit to deploy, which has to be on the default branch. That does not say that it was reviewed
+/// by itself, because a merged pull request can bring several commits.
+async fn choose_commit(
+    api: &RepoApi,
+    branch: &str,
+    head: Head,
+    sha: Option<Sha>,
+) -> ApiResult<Sha> {
     #[derive(Deserialize)]
     struct Comparison {
         status: String,
     }
-    let Some(sha) = sha else {
-        let newest: Branch = api.get(&format!("/branches/{}", encode(branch))).await?;
-        return Ok(newest.commit.sha);
-    };
+    let newest = head.commit.sha;
+    let Some(sha) = sha else { return Ok(newest) };
     // The second page leaves out the changed files, which can be many.
-    let path = format!("/compare/{}...{}?per_page=1&page=2", &*sha, encode(branch));
+    let path = format!("/compare/{}...{}?per_page=1&page=2", &*sha, &*newest);
     let is_there = match api.get::<Comparison>(&path).await {
         Ok(comparison) => matches!(&*comparison.status, "ahead" | "identical"),
         Err(error) if error.code == ErrorCode::NotFound => false,
@@ -446,7 +470,9 @@ pub async fn request_approval(
         if let Some(problem) = access_problem(&api, &repo, ActionName::ApprovalRequest) {
             return Err(forbidden(problem));
         }
-        let rules = load_rules(&api, &repo.default_branch).await?;
+        let head = read_head(&api, &repo.default_branch).await?;
+        let head = head.ok_or_else(|| invalid("This repo has no commits yet"))?;
+        let rules = load_rules(&api, &head).await?;
         let rules =
             rules.transpose().map_err(|mistake| ApiError::new(ErrorCode::Conflict, mistake))?;
         if rules.and_then(|rules| rules.find(&environment).cloned()).is_none() {
@@ -457,7 +483,7 @@ pub async fn request_approval(
             let is_missing = error.code == ErrorCode::NotFound;
             if is_missing { invalid("The repo has no such environment") } else { error }
         })?;
-        let sha = choose_commit(&api, &repo.default_branch, sha).await?;
+        let sha = choose_commit(&api, &repo.default_branch, head, sha).await?;
         let state = &api.person.state;
         let new = store::NewRequest {
             repo_id: repo.id,
@@ -539,7 +565,9 @@ async fn start_approved(
     if !store::approve(database, row.id, by, comment.as_deref(), &rule, branch).await? {
         return Err(not_waiting());
     }
-    let started = workflows::start(&api, &rule.workflow, &json!({ "ref": branch })).await;
+    // A tag can have the same name as the branch.
+    let request = json!({ "ref": format!("refs/heads/{branch}") });
+    let started = workflows::start(&api, &rule.workflow, &request).await;
     let result = match started {
         Ok(run_id) => match store::started(database, row.id, run_id).await {
             Ok(true) => Ok(Started { run_id }),

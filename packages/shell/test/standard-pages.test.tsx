@@ -580,6 +580,7 @@ describe("approvals", () => {
     state: "requested",
     outcome: null,
     warning: null,
+    deployedSha: "f".repeat(40),
     comment: "Fixes the login",
     requestedBy: { ...alice, login: "bob" },
     requestedAt: "2026-12-30T12:00:00Z",
@@ -608,7 +609,7 @@ describe("approvals", () => {
     const { asked } = openStandard("/approvals?mine=true&state=requested&repo=web", {
       "GET /approvals": () => page(current),
       "GET /approvals/9": () => Response.json(current),
-      "GET /repos/acme/web/deployments": () => page({ ...deployment, sha: "f".repeat(40) }),
+      "GET /github": () => Response.json({ data: { status: "ahead" }, nextPath: null }),
       "POST /approvals/9/approve": () => {
         current = {
           ...approval,
@@ -630,7 +631,9 @@ describe("approvals", () => {
         ["repo", "acme/web"],
       ]),
     );
-    const compare = await screen.findByRole("link", { name: "Compare with what is deployed now" });
+    const compare = await screen.findByRole("link", {
+      name: "What is new since the last approved deployment",
+    });
     expect(compare.getAttribute("href")).toBe(`${web.url}/compare/${"f".repeat(40)}...${run.sha}`);
     fireEvent.change(screen.getByLabelText("Comment (optional)"), { target: { value: " Go " } });
     await click("Approve");
@@ -659,6 +662,22 @@ describe("approvals", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("Because of conflict");
     // Someone else may have been faster, so the page looks again.
     await waitFor(() => expect(asked("GET /approvals/9")).toHaveLength(2));
+  });
+
+  test("a request that goes back to an earlier commit says so", async () => {
+    openStandard("/approvals/9", {
+      "GET /approvals/9": () => Response.json(approval),
+      "GET /github": () => Response.json({ data: { status: "behind" }, nextPath: null }),
+    });
+    expect(await screen.findByText("This goes back to an earlier commit.")).toBeTruthy();
+    const link = screen.getByRole("link", { name: "What this takes back" });
+    expect(link.getAttribute("href")).toBe(`${web.url}/compare/${run.sha}...${"f".repeat(40)}`);
+  });
+
+  test("half the name of a repo finds nothing", async () => {
+    const { asked } = openStandard("/approvals?repo=acme/", { "GET /approvals": () => page(approval) });
+    expect(await screen.findByText("No approvals fit these filters.")).toBeTruthy();
+    expect(asked("GET /approvals")).toHaveLength(0);
   });
 
   test("a deployment that never checked its approval stands out", async () => {

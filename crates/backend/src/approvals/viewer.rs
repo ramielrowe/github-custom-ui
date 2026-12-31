@@ -2,10 +2,11 @@
 //! for the length of one request.
 
 use super::{
-    load_rules,
+    is_general, load_rules,
     policy::access_problem,
+    read_head,
     rules::{Rule, Rules},
-    store::Row,
+    store::{self, Row},
 };
 use crate::{
     api::{
@@ -104,7 +105,14 @@ impl Viewer {
     ) -> ApiResult<Result<Rule, ApiError>> {
         let rules = match self.rules.entry(repo.id) {
             Entry::Occupied(known) => known.into_mut(),
-            Entry::Vacant(place) => place.insert(load_rules(api, &repo.default_branch).await?),
+            Entry::Vacant(place) => {
+                place.insert(match read_head(api, &repo.default_branch).await {
+                    Ok(Some(head)) => load_rules(api, &head).await?,
+                    Ok(None) => None,
+                    Err(error) if is_general(&error) => return Err(error),
+                    Err(_) => Some(Err("The rules of this repo cannot be read now".into())),
+                })
+            }
         };
         let rules = match rules {
             Some(Err(mistake)) => return Ok(Err(ApiError::new(ErrorCode::Conflict, &*mistake))),
@@ -181,6 +189,11 @@ impl Viewer {
             at,
             comment: row.decision_comment.clone(),
         });
+        let deployed_sha = if state == ApprovalState::Requested {
+            store::last_deployed(&self.person.state.database, row.repo_id, &row.environment).await?
+        } else {
+            None
+        };
         let web = &self.person.state.github.urls.web;
         let run = row.run_id.and_then(|id| {
             let url = format!("{web}/{}/actions/runs/{id}", api.repo.full_name());
@@ -199,6 +212,10 @@ impl Viewer {
                 "This deployment never checked its approval, so it would have run without one"
                     .into()
             }),
+            deployed_sha: deployed_sha
+                .map(Sha::try_from)
+                .transpose()
+                .map_err(ApiError::internal)?,
             comment: row.comment,
             requested_at: row.requested_at,
             updated_at: row.updated_at,

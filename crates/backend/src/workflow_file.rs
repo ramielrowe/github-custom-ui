@@ -2,7 +2,7 @@
 
 use crate::api::workflows::{InputField, WorkflowInput};
 use indexmap::IndexMap;
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, de::DeserializeOwned};
 use serde_json::{Value, json};
 use serde_saphyr::options::NonFiniteFloatPolicy;
 
@@ -68,8 +68,7 @@ pub enum Problem {
     NoTrigger,
 }
 
-/// The inputs that the workflow asks for when someone starts it.
-pub fn inputs(text: &str) -> Result<Vec<WorkflowInput>, Problem> {
+fn parse<T: DeserializeOwned>(text: &str) -> Result<T, Problem> {
     // Like GitHub, this takes only `true` and `false` as booleans, and `yes` or `on` as text.
     // The parser takes a few more things for numbers than GitHub does, such as `1_000`. A decimal that is
     // too large becomes nothing, so that it does not spoil the rest of the form.
@@ -77,8 +76,12 @@ pub fn inputs(text: &str) -> Result<Vec<WorkflowInput>, Problem> {
         strict_booleans: true,
         non_finite_float_policy: NonFiniteFloatPolicy::PassThrough,
     };
-    let file: File =
-        serde_saphyr::from_str_with_options(text, options).map_err(|_| Problem::Invalid)?;
+    serde_saphyr::from_str_with_options(text, options).map_err(|_| Problem::Invalid)
+}
+
+/// The inputs that the workflow asks for when someone starts it.
+pub fn inputs(text: &str) -> Result<Vec<WorkflowInput>, Problem> {
+    let file: File = parse(text)?;
     let by_hand = |event: &str| event == "workflow_dispatch";
     let dispatch = match file.on {
         Triggers::One(event) => by_hand(&event).then(Dispatch::default),
@@ -139,20 +142,43 @@ impl Input {
 /// What a workflow file says about deployments.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Deployments {
-    pub starts_by_hand: bool,
+    pub start: Start,
     pub jobs: Vec<DeployJob>,
 }
 
-/// A job that uses an environment.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Start {
+    ByHand,
+    /// It needs a value for this input, which an approval does not have.
+    NeedsInput(String),
+    NotByHand,
+}
+
+/// A job that deploys, or could.
 #[derive(Debug, PartialEq, Eq)]
 pub struct DeployJob {
     pub id: String,
-    /// None when it is known only once the job runs, such as from an input.
-    pub environment: Option<String>,
-    /// It has the step that asks whether the deployment was approved.
-    pub checks_approval: bool,
-    /// A step after that uses the approved commit.
-    pub uses_commit: bool,
+    pub target: Target,
+    pub gaps: Vec<Gap>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Target {
+    Environment(String),
+    /// Known only once the job runs, such as from an input.
+    Any,
+}
+
+/// Something about a job that lets it deploy what was not approved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gap {
+    /// The workflow that it uses is in another repo, so nobody looked at it.
+    OtherRepo,
+    NoCheck,
+    RunsBeforeCheck,
+    /// A later step runs even when the check says no.
+    RunsAnyway,
+    OtherCommit,
 }
 
 /// The folder that holds the step, wherever a team keeps its copy.
@@ -164,25 +190,47 @@ pub fn deployments(text: &str) -> Result<Deployments, Problem> {
         #[serde(default)]
         jobs: IndexMap<String, Value>,
     }
-    let starts_by_hand = match inputs(text) {
-        Ok(_) => true,
-        Err(Problem::NoTrigger) => false,
+    let start = match inputs(text) {
+        Ok(inputs) => {
+            let missing = inputs.into_iter().find(|input| input.required && !input.has_default());
+            missing.map_or(Start::ByHand, |input| Start::NeedsInput(input.name))
+        }
+        Err(Problem::NoTrigger) => Start::NotByHand,
         Err(problem) => return Err(problem),
     };
-    let options = serde_saphyr::options! { strict_booleans: true };
-    let file: File =
-        serde_saphyr::from_str_with_options(text, options).map_err(|_| Problem::Invalid)?;
+    let file: File = parse(text)?;
     let jobs = file.jobs.into_iter().filter_map(|(id, job)| DeployJob::read(id, &job)).collect();
-    Ok(Deployments { starts_by_hand, jobs })
+    Ok(Deployments { start, jobs })
+}
+
+impl WorkflowInput {
+    fn has_default(&self) -> bool {
+        match &self.field {
+            InputField::Boolean { .. } => true,
+            InputField::Number { default } => default.is_some(),
+            InputField::String { default }
+            | InputField::Choice { default, .. }
+            | InputField::Environment { default } => {
+                default.as_ref().is_some_and(|text| !text.is_empty())
+            }
+        }
+    }
 }
 
 impl DeployJob {
     fn read(id: String, job: &Value) -> Option<Self> {
+        // A workflow of the same repo is looked at by itself.
+        if job["uses"].as_str().is_some_and(|workflow| !workflow.starts_with("./")) {
+            return Some(Self { id, target: Target::Any, gaps: vec![Gap::OtherRepo] });
+        }
         let environment = match &job["environment"] {
             Value::Object(settings) => settings.get("name").cloned().unwrap_or_default(),
             name => name.clone(),
         };
         let environment = as_text(environment)?;
+        let is_open = environment.contains("${{");
+        let target = if is_open { Target::Any } else { Target::Environment(environment) };
+
         let steps = job["steps"].as_array().map(Vec::as_slice).unwrap_or_default();
         let is_check = |step: &Value| {
             let action = step["uses"].as_str().unwrap_or_default();
@@ -192,14 +240,21 @@ impl DeployJob {
                 && matches!(step["continue-on-error"], Value::Null | Value::Bool(false));
             action.rsplit('/').next() == Some(CHECK) && always
         };
-        let check = steps.iter().position(is_check);
-        let after = check.map_or(&[][..], |index| &steps[index + 1..]);
-        Some(Self {
-            id,
-            environment: Some(environment).filter(|name| !name.contains("${{")),
-            checks_approval: check.is_some(),
-            uses_commit: json!(after).to_string().contains(".outputs.sha"),
-        })
+        let Some(check) = steps.iter().position(is_check) else {
+            return Some(Self { id, target, gaps: vec![Gap::NoCheck] });
+        };
+        let (before, after) = (&steps[..check], &steps[check + 1..]);
+        let runs_anyway = |step: &Value| {
+            let condition = step["if"].as_str().unwrap_or_default();
+            ["always()", "failure()", "cancelled()"].iter().any(|word| condition.contains(word))
+        };
+        let gaps = [
+            (before.iter().any(|step| !step["run"].is_null()), Gap::RunsBeforeCheck),
+            (after.iter().any(runs_anyway), Gap::RunsAnyway),
+            (!json!(after).to_string().contains(".outputs.sha"), Gap::OtherCommit),
+        ];
+        let gaps = gaps.into_iter().filter(|(is_there, _)| *is_there).map(|(_, gap)| gap);
+        Some(Self { id, target, gaps: gaps.collect() })
     }
 }
 
@@ -231,28 +286,43 @@ jobs:
   ignored:
     environment: production
     steps: [{ uses: acme/check-approval@v1, continue-on-error: true }]
+  hasty:
+    environment: production
+    steps:
+      - run: ./deploy.sh
+      - { id: approval, uses: ./check-approval }
+      - { run: './deploy.sh ${{ steps.approval.outputs.sha }}', if: always() }
+  elsewhere:
+    uses: acme/other/.github/workflows/deploy.yml@main
+  here:
+    uses: ./.github/workflows/other.yml
 ";
         let found = deployments(file).unwrap();
-        assert!(found.starts_by_hand);
-        let production = Some("production");
-        let jobs: Vec<_> = found
-            .jobs
-            .iter()
-            .map(|job| (&*job.id, job.environment.as_deref(), job.checks_approval, job.uses_commit))
-            .collect();
+        assert_eq!(found.start, Start::ByHand);
+        let production = || Target::Environment("production".into());
+        let jobs: Vec<_> =
+            found.jobs.into_iter().map(|job| (job.id, job.target, job.gaps)).collect();
         assert_eq!(
             jobs,
             [
-                ("good", production, true, true),
-                ("copied", production, true, false),
-                ("none", production, false, false),
-                ("skipped", None, false, false),
-                ("ignored", production, false, false),
+                ("good".into(), production(), vec![]),
+                ("copied".into(), production(), vec![Gap::OtherCommit]),
+                ("none".into(), production(), vec![Gap::NoCheck]),
+                ("skipped".into(), Target::Any, vec![Gap::NoCheck]),
+                ("ignored".into(), production(), vec![Gap::NoCheck]),
+                ("hasty".into(), production(), vec![Gap::RunsBeforeCheck, Gap::RunsAnyway]),
+                ("elsewhere".into(), Target::Any, vec![Gap::OtherRepo]),
             ]
         );
-        let other = deployments("on: push\njobs: { a: { runs-on: x } }").unwrap();
-        assert_eq!(other, Deployments { starts_by_hand: false, jobs: vec![] });
+        let other = deployments("on: push\njobs: { a: { runs-on: x, x: 1e999 } }").unwrap();
+        assert_eq!(other, Deployments { start: Start::NotByHand, jobs: vec![] });
         assert!(deployments("on: [").is_err());
+        let with_inputs = |inputs: &str| {
+            let file = format!("on: {{ workflow_dispatch: {{ inputs: {{ {inputs} }} }} }}");
+            deployments(&file).unwrap().start
+        };
+        assert_eq!(with_inputs("a: { required: true, default: x }, b: {}"), Start::ByHand);
+        assert_eq!(with_inputs("a: { required: true }"), Start::NeedsInput("a".into()));
     }
 
     #[test]

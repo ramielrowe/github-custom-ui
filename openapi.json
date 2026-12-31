@@ -1456,6 +1456,7 @@
           "canReject",
           "comment",
           "decisions",
+          "deployedSha",
           "environment",
           "id",
           "outcome",
@@ -1491,6 +1492,17 @@
             "items": {
               "$ref": "#/components/schemas/ApprovalDecision"
             }
+          },
+          "deployedSha": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Sha",
+                "description": "The commit of the last approval that was deployed there, to compare with. Null if there is none, or\nif this request is not waiting any more."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "environment": {
             "type": "string"

@@ -232,7 +232,12 @@ pub async fn get_workflow_form(
     let (repo, workflow) = tokio::try_join!(read_repo(&api), api.get::<GitHubWorkflow>(&address))?;
     let reference = input.r#ref.unwrap_or_else(|| repo.default_branch.clone());
 
-    let rules = approvals::load_rules(&api, &repo.default_branch);
+    let rules = async {
+        match approvals::read_head(&api, &repo.default_branch).await? {
+            Some(head) => approvals::load_rules(&api, &head).await,
+            None => Ok(None),
+        }
+    };
     let (file, rules) = tokio::try_join!(read_file(&api, &workflow.path, &reference), rules)?;
     let needs_approval = matches!(rules, Some(Ok(rules)) if rules.uses_workflow(&workflow.path));
 

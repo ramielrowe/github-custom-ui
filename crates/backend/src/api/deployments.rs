@@ -156,7 +156,11 @@ impl GitHubDeployment {
     }
 }
 
-async fn complete(api: &RepoApi, list: Vec<GitHubDeployment>) -> ApiResult<Vec<Deployment>> {
+async fn complete(
+    api: &RepoApi,
+    repo_id: u64,
+    list: Vec<GitHubDeployment>,
+) -> ApiResult<Vec<Deployment>> {
     let mut list = try_join_all(list.into_iter().map(|each| each.complete(api))).await?;
     let runs: Vec<_> = list.iter().filter_map(|each| each.run_id).map(store::id).collect();
     if runs.is_empty() {
@@ -164,7 +168,7 @@ async fn complete(api: &RepoApi, list: Vec<GitHubDeployment>) -> ApiResult<Vec<D
     }
     // GitHub names the newest commit at the time, and not the one that was approved.
     for (run, environment, sha) in
-        store::deployed(&api.person.state.database, &api.repo, &runs).await?
+        store::deployed(&api.person.state.database, store::id(repo_id), &runs).await?
     {
         let sha = Sha::try_from(sha).map_err(ApiError::internal)?;
         for each in &mut list {
@@ -194,7 +198,7 @@ impl GitHubEnvironment {
         let filters = [("environment", Some(&*self.name))];
         let convert = |list: Vec<GitHubDeployment>| list;
         let latest = api.list("/deployments", &filters, 1, None, convert).await?;
-        let latest_deployment = complete(api, latest.items).await?.into_iter().next();
+        let latest_deployment = complete(api, repo.id, latest.items).await?.into_iter().next();
         let approval = match policy {
             Some(policy) => {
                 let limit = self.deployment_branch_policy.as_ref();
@@ -250,7 +254,7 @@ pub async fn list_deployments(
     let convert = |list: Vec<GitHubDeployment>| list;
     let page =
         api.list("/deployments", &filters, PAGE_SIZE, input.cursor.as_deref(), convert).await?;
-    let items = complete(&api, page.items).await?;
+    let items = complete(&api, read_repo(&api).await?.id, page.items).await?;
     Ok(Json(Page { items, next_cursor: page.next_cursor }))
 }
 

@@ -30,9 +30,11 @@ environments:
 ```
 
 - `workflow` is the name of a file in `.github/workflows`. Use one workflow for each environment. It has to start
-  with `workflow_dispatch`, and must not have inputs that people are required to fill in.
+  with `workflow_dispatch`. An approval has no values for inputs, so each required input needs a default.
 - `approvers` lists teams of your organization, by the short name from the address of the team's page. A member of
-  any of them can approve. They also need write access to the repo, because they start the workflow.
+  any of them can approve. They also need write access to the repo, because they start the workflow. List at most
+  10 teams. If you rename or delete a team, change the file too. Otherwise, someone could create a new team with the
+  old name.
 - `allow-self-approval: true` lets people approve their own requests. Without it, they can't.
 
 Environments that are not in the file need no approval. If the file has a mistake, nothing can be approved until it
@@ -48,6 +50,10 @@ Then use it in the deploy job. This is a whole workflow:
 ```yaml
 name: Deploy to production
 on: workflow_dispatch
+# Two deployments at once could end in the wrong order.
+concurrency:
+  group: production
+  cancel-in-progress: false
 permissions:
   contents: read
   id-token: write
@@ -71,9 +77,11 @@ jobs:
 
 - The step has to be in the deploy job itself. In a job of its own, people could run the deploy job again without it.
 - Put nothing before it that deploys or uses a secret.
-- Deploy the commit that the step gives you. The run itself is on the newest commit, and that can be a later one.
+- Deploy the commit that the step gives you. The run itself is on the newest commit, and that can be a later one. So
+  build after the step too, and not in an earlier job.
 - Don't use `if: always()` or similar in the steps after it. They would run even when the check says no.
 - `id-token: write` lets the job prove to the server which run it is.
+- The runner needs `bash`, `curl` and `jq`. GitHub's own runners have them.
 - `url` is the server's `PUBLIC_URL`, or the start of its `WEBHOOK_URL` if that is where GitHub reaches it.
 
 ### 3. Close the other ways
@@ -83,11 +91,23 @@ The step only helps if nobody can go around it. On GitHub, please set up two thi
 - **The environment** takes deployments only from the default branch. You find this in the environment's settings,
   under "Deployment branches and tags". Otherwise, someone can take the step out on a branch of their own, and
   deploy from there.
-- **The default branch** changes only through pull requests with at least one review. Otherwise, one person alone
-  can take the step out.
+- **The default branch** changes only through pull requests with at least one review. Also turn on "Require approval of
+  the most recent reviewable push". Otherwise, one person alone can take the step out, for example by adding to a pull
+  request after its review.
+
+Three more things are worth doing:
+
+- Turn off "Allow GitHub Actions to create and approve pull requests" in the settings of the organization or the repo.
+  Otherwise, a workflow could give the review.
+- Let the approvers own the folder `.github` with a `CODEOWNERS` file, and require their review for it. Then nobody else
+  can change who approves.
+- Allow only squash merges. Otherwise, every commit of a pull request ends up on the branch, even one that a later commit
+  corrected, and people can ask to deploy it.
 
 Keep the keys for deploying as secrets of the environment, and not of the repo. Every workflow on every branch can
-read the secrets of the repo.
+read the secrets of the repo. If your cloud trusts GitHub's tokens instead of keys, let it accept only tokens for the
+environment. For example, the subject has to end in `:environment:production`. A rule that accepts the whole repo lets
+every branch deploy.
 
 The page with the repo's environments shows a warning when it finds something open. It looks at both settings, and at
 every workflow that uses the environment. It cannot find everything. For example, it does not see what your scripts do.
@@ -100,11 +120,14 @@ such changes to the organization's audit log.
 Open the environments of a repo, and choose "Ask for a deployment". You need write access. Leave the commit empty for
 the newest one, or enter an earlier one to go back to it. The commit has to be on the default branch.
 
-The page "Approvals" lists all requests that you can see. Each one shows what is new since the last deployment, and
-approvers can approve or reject it there. The person who asked can withdraw a request while it is waiting.
+The page "Approvals" lists all requests that you can see. Each one links to what is new since the last approved
+deployment, and says if it goes back to an earlier commit. Approvers can approve or reject it there. The person who asked can withdraw a request while it is waiting.
 
 If GitHub does not say whether a deployment has started, the approval ends as failed, and a run that did start is
 stopped by the step. Ask again in that case.
+
+An approved run can wait on GitHub, for example for a free runner. After a day, the step stops it. To stop an approved
+run earlier, cancel it.
 
 If a deployment fails, ask for a new one. Running it again on GitHub does not work, because each approval is good for one
 run.

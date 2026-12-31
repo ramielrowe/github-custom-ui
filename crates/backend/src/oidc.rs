@@ -8,7 +8,10 @@ use crate::{
 };
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, errors::ErrorKind, jwk::JwkSet};
 use serde::Deserialize;
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, RwLock},
+    time::Duration,
+};
 use tokio::{sync::Mutex, time::Instant};
 
 /// Keys that GitHub takes back stay good here for this long.
@@ -36,37 +39,47 @@ pub struct Claims {
 
 #[derive(Default)]
 struct Known {
-    keys: Option<(JwkSet, Instant)>,
-    asked_at: Option<Instant>,
+    keys: RwLock<Option<(JwkSet, Instant)>>,
+    /// Whoever loads the keys keeps this lock, so that the others wait for the same answer. Those whose
+    /// key is known don't wait.
+    asked_at: Mutex<Option<Instant>>,
 }
 
-/// GitHub's keys. Whoever loads them keeps the lock, so that the others wait for the same answer.
+/// GitHub's keys.
 #[derive(Clone, Default)]
-pub struct SigningKeys(Arc<Mutex<Known>>);
+pub struct SigningKeys(Arc<Known>);
 
 impl SigningKeys {
+    /// Gives none if no keys are there, or only old ones. The inner option is about this key.
+    fn known(&self, id: &str) -> Option<Option<DecodingKey>> {
+        let keys = self.0.keys.read().expect("nothing panics with this lock");
+        let (keys, _) = keys.as_ref().filter(|(_, loaded_at)| loaded_at.elapsed() < TRUST_KEYS)?;
+        Some(keys.find(id).and_then(|key| DecodingKey::from_jwk(key).ok()))
+    }
+
     async fn find(&self, github: &GitHub, id: &str) -> ApiResult<DecodingKey> {
-        let mut known = self.0.lock().await;
-        let find = |known: &Known| {
-            let (keys, loaded_at) = known.keys.as_ref()?;
-            let key = keys.find(id).filter(|_| loaded_at.elapsed() < TRUST_KEYS)?;
-            DecodingKey::from_jwk(key).ok()
-        };
-        if let Some(key) = find(&known) {
+        if let Some(Some(key)) = self.known(id) {
             return Ok(key);
         }
-        if known.asked_at.is_none_or(|at| at.elapsed() >= LOAD_EVERY) {
-            known.asked_at = Some(Instant::now());
-            match github.signing_keys().await {
-                Ok(keys) => known.keys = Some((keys, Instant::now())),
+        let mut asked_at = self.0.asked_at.lock().await;
+        // Someone else can have loaded it in the meantime.
+        if let Some(Some(key)) = self.known(id) {
+            return Ok(key);
+        }
+        if asked_at.is_none_or(|at| at.elapsed() >= LOAD_EVERY) {
+            let loaded = github.signing_keys().await;
+            *asked_at = Some(Instant::now());
+            match loaded {
+                Ok(keys) => {
+                    let mut known = self.0.keys.write().expect("nothing panics with this lock");
+                    *known = Some((keys, Instant::now()));
+                }
                 Err(cause) => tracing::warn!(%cause, "could not load GitHub's signing keys"),
             }
         }
-        match &known.keys {
-            Some((_, loaded_at)) if loaded_at.elapsed() < TRUST_KEYS => {
-                find(&known).ok_or_else(refused)
-            }
-            _ => Err(ApiError::new(
+        match self.known(id) {
+            Some(key) => key.ok_or_else(refused),
+            None => Err(ApiError::new(
                 ErrorCode::GithubUnavailable,
                 "GitHub's signing keys cannot be loaded. Try again",
             )),

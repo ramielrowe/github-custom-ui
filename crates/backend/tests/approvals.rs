@@ -132,6 +132,7 @@ async fn an_approved_deployment_runs_once_with_the_approved_commit(database: PgP
     assert_eq!(approved["decisions"][0]["by"]["login"], "bob");
     assert_eq!(approved["decisions"][0]["comment"], "Looks good");
     let run = approved["run"]["id"].as_u64().unwrap();
+    assert_eq!(asked["deployedSha"], Value::Null);
     assert_eq!(github.active_runs(), [run]);
     assert_eq!(github.run(run).started_by.login, "bob", "GitHub shows who approved");
 
@@ -152,6 +153,8 @@ async fn an_approved_deployment_runs_once_with_the_approved_commit(database: PgP
     let latest = latest["items"].as_array().unwrap().iter();
     let latest = latest.map(|each| &each["latestDeployment"]).find(|each| !each.is_null()).unwrap();
     assert_eq!((&latest["runId"], &latest["sha"]), (&json!(run), &json!(approved_sha)));
+
+    assert_eq!(ask(&alice, "production").await["deployedSha"], approved_sha);
 
     // A re-run needs a new approval, and an old token does not help.
     alice.post(&format!("/repos/acme/web/runs/{run}/rerun"), json!({ "jobs": "all" })).await;
@@ -259,6 +262,18 @@ async fn a_job_that_is_early_or_meets_trouble_can_ask_again(database: PgPool) {
     // Nobody will ever know, so it does not stay open.
     let lost = alice.get(&path(&approved, "")).await;
     assert_eq!((&lost["state"], &lost["outcome"]), (&json!("done"), &json!("failure")));
+
+    // A run that waited on GitHub for days is a surprise.
+    github.push("web", "main", "alice", "More", &[("more", "1")]);
+    let approved = approve(&bob, &ask(&alice, "production").await).await;
+    let late = github.oidc_token(start_job(github, &approved), HERE);
+    sqlx::query(
+        "update approvals set decided_at = now() - interval '25 hours' where run_id is not null",
+    )
+    .execute(&database)
+    .await
+    .unwrap();
+    assert_eq!(refusal(&backend.state, &late).await, "This approval is more than a day old");
 
     let web = github.urls().web.parse().unwrap();
     let mut urls = GitHubUrls::simulated(&web, &web);
@@ -460,14 +475,49 @@ async fn lists_have_parts_and_filters(database: PgPool) {
     assert_eq!(bob.all("/approvals?canApprove=true&state=done", "id").await.len(), 0);
     assert_eq!(alice.all("/approvals?canApprove=true", "id").await.len(), 0);
 
+    // Repos without approvals are not asked for, but with many the list has to be right too.
+    for number in 0..11_i64 {
+        let query = "insert into approvals (repo_id, repo_owner, repo_name, environment, sha,
+                requested_by_id, requested_by_login, requested_by_avatar)
+             values ($1, 'acme', 'hidden', 'production', 'x', 1, 'a', 'a')";
+        sqlx::query(query).bind(900_000 + number).execute(&database).await.unwrap();
+    }
+    assert_eq!(alice.all("/approvals", "id").await, newest_first);
+
+    // One repo with trouble does not hide the others.
+    let folder = [(".github/approvals.yml/x", "x")];
+    github.push("api", "main", "alice", "Break it", &folder);
+    let body = json!({ "environment": "staging" });
+    let code = alice.refused("POST", "/repos/acme/api/approvals", Some(body)).await;
+    assert_eq!(code, "conflict");
+    sqlx::query("update approvals set state = 'requested' where id = $1")
+        .bind(elsewhere["id"].as_str().unwrap().parse::<i64>().unwrap())
+        .execute(&database)
+        .await
+        .unwrap();
+    let list = alice.get("/approvals").await;
+    assert_eq!(list["items"][0]["id"], elsewhere["id"]);
+    let reason = &list["items"][0]["canApprove"]["reason"];
+    assert_eq!(reason, "The file .github/approvals.yml cannot be read");
+
+    // An approval stays with its repo when that gets another name.
+    sqlx::query("update approvals set repo_name = 'WEB' where repo_name = 'web'")
+        .execute(&database)
+        .await
+        .unwrap();
+    assert_eq!(alice.get(&path(&own, "")).await["repo"]["name"], "web");
+    let names = "select count(*) from approvals where repo_name = 'WEB'";
+    let left: i64 = sqlx::query_scalar(names).fetch_one(&database).await.unwrap();
+    assert_eq!(left, 0);
+
     // Whoever loses a repo loses its approvals too.
     github.set_access("web", "bob", None);
     assert_eq!(bob.all("/approvals", "id").await, cancelled);
     assert_eq!(bob.refused("GET", &path(&own, ""), None).await, "not_found");
 }
 
-/// Stands in front of the simulated GitHub, and has trouble with starting workflows.
-async fn with_trouble(backend: &Backend, status: u16) -> AppState {
+/// Stands in front of the simulated GitHub, and has trouble with addresses that contain some text.
+async fn with_trouble(backend: &Backend, place: &'static str, status: u16) -> AppState {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let (api, web) = (backend.github.urls().api, backend.github.urls().web);
@@ -475,7 +525,7 @@ async fn with_trouble(backend: &Backend, status: u16) -> AppState {
     let answer = async move |request: Request<Body>| {
         let (mut parts, body) = request.into_parts();
         let answer = axum::http::Response::builder();
-        if parts.uri.path().ends_with("/dispatches") {
+        if parts.uri.path().contains(place) {
             return answer.status(status).body(Body::from("{}")).unwrap();
         }
         parts.headers.remove("host");
@@ -501,7 +551,7 @@ async fn a_deployment_that_does_not_start_gives_nobody_an_approval(database: PgP
     let approve_path = path(&asked, "/approve");
 
     // GitHub said no, so nothing runs and someone can try again.
-    let refusing = with_trouble(&backend, 422).await;
+    let refusing = with_trouble(&backend, "/dispatches", 422).await;
     let bob = Person { app: app_of(&refusing), ..bob };
     let code = bob.refused("POST", &approve_path, decision(&asked)).await;
     assert_eq!(code, "invalid_request");
@@ -509,7 +559,7 @@ async fn a_deployment_that_does_not_start_gives_nobody_an_approval(database: PgP
     assert_eq!((&still["state"], &still["decisions"]), (&json!("requested"), &json!([])));
 
     // It could have started here, so the approval must not stay good for whatever runs.
-    let broken = with_trouble(&backend, 502).await;
+    let broken = with_trouble(&backend, "/dispatches", 502).await;
     let bob = Person { app: app_of(&broken), ..bob };
     let code = bob.refused("POST", &approve_path, decision(&asked)).await;
     assert_eq!(code, "github_unavailable");
@@ -585,6 +635,7 @@ async fn environments_say_how_they_are_protected(database: PgPool) {
         (None, "Every branch can deploy here"),
         (Some(&["main", "other"][..]), "Others can deploy here too: other"),
         (Some(&["other"][..]), "main cannot deploy here"),
+        (Some(&["ma*"][..]), "Others can deploy here too: ma*"),
     ] {
         github.add_environment("web", "production", branches);
         assert!(warnings().await.contains(warning), "{warning}");
@@ -614,13 +665,39 @@ async fn environments_say_how_they_are_protected(database: PgPool) {
     assert_eq!(warnings().await, "");
 
     github.protect("web", 0);
-    assert!(warnings().await.contains("may need no review"));
+    assert!(warnings().await.contains("need no review"));
+    let deletion = json!({ "type": "deletion" });
+    github.set_branch_rules("web", vec![deletion], false);
+    assert!(warnings().await.contains("need no review"));
+    github.set_branch_rules("web", vec![], true);
+    assert!(warnings().await.contains("Check on GitHub that changes to main need a review"));
+    let parameters = json!({ "required_approving_review_count": 1 });
+    let rule = json!({ "type": "pull_request", "parameters": parameters });
+    github.set_branch_rules("web", vec![rule], false);
+    assert!(warnings().await.contains("after its review"));
+    github.protect("web", 1);
+
+    // Trouble with the warnings does not hide the environments.
+    for (place, warning) in [
+        ("/rules/", "The rules for main on GitHub could not be read"),
+        ("/deployment-branch-policies", "GitHub did not say which branches can deploy"),
+        ("/contents/.github/workflows", "The workflows could not be read"),
+    ] {
+        let state = with_trouble(&backend, place, 403).await;
+        let alice = Person { app: app_of(&state), cookie: alice.cookie.clone(), id: alice.id };
+        let policy = policy(&alice).await;
+        assert_eq!(policy["canRequest"]["allowed"], true, "{place}");
+        assert!(policy["warnings"][0].as_str().unwrap().contains(warning), "{policy}");
+    }
 
     let missing = RULES_FILE.replace("deploy.yml", "missing.yml");
+    let trigger = "on: { workflow_dispatch: { inputs: { v: { required: true } } } }";
+    let asking = DEPLOY_FILE.replace("on: workflow_dispatch", trigger);
     let pushed = "on: push\njobs: { a: { steps: [{ run: a }] } }";
     for (files, expected) in [
         ([(RULES, &*missing)], "has no workflow missing.yml"),
         ([(DEPLOY, pushed)], "The workflow deploy.yml cannot be started by hand"),
+        ([(DEPLOY, &*asking)], "The workflow deploy.yml needs a value for v"),
     ] {
         github.push("web", "main", "alice", "Change", &files);
         let reason = policy(&alice).await["canRequest"]["reason"].clone();
@@ -726,5 +803,6 @@ async fn the_step_for_deploy_jobs_stops_what_was_not_approved(database: PgPool) 
     stopped(&here, &request_url, "Not approved (403): This approval was already used").await;
     stopped(&here, "", "The job needs the permission id-token: write").await;
     stopped("ci.example.com", &request_url, "The input url").await;
+    stopped("http://ci.example.com", &request_url, "The input url").await;
     stopped("http://127.0.0.1:1", &request_url, "Not approved (000)").await;
 }

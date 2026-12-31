@@ -13,6 +13,7 @@ use axum::{
     extract::State,
     http::{HeaderMap, header::AUTHORIZATION},
 };
+use chrono::{TimeDelta, Utc};
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -73,6 +74,8 @@ async fn decide(state: &AppState, claims: &Claims) -> ApiResult<String> {
     if !same_environment(environment, &row.environment) {
         return refuse("The job does not use the environment that was approved");
     }
+    let approved_long_ago = row.state == "approved"
+        && row.decided_at.is_some_and(|at| Utc::now() - at > TimeDelta::days(1));
     if store::use_up(database, row.id, &claims.jti).await? {
         announce(state, &row).await;
         return Ok(row.sha);
@@ -83,6 +86,7 @@ async fn decide(state: &AppState, claims: &Claims) -> ApiResult<String> {
         .filter(|row| row.state == "deploying" && row.checked_with.as_ref() == Some(&claims.jti));
     match again {
         Some(row) => Ok(row.sha),
+        None if approved_long_ago => refuse("This approval is more than a day old"),
         None => refuse("This approval was already used"),
     }
 }

@@ -1,7 +1,7 @@
 //! How deployments to a repo's environments get approved, and ways around it that the repo leaves open.
 
 use super::{
-    load_rules,
+    Head, is_general, load_rules, read_head,
     rules::{FILE, Rule, Rules, same_environment},
 };
 use crate::{
@@ -14,7 +14,7 @@ use crate::{
         workflows::read_blob,
     },
     error::{ApiResult, ErrorCode},
-    workflow_file::{self, Deployments},
+    workflow_file::{self, Deployments, Gap, Start, Target},
 };
 use futures_util::future::try_join_all;
 use moka::sync::Cache;
@@ -47,7 +47,8 @@ struct Workflow {
 /// The rules of a repo, and what they rest on.
 pub struct RepoPolicy {
     rules: Result<Rules, String>,
-    workflows: Vec<Workflow>,
+    /// None if they could not be read.
+    workflows: Option<Vec<Workflow>>,
     branch: String,
     /// What is wrong for every environment.
     warnings: Vec<String>,
@@ -66,13 +67,28 @@ pub fn access_problem(api: &RepoApi, repo: &Repo, action: ActionName) -> Option<
     }
 }
 
+/// The warnings only help people, so trouble with them must not break the page.
+fn or_nothing<T>(result: ApiResult<T>) -> ApiResult<Option<T>> {
+    match result {
+        Err(error) if is_general(&error) => Err(error),
+        result => Ok(result.ok()),
+    }
+}
+
 impl RepoPolicy {
     /// Gives none if the repo has no rules, so that nothing needs an approval.
     pub async fn load(api: &RepoApi, repo: &Repo) -> ApiResult<Option<Self>> {
         let branch = repo.default_branch.clone();
-        let Some(rules) = load_rules(api, &branch).await? else { return Ok(None) };
+        let Some(head) = read_head(api, &branch).await? else { return Ok(None) };
+        let Some(rules) = load_rules(api, &head).await? else { return Ok(None) };
         let (workflows, warnings) =
-            tokio::try_join!(load_workflows(api, repo.id, &branch), branch_warnings(api, &branch))?;
+            tokio::join!(load_workflows(api, repo.id, &head), branch_warnings(api, &branch, &head));
+        let (workflows, warnings) = (or_nothing(workflows)?, or_nothing(warnings)?);
+        let mut warnings = warnings
+            .unwrap_or_else(|| vec![format!("The rules for {branch} on GitHub could not be read")]);
+        if workflows.is_none() {
+            warnings.push("The workflows could not be read".into());
+        }
         Ok(Some(Self { rules, workflows, branch, warnings }))
     }
 
@@ -83,18 +99,21 @@ impl RepoPolicy {
 
     /// Why nobody can deploy with this rule.
     pub fn rule_problem(&self, rule: &Rule) -> Option<String> {
-        let workflow = self.workflows.iter().find(|workflow| workflow.name == *rule.workflow);
+        let mut workflows = self.workflows.as_ref()?.iter();
+        let workflow = workflows.find(|workflow| workflow.name == *rule.workflow);
         let Some(workflow) = workflow else {
             return Some(format!(
                 "The branch {} has no workflow {}, which {FILE} names",
                 self.branch, &*rule.workflow
             ));
         };
-        match &*workflow.deployments {
-            Some(file) if !file.starts_by_hand => {
-                Some(format!("The workflow {} cannot be started by hand", workflow.name))
+        let name = &workflow.name;
+        match workflow.deployments.as_ref().as_ref()?.start {
+            Start::ByHand => None,
+            Start::NotByHand => Some(format!("The workflow {name} cannot be started by hand")),
+            Start::NeedsInput(ref input) => {
+                Some(format!("The workflow {name} needs a value for {input}, so give it a default"))
             }
-            _ => None,
         }
     }
 
@@ -123,7 +142,10 @@ impl RepoPolicy {
             }
         };
         let mut warnings = self.warnings.clone();
-        warnings.extend(self.limit_warning(api, environment, limit).await?);
+        let warning = or_nothing(self.limit_warning(api, environment, limit).await)?;
+        warnings.extend(warning.unwrap_or_else(|| {
+            Some(format!("GitHub did not say which branches can deploy to {environment}"))
+        }));
         warnings.extend(self.workflow_warnings(environment));
         Ok(Some(ApprovalPolicy {
             style: ApprovalStyle::AppRun,
@@ -167,7 +189,8 @@ impl RepoPolicy {
         };
         let (ours, others): (Vec<_>, Vec<_>) =
             list.branch_policies.iter().partition(|p| is_ours(p));
-        if ours.is_empty() {
+        // A pattern such as `ma*` can mean this branch too.
+        if ours.is_empty() && !others.iter().any(|policy| policy.name.contains(['*', '?', '['])) {
             return Ok(Some(format!("{branch} cannot deploy here. {advice}")));
         }
         let others: Vec<_> = others.iter().map(|policy| &*policy.name).collect();
@@ -177,37 +200,49 @@ impl RepoPolicy {
 
     fn workflow_warnings(&self, environment: &str) -> Vec<String> {
         let mut warnings = Vec::new();
-        for Workflow { name, deployments } in &self.workflows {
+        for Workflow { name, deployments } in self.workflows.iter().flatten() {
             let Some(deployments) = &**deployments else {
                 warnings.push(format!("The workflow {name} was not understood"));
                 continue;
             };
             for job in &deployments.jobs {
-                let where_to = match &job.environment {
-                    Some(known) if !same_environment(known, environment) => continue,
-                    Some(_) => "deploys here",
-                    None => "can deploy to any environment",
+                let where_to = match &job.target {
+                    Target::Environment(known) if !same_environment(known, environment) => continue,
+                    Target::Environment(_) => "deploys here",
+                    Target::Any => "can deploy to any environment",
                 };
                 let job_name = format!("The job {} in {name}", job.id);
-                if !job.checks_approval {
-                    warnings.push(format!("{job_name} {where_to} without checking the approval"));
-                } else if !job.uses_commit {
-                    warnings.push(format!("{job_name} does not use the commit that was approved"));
-                }
+                warnings.extend(job.gaps.iter().map(|gap| match gap {
+                    Gap::OtherRepo => {
+                        format!(
+                            "{job_name} uses a workflow of another repo, which was not looked at"
+                        )
+                    }
+                    Gap::NoCheck => format!("{job_name} {where_to} without checking the approval"),
+                    Gap::RunsBeforeCheck => {
+                        format!("{job_name} runs something before it checks the approval")
+                    }
+                    Gap::RunsAnyway => {
+                        format!("{job_name} has a step that runs even without an approval")
+                    }
+                    Gap::OtherCommit => {
+                        format!("{job_name} does not use the commit that was approved")
+                    }
+                }));
             }
         }
         warnings
     }
 }
 
-async fn load_workflows(api: &RepoApi, repo_id: u64, branch: &str) -> ApiResult<Vec<Workflow>> {
+async fn load_workflows(api: &RepoApi, repo_id: u64, head: &Head) -> ApiResult<Vec<Workflow>> {
     #[derive(Deserialize)]
     struct Entry {
         name: String,
         sha: Sha,
         r#type: String,
     }
-    let folder = format!("/contents/.github/workflows?ref={}", encode(branch));
+    let folder = format!("/contents/.github/workflows?ref={}", &*head.commit.sha);
     let entries: Vec<Entry> = match api.get(&folder).await {
         Err(error) if error.code == ErrorCode::NotFound => return Ok(Vec::new()),
         entries => entries?,
@@ -216,53 +251,55 @@ async fn load_workflows(api: &RepoApi, repo_id: u64, branch: &str) -> ApiResult<
         entry.r#type == "file" && [".yml", ".yaml"].iter().any(|end| entry.name.ends_with(end))
     });
     let known = &api.person.state.workflow_files.0;
-    try_join_all(files.map(|Entry { name, sha, .. }| async move {
+    let workflows = files.map(|Entry { name, sha, .. }| async move {
         // Listing the folder has shown that the person can read the file.
         let key = (repo_id, sha.to_string());
         if let Some(deployments) = known.get(&key) {
             return Ok(Workflow { name, deployments });
         }
-        let text = read_blob(api, &sha).await?;
+        let Some(text) = or_nothing(read_blob(api, &sha).await)? else {
+            return Ok(Workflow { name, deployments: Arc::new(None) });
+        };
         let deployments = Arc::new(workflow_file::deployments(&text).ok());
         known.insert(key, deployments.clone());
-        Ok(Workflow { name, deployments })
-    }))
-    .await
+        ApiResult::Ok(Workflow { name, deployments })
+    });
+    try_join_all(workflows).await
 }
 
 /// Someone who can change the default branch alone can also take the check out of a workflow there.
-async fn branch_warnings(api: &RepoApi, branch: &str) -> ApiResult<Vec<String>> {
-    #[derive(Deserialize)]
-    struct Branch {
-        protected: bool,
-    }
+async fn branch_warnings(api: &RepoApi, branch: &str, head: &Head) -> ApiResult<Vec<String>> {
     #[derive(Default, Deserialize)]
+    #[serde(default)]
     struct Parameters {
-        #[serde(default)]
         required_approving_review_count: u64,
+        require_last_push_approval: bool,
     }
     #[derive(Deserialize)]
     struct BranchRule {
         r#type: String,
         parameters: Option<Parameters>,
     }
-    let name = encode(branch);
-    let protection = format!("/branches/{name}");
-    let rules = format!("/rules/branches/{name}?per_page=100");
-    let (protection, rules) =
-        tokio::try_join!(api.get::<Branch>(&protection), api.get::<Vec<BranchRule>>(&rules))?;
-    if !protection.protected {
-        return Ok(vec![format!(
-            "The branch {branch} is not protected, so one person alone can take the check out"
-        )]);
-    }
-    // Branch protection of the older kind is not in this list, so an empty one says nothing.
-    let reviews = rules.into_iter().filter(|rule| rule.r#type == "pull_request");
-    let reviews =
-        reviews.map(|rule| rule.parameters.unwrap_or_default().required_approving_review_count);
-    let alone = reviews.max() == Some(0);
-    let warning = format!(
-        "Changes to {branch} may need no review, so one person alone could take the check out"
-    );
-    Ok(if alone { vec![warning] } else { Vec::new() })
+    let path = format!("/rules/branches/{}?per_page=100", encode(branch));
+    let rules: Vec<BranchRule> = api.get(&path).await?;
+    let rules = rules.into_iter().filter(|rule| rule.r#type == "pull_request");
+    let rules: Vec<_> = rules.map(|rule| rule.parameters.unwrap_or_default()).collect();
+    let warning = if !rules.iter().any(|rule| rule.required_approving_review_count > 0) {
+        if head.protection.enabled {
+            // GitHub shows the details of the older kind of protection only to administrators.
+            format!("Check on GitHub that changes to {branch} need a review. It could not be read")
+        } else {
+            format!(
+                "Changes to {branch} need no review, so one person alone can take the check out"
+            )
+        }
+    } else if !rules.iter().any(|rule| rule.require_last_push_approval) {
+        format!(
+            "Someone can add to a change of {branch} after its review. Require approval of the most \
+             recent push"
+        )
+    } else {
+        return Ok(Vec::new());
+    };
+    Ok(vec![warning])
 }

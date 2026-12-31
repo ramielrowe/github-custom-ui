@@ -5,8 +5,8 @@ import {
   type PageProps,
   params as param,
   type RepoRef,
-  useDeployments,
   useFilters,
+  useGitHub,
   useNavigate,
   useRepo,
   useSession,
@@ -70,7 +70,8 @@ export function Approvals() {
   const [owner, name] = repo?.includes("/") ? repo.split("/", 2) : [organization, repo];
   const approvals = useApprovals({
     state: state && [state],
-    repos: owner && name ? [{ owner, name }] : undefined,
+    // Half a name fits no repo.
+    repos: repo ? (owner && name ? [{ owner, name }] : []) : undefined,
     environment,
     canApprove: mine || undefined,
   });
@@ -219,16 +220,37 @@ function Details({ approval }: { approval: Approval }) {
   );
 }
 
-/** Links to what is new since the last deployment that worked. */
-function Changes({ approval: { repo, environment, sha } }: { approval: Approval }) {
+/** Says how the commit relates to the last one that was approved and deployed. */
+function Changes({ approval: { repo, deployedSha, sha } }: { approval: Approval }) {
+  if (!deployedSha) return <p className="std-muted">Nothing was deployed there with an approval yet.</p>;
+  if (deployedSha === sha) return <p>This commit was the last one deployed there with an approval.</p>;
+  return <Comparison repo={repo} deployed={deployedSha} requested={sha} />;
+}
+
+function Comparison({ repo, deployed, requested }: { repo: RepoRef; deployed: string; requested: string }) {
   const { data } = useRepo(repo);
-  const deployments = useDeployments(repo, { environment });
-  const current = deployments.data?.find(({ state }) => state === "success");
-  if (!data || !current) return null;
-  if (current.sha === sha) return <p>This commit is deployed there already.</p>;
+  const range = `${deployed}...${requested}`;
+  // The second page leaves out the changed files, which can be many.
+  const comparison = useGitHub(
+    `/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}/compare/${range}?per_page=1&page=2`,
+  );
+  if (!data) return null;
+  const link = (range: string, text: string) => <a href={`${data.url}/compare/${range}`}>{text}</a>;
+  const since = link(range, "What is new since the last approved deployment");
+  const status = (comparison.data?.data as { status?: string } | undefined)?.status;
+  if (status === "ahead") return <p>{since}</p>;
+  // GitHub shows nothing for the new commit then, so the link goes the other way.
+  const undone = link(`${requested}...${deployed}`, "What this takes back");
+  if (status === "behind") {
+    return (
+      <p>
+        <strong>This goes back to an earlier commit.</strong> {undone}
+      </p>
+    );
+  }
   return (
-    <p>
-      <a href={`${data.url}/compare/${current.sha}...${sha}`}>Compare with what is deployed now</a>
+    <p className="std-links">
+      {since} {undone}
     </p>
   );
 }

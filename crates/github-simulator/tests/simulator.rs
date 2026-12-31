@@ -947,4 +947,10 @@ async fn apps_and_sign_ins_survive_a_restart() {
     let response = client().get(url).bearer_auth(jwt).send().await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert_ne!(after.add_app(AppInput::for_tests(CALLBACK, "http://127.0.0.1:1/")).id, app.id);
+
+    // The backend remembers runs, so a later simulator must not use their IDs again.
+    let run = before.dispatch("web", DEPLOY, "main", "bob");
+    let third = github().await;
+    third.restore_apps(&before.save_apps()).unwrap();
+    assert!(third.dispatch("web", DEPLOY, "main", "bob") > run);
 }

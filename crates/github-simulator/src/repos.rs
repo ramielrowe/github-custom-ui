@@ -3,6 +3,7 @@ use crate::{
     state::{Commit, Environment, Repo, Role, State, User, Workflow, random_hex},
     workflow_file::{WorkflowFile, is_workflow_path},
 };
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 pub struct RepoInput<'a> {
@@ -88,7 +89,8 @@ impl Simulator {
                 branches: Default::default(),
                 workflows: Default::default(),
                 environments: Default::default(),
-                required_reviews: None,
+                branch_rules: Vec::new(),
+                classic_protection: false,
                 deployments: Vec::new(),
                 artifacts: Vec::new(),
             };
@@ -111,7 +113,21 @@ impl Simulator {
 
     /// Lets the default branch change only through pull requests with this many reviews.
     pub fn protect(&self, repo: &str, reviews: u64) {
-        self.with(|state| state.repo_mut(repo).required_reviews = Some(reviews));
+        let parameters = json!({
+            "required_approving_review_count": reviews, "require_last_push_approval": true,
+        });
+        let rule = json!({ "type": "pull_request", "parameters": parameters });
+        self.set_branch_rules(repo, vec![rule], false);
+    }
+
+    /// Sets the rules that rulesets have for the default branch, as GitHub describes them, and whether it
+    /// has the older kind of protection too.
+    pub fn set_branch_rules(&self, repo: &str, rules: Vec<Value>, classic: bool) {
+        self.with(|state| {
+            let repo = state.repo_mut(repo);
+            repo.branch_rules = rules;
+            repo.classic_protection = classic;
+        });
     }
 
     /// Adds an environment, or replaces it. It takes deployments from the given branches, or from any.

@@ -101,7 +101,9 @@ impl Simulator {
     /// Gives the apps and sign-ins as text, so that another simulator can go on with them.
     pub fn save_apps(&self) -> String {
         self.with(|state| {
-            let saved = json!({ "apps": state.apps, "grants": state.grants });
+            let saved = json!({
+                "apps": state.apps, "grants": state.grants, "last_id": state.last_id(),
+            });
             serde_json::to_string(&saved).expect("plain data")
         })
     }
@@ -112,12 +114,15 @@ impl Simulator {
         struct Saved {
             apps: BTreeMap<u64, App>,
             grants: Vec<Grant>,
+            /// Others remember the IDs of runs too, so none may be given out twice.
+            #[serde(default)]
+            last_id: u64,
         }
         let saved: Saved = serde_json::from_str(saved)?;
         self.with(|state| {
             let installations = saved.apps.values().filter_map(|app| app.installation.as_ref());
             let ids = installations.map(|each| each.id).chain(saved.apps.keys().copied());
-            state.skip_ids(ids.max().unwrap_or(0));
+            state.skip_ids(ids.max().unwrap_or(0).max(saved.last_id));
             state.apps = saved.apps;
             state.grants = saved.grants;
         });

@@ -13,21 +13,61 @@ pub mod viewer;
 use crate::{
     AppState,
     api::{
-        common::{Name, RepoRef},
-        repo_api::RepoApi,
+        common::{Name, RepoRef, Sha},
+        repo_api::{RepoApi, encode},
         signals::ChangeSignal,
         workflows::read_file,
     },
-    error::ApiResult,
+    error::{ApiError, ApiResult, ErrorCode},
     live::{self, Change},
 };
 use rules::Rules;
+use serde::Deserialize;
 use store::Row;
 
+/// The newest commit of a branch.
+#[derive(Clone, Deserialize)]
+pub struct Head {
+    pub commit: Commit,
+    #[serde(default)]
+    pub protection: Protection,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct Commit {
+    pub sha: Sha,
+}
+
+/// The older kind of branch protection, and not rulesets.
+#[derive(Clone, Default, Deserialize)]
+pub struct Protection {
+    #[serde(default)]
+    pub enabled: bool,
+}
+
+/// Everything about approvals is read at this commit, and not by the name of the branch. Someone could
+/// give a tag the same name, and GitHub does not say which one it takes then. Gives none for a repo
+/// without commits.
+pub async fn read_head(api: &RepoApi, branch: &str) -> ApiResult<Option<Head>> {
+    match api.get(&format!("/branches/{}", encode(branch))).await {
+        Err(error) if error.code == ErrorCode::NotFound => Ok(None),
+        head => head.map(Some),
+    }
+}
+
+/// Whether everything else that asks GitHub will fail in the same way.
+pub fn is_general(error: &ApiError) -> bool {
+    matches!(error.code, ErrorCode::RateLimited | ErrorCode::NotSignedIn)
+}
+
 /// Reads a repo's rules. Gives none if it has no such file, and a sentence for people if the file has a
-/// mistake. Nothing can be approved then.
-pub async fn load_rules(api: &RepoApi, branch: &str) -> ApiResult<Option<Result<Rules, String>>> {
-    Ok(read_file(api, rules::FILE, branch).await?.map(|text| Rules::parse(&text)))
+/// mistake or cannot be read. Nothing can be approved then.
+pub async fn load_rules(api: &RepoApi, head: &Head) -> ApiResult<Option<Result<Rules, String>>> {
+    match read_file(api, rules::FILE, &head.commit.sha).await {
+        Ok(text) => Ok(text.map(|text| Rules::parse(&text))),
+        Err(error) if is_general(&error) => Err(error),
+        Err(_) => Ok(Some(Err(format!("The file {} cannot be read", rules::FILE)))),
+    }
 }
 
 /// Tells open pages that an approval changed. By then it has, so trouble is only logged.

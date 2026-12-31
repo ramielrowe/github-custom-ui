@@ -164,10 +164,12 @@ async fn branch(
     simulator.with(|state| {
         let repo = caller.read(state, (&owner, &name), "contents")?;
         let sha = repo.branches.get(&branch).ok_or_else(Failure::not_found)?;
+        let is_default = branch == repo.default_branch;
         Ok(Json(json!({
             "name": branch,
             "commit": state.commit_json(repo, &repo.commits[sha]),
-            "protected": branch == repo.default_branch && repo.required_reviews.is_some(),
+            "protected": is_default && (repo.classic_protection || !repo.branch_rules.is_empty()),
+            "protection": { "enabled": is_default && repo.classic_protection },
         })))
     })
 }
@@ -180,14 +182,8 @@ async fn branch_rules(
 ) -> Answer {
     simulator.with(|state| {
         let repo = caller.read(state, (&owner, &name), "metadata")?;
-        let reviews = repo.required_reviews.filter(|_| branch == repo.default_branch);
-        let rules = reviews.map(|count| {
-            json!({
-                "type": "pull_request",
-                "parameters": { "required_approving_review_count": count },
-            })
-        });
-        Ok(Json(rules.into_iter().collect()))
+        let is_default = branch == repo.default_branch;
+        Ok(Json(if is_default { json!(repo.branch_rules) } else { json!([]) }))
     })
 }
 

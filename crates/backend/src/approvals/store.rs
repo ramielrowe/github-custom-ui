@@ -281,12 +281,14 @@ pub async fn is_starting(database: &PgPool, repo_id: i64, environment: &str) -> 
     .await
 }
 
-/// Uses an approval up. Gives false if that has happened before.
+/// Uses an approval up. Gives false if that has happened before, or if the approval is too old. A run can
+/// wait on GitHub for days, and nobody expects it to deploy then.
 pub async fn use_up(database: &PgPool, id: i64, token_id: &str) -> Result<bool> {
     let changed = sqlx::query(
         "update approvals set state = 'deploying', checked_at = now(), checked_with = $2,
             updated_at = now()
-         where id = $1 and state = 'approved' and run_id is not null",
+         where id = $1 and state = 'approved' and run_id is not null
+            and decided_at > now() - interval '1 day'",
     )
     .bind(id)
     .bind(token_id)
@@ -295,20 +297,61 @@ pub async fn use_up(database: &PgPool, id: i64, token_id: &str) -> Result<bool> 
     Ok(changed.rows_affected() == 1)
 }
 
+/// The commit of the newest approval that was deployed.
+pub async fn last_deployed(
+    database: &PgPool,
+    repo_id: i64,
+    environment: &str,
+) -> Result<Option<String>> {
+    sqlx::query_scalar(
+        "select sha from approvals
+         where repo_id = $1 and lower(environment) = lower($2) and outcome = 'success'
+            and checked_at is not null
+         order by checked_at desc limit 1",
+    )
+    .bind(repo_id)
+    .bind(environment)
+    .fetch_optional(database)
+    .await
+}
+
+/// Some repos that have approvals, with the names that we know for them.
+pub async fn repos(database: &PgPool, most: i64) -> Result<Vec<(i64, String, String)>> {
+    sqlx::query_as(
+        "select distinct on (repo_id) repo_id, repo_owner, repo_name from approvals
+         order by repo_id, id desc limit $1",
+    )
+    .bind(most)
+    .fetch_all(database)
+    .await
+}
+
+/// Remembers the name that a repo has now.
+pub async fn rename(database: &PgPool, repo_id: i64, owner: &str, name: &str) -> Result<()> {
+    sqlx::query(
+        "update approvals set repo_owner = $2, repo_name = $3
+         where repo_id = $1 and (repo_owner, repo_name) is distinct from ($2, $3)",
+    )
+    .bind(repo_id)
+    .bind(owner)
+    .bind(name)
+    .execute(database)
+    .await
+    .map(drop)
+}
+
 /// The approved commits of some runs that checked their approval: run, environment and commit.
 pub async fn deployed(
     database: &PgPool,
-    repo: &RepoRef,
+    repo_id: i64,
     runs: &[i64],
 ) -> Result<Vec<(i64, String, String)>> {
     sqlx::query_as(
         "select run_id, environment, sha from approvals
-         where run_id = any($1) and checked_at is not null
-            and lower(repo_owner) = lower($2) and lower(repo_name) = lower($3)",
+         where repo_id = $1 and run_id = any($2) and checked_at is not null",
     )
+    .bind(repo_id)
     .bind(runs)
-    .bind(&*repo.owner)
-    .bind(&*repo.name)
     .fetch_all(database)
     .await
 }
