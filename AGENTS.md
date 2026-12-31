@@ -130,8 +130,9 @@ It keeps apps and sign-ins in `STATE_FILE`, because the backend's database remem
 - The token's `sub` is not checked on purpose. Repos can choose its form, and other claims say the same.
 - The rules in `.github/approvals.yml` count only on the default branch, and are read again for each approval.
   A file with a mistake must stop everything, and never look like there were no rules.
-- Every step between two states is one SQL statement in `database/approvals.rs` that names the state before. The approval is
-  taken before GitHub starts the run. If GitHub did not say whether it started, the approval is over.
+- Every step between two states is one SQL statement in `database/approvals.rs` that names the state before.
+  The approval is taken before GitHub starts the run. If GitHub did not say whether it started, the approval
+  is over.
 - The end of a run is read from GitHub when someone looks at the approval, because webhooks get lost.
 - Trouble while gathering warnings becomes a warning. It must not break the page.
 - Someone who cannot see a repo gets the same answer for its approvals as for ones that don't exist.

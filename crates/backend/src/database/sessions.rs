@@ -165,12 +165,12 @@ pub async fn delete(database: &Database, id: &[u8]) -> std::result::Result<Optio
     match database {
         Database::Postgres(pool) => {
             let mut transaction = begin(pool).await?;
-            let row = sqlx::query_as("delete from sessions where id_hash = $1 returning *")
+            let rows = sqlx::query_as("delete from sessions where id_hash = $1 returning *")
                 .bind(id)
-                .fetch_optional(&mut *transaction)
+                .fetch_all(&mut *transaction)
                 .await?;
             transaction.commit().await?;
-            Ok(row)
+            Ok(rows.into_iter().next())
         }
     }
 }
