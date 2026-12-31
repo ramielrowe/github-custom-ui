@@ -4,7 +4,9 @@ A plugin is an npm package of React components that is built into the frontend. 
 `@github-custom-ui/sdk`. [The sample plugin](../examples/release-board/src/index.tsx) adds pages, fills
 slots, replaces a page, runs an action and shows data from a workflow.
 
-The SDK is not published yet, so for now a plugin has to live in this repo, in `examples` or `packages`.
+A plugin can live in a repo of your own, and [the builder image](#build-an-image-from-your-own-repo) puts it into
+the app. The SDK is not on npm yet. So your editor knows its types only when you work inside this repo, with the
+plugin in `examples` or `packages`.
 
 ## Describe the plugin
 
@@ -318,8 +320,6 @@ The operator lists plugins in `custom-ui.json`, in the order in which they fill 
 `connect` lists other services that plugins call. The browser blocks requests to any other address. An optional
 `title` changes the name of the app in the header and in the browser tab.
 
-The operator then builds the image as described in [Deploy](../README.md#deploy).
-
 To try the sample plugin, run:
 
 ```sh
@@ -329,6 +329,51 @@ CUSTOM_UI_CONFIG=examples/release-board/custom-ui.json docker compose up --watch
 [`examples/own-look`](../examples/own-look) has a `custom-ui.json` too.
 
 The tests in `packages/shell/test` show how to test a plugin with a pretend backend.
+
+### Build an image from your own repo
+
+Two images are published when the app changes. One is the finished app. The other one, with `-builder` in
+its name, builds the frontend. With both, you need no fork, and you don't compile the backend.
+
+Put a `custom-ui.json` and this `Dockerfile` in your repo:
+
+```dockerfile
+ARG VERSION=main
+
+FROM ghcr.io/ramielrowe/github-custom-ui-builder:${VERSION} AS frontend
+COPY . .
+RUN build-ui
+
+FROM ghcr.io/ramielrowe/github-custom-ui:${VERSION}
+COPY --from=frontend /srv/frontend /srv/frontend
+```
+
+Add `node_modules` to `.dockerignore`. The `package.json` can be the one of your plugin:
+
+```json
+{
+  "name": "@acme/releases",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.tsx",
+  "dependencies": { "date-fns": "^4.1.0" },
+  "peerDependencies": { "@github-custom-ui/sdk": "*", "react": "^19.3.1" },
+  "peerDependenciesMeta": { "@github-custom-ui/sdk": { "optional": true } }
+}
+```
+
+- The SDK has to be optional here, because npm cannot download it. The builder has it.
+- For several plugins, use npm workspaces. Plugins from a registry work too, as normal dependencies.
+- `build-ui` installs your dependencies, and follows your `package-lock.json` if there is one. It does not check
+  types.
+- `main` is the newest version, and can change at any time. To choose when you update, set `VERSION` to one
+  of the `sha-` tags from the [list of images](https://github.com/ramielrowe/github-custom-ui/pkgs/container/github-custom-ui).
+  Both images have the same tags, and have to match.
+- The images are for `linux/amd64`. On another machine, such as a Mac with Apple Silicon, build and run yours with
+  `--platform linux/amd64`.
+- If you only want to change the `title`, a repo with `custom-ui.json` and the `Dockerfile` is enough.
+
+### Review plugins
 
 A plugin can do anything in the app that the person viewing the page can do, so review it like any other
 production code.

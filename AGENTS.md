@@ -179,10 +179,18 @@ All SQL is in `crates/backend/src/database`. Other modules call its functions an
 ## Production image
 
 - `Dockerfile` makes it, and `deploy/compose.yaml` is the example with one container and SQLite. The other
-  files in `deploy` are overrides for PostgreSQL. CI does not build
-  the image, to save Actions minutes. So build it in the session after a change to it.
+  files in `deploy` are overrides for PostgreSQL.
+- CI publishes two images to `ghcr.io` after the checks pass on `main`, each as `main` and `sha-<commit>`. A
+  commit gets none if newer ones arrive while it waits. Don't run an old workflow run again, because that would
+  move `main` back. Pull requests build no images. So build both in the
+  session after a change to them, the second with `--target builder`.
+- The second is the stage `builder`. Teams build the frontend of their own repo in it, with `build-ui`, which is
+  `packages/shell/build-ui.ts`. They put the result on top of the production image of the same tag. So the paths
+  `/ui` and `/srv/frontend` and the name `build-ui` are a promise to them.
+- Both hold the licenses of what is in them. `crates/notices.sh` collects those of the crates, and stops the build
+  if one is missing. Vite writes `licenses.md` beside the frontend, which the backend does not serve.
 - The final image has no shell and no other tools. What an operator needs inside becomes a command of the backend,
   like `backup`. The builder of the backend has to use the same Debian release, because of glibc.
 - A command that opens the database takes the lock on the SQLite file, so it only runs while the app is stopped.
   `backup` is the exception.
-- Whatever is in the repo gets into the build, except what `.dockerignore` names. Only `dist` reaches the image.
+- The frontend is built only from the folders and files that the stage `builder` copies.

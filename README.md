@@ -160,13 +160,15 @@ it then, so there are no live updates, and approvals do not work. Before you mov
 
 ### Add your plugins
 
-[Write a plugin](docs/plugins.md) explains how to build one. Keep your plugins in your fork, for example in
-`packages/acme-releases`. Run `npm install` once to add the new package to `package-lock.json`, and list it in
-`custom-ui.json`. If a plugin calls another service, add the address to `connect` in the same file. The next build
-includes the plugin.
+[Write a plugin](docs/plugins.md) explains how to build one. You can keep your plugins in a repo of your own, and
+[build an image](docs/plugins.md#build-an-image-from-your-own-repo) on top of ours. That needs no fork.
+
+If you prefer a fork, put them in `packages`, for example in `packages/acme-releases`. Run `npm install` once to add
+the new package to `package-lock.json`, and list it in `custom-ui.json`. If a plugin calls another service, add the
+address to `connect` in the same file. The next build includes the plugin.
 
 To leave `custom-ui.json` as it is, use a file of your own. Set `CUSTOM_UI_CONFIG` in `deploy/.env` to its path,
-relative to the root of the repo.
+relative to the root of the repo. The file has to be in `packages` or `examples`.
 
 ### Other platforms
 

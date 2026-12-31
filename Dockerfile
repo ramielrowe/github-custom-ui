@@ -1,12 +1,21 @@
-# The production image: the backend, and the frontend with the plugins from `custom-ui.json`.
-# The README says how to run it. The development stack does not use it.
+# Two images. The last stage is the production image: the backend, and the frontend with the plugins from
+# `custom-ui.json`. The stage `builder` is for teams that build a frontend with their own plugins, from another
+# repo. `docs/plugins.md` says how. The development stack uses neither.
 
-FROM node:26-slim AS frontend
+FROM node:26-slim AS builder
 WORKDIR /app
-# Everything, because a team can keep its plugins and its config file anywhere in the repo.
-COPY . .
+COPY LICENSE package.json package-lock.json tsconfig.base.json custom-ui.json ./
+COPY packages packages
+COPY examples examples
 RUN --mount=type=cache,id=github-custom-ui-npm,target=/root/.npm npm ci --no-audit --no-fund
-# Another config file than `custom-ui.json`, relative to the root of the repo.
+RUN printf '#!/bin/sh\nexec node /app/packages/shell/build-ui.ts "$@"\n' > /usr/local/bin/build-ui \
+    && chmod +x /usr/local/bin/build-ui
+WORKDIR /ui
+
+FROM builder AS frontend
+WORKDIR /app
+# Another config file than `custom-ui.json`, relative to the root of the repo. It has to be in `packages` or
+# `examples`, like the plugins.
 ARG CUSTOM_UI_CONFIG=custom-ui.json
 RUN CUSTOM_UI_CONFIG="$CUSTOM_UI_CONFIG" npm run build
 
@@ -19,11 +28,13 @@ COPY crates crates
 # `target` is not a cache mount on purpose. Cargo compares times of files, and with a cache that several
 # checkouts share, it could take the binary of another one.
 RUN --mount=type=cache,id=github-custom-ui-cargo,target=/usr/local/cargo/registry,sharing=locked \
-    cargo build --release --locked -p backend
+    cargo build --release --locked -p backend && crates/notices.sh > THIRD-PARTY-NOTICES
 RUN mkdir /data
 
 # Has glibc and the certificates of public authorities, but no shell. It runs as the user 65532.
 FROM gcr.io/distroless/cc-debian13:nonroot
+COPY LICENSE /usr/share/licenses/github-custom-ui/
+COPY --from=backend /app/THIRD-PARTY-NOTICES /usr/share/licenses/github-custom-ui/
 COPY --from=backend /app/target/release/backend /usr/local/bin/backend
 COPY --from=frontend /app/packages/shell/dist /srv/frontend
 # A new volume at /data gets this owner.

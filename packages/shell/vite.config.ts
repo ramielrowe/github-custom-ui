@@ -12,6 +12,8 @@ export default defineConfig({
   // `CUSTOM_UI_CONFIG` is relative to the root of the repo.
   plugins: [react(), customUi(resolve(root, process.env.CUSTOM_UI_CONFIG ?? "custom-ui.json"))],
   cacheDir: "../../node_modules/.vite",
+  // The licenses of everything in the bundle. The backend does not serve this file.
+  build: { license: { fileName: "licenses.md" } },
   // Keeps the page and the backend on one address, like in production.
   server: { proxy },
   preview: { proxy },
