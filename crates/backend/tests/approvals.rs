@@ -500,15 +500,14 @@ async fn lists_have_parts_and_filters(database: PgPool) {
     let reason = &list["items"][0]["canApprove"]["reason"];
     assert_eq!(reason, "The file .github/approvals.yml cannot be read");
 
-    // An approval stays with its repo when that gets another name.
-    sqlx::query("update approvals set repo_name = 'WEB' where repo_name = 'web'")
-        .execute(&database)
-        .await
-        .unwrap();
-    assert_eq!(alice.get(&path(&own, "")).await["repo"]["name"], "web");
-    let names = "select count(*) from approvals where repo_name = 'WEB'";
-    let left: i64 = sqlx::query_scalar(names).fetch_one(&database).await.unwrap();
-    assert_eq!(left, 0);
+    // An approval stays with its repo when that gets another name, also if another repo takes the old one.
+    let rename = "update approvals set repo_name = 'api' where repo_name = 'web'";
+    for ask_first in [path(&own, ""), "/approvals".into()] {
+        sqlx::query(rename).execute(&database).await.unwrap();
+        alice.get(&ask_first).await;
+        assert_eq!(alice.get(&path(&own, "")).await["repo"]["name"], "web");
+        assert_eq!(alice.all("/approvals", "id").await, newest_first);
+    }
 
     // Whoever loses a repo loses its approvals too.
     github.set_access("web", "bob", None);
@@ -673,8 +672,10 @@ async fn environments_say_how_they_are_protected(database: PgPool) {
     assert!(warnings().await.contains("Check on GitHub that changes to main need a review"));
     let parameters = json!({ "required_approving_review_count": 1 });
     let rule = json!({ "type": "pull_request", "parameters": parameters });
-    github.set_branch_rules("web", vec![rule], false);
+    github.set_branch_rules("web", vec![rule.clone()], false);
     assert!(warnings().await.contains("after its review"));
+    github.set_branch_rules("web", vec![rule], true);
+    assert!(warnings().await.contains("also after a later push"));
     github.protect("web", 1);
 
     // Trouble with the warnings does not hide the environments.

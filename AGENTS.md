@@ -130,6 +130,8 @@ It keeps apps and sign-ins in `STATE_FILE`, because the backend's database remem
 - Trouble while gathering warnings becomes a warning. It must not break the page.
 - Someone who cannot see a repo gets the same answer for its approvals as for ones that don't exist.
 - The step in `actions/check-approval` runs in `tests/approvals.rs`. It tries again for 409, 5xx and no answer.
+- Lists read single repos by ID while up to ten have approvals, and all of a person's repos after that. The second
+  is slow with thousands of repos.
 - `policy.rs` finds the step by the folder name `check-approval`. Its warnings are help, and protect nothing.
 - Pull request approvals, the second style, are not built yet.
 

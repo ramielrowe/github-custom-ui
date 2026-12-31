@@ -245,11 +245,18 @@ impl DeployJob {
         };
         let (before, after) = (&steps[..check], &steps[check + 1..]);
         let runs_anyway = |step: &Value| {
-            let condition = step["if"].as_str().unwrap_or_default();
-            ["always()", "failure()", "cancelled()"].iter().any(|word| condition.contains(word))
+            // GitHub ignores case and spaces here.
+            let condition = step["if"].as_str().unwrap_or_default().to_lowercase();
+            let condition: String = condition.split_whitespace().collect();
+            let words = ["always()", "failure()", "cancelled()", "!success()"];
+            words.iter().any(|word| condition.contains(word))
+        };
+        // Gets the folder with the step, if the repo has a copy.
+        let is_checkout = |step: &Value| {
+            step["uses"].as_str().is_some_and(|action| action.starts_with("actions/checkout@"))
         };
         let gaps = [
-            (before.iter().any(|step| !step["run"].is_null()), Gap::RunsBeforeCheck),
+            (!before.iter().all(is_checkout), Gap::RunsBeforeCheck),
             (after.iter().any(runs_anyway), Gap::RunsAnyway),
             (!json!(after).to_string().contains(".outputs.sha"), Gap::OtherCommit),
         ];
@@ -292,6 +299,18 @@ jobs:
       - run: ./deploy.sh
       - { id: approval, uses: ./check-approval }
       - { run: './deploy.sh ${{ steps.approval.outputs.sha }}', if: always() }
+  sneaky:
+    environment: production
+    steps:
+      - uses: acme/deploy@v1
+      - { id: approval, uses: ./check-approval }
+      - { run: './deploy.sh ${{ steps.approval.outputs.sha }}', if: '! Success( )' }
+  usual:
+    environment: production
+    steps:
+      - uses: actions/checkout@v7
+      - { id: approval, uses: ./check-approval }
+      - { run: './deploy.sh ${{ steps.approval.outputs.sha }}' }
   elsewhere:
     uses: acme/other/.github/workflows/deploy.yml@main
   here:
@@ -311,6 +330,8 @@ jobs:
                 ("skipped".into(), Target::Any, vec![Gap::NoCheck]),
                 ("ignored".into(), production(), vec![Gap::NoCheck]),
                 ("hasty".into(), production(), vec![Gap::RunsBeforeCheck, Gap::RunsAnyway]),
+                ("sneaky".into(), production(), vec![Gap::RunsBeforeCheck, Gap::RunsAnyway]),
+                ("usual".into(), production(), vec![]),
                 ("elsewhere".into(), Target::Any, vec![Gap::OtherRepo]),
             ]
         );

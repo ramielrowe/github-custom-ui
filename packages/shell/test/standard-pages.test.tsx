@@ -674,6 +674,14 @@ describe("approvals", () => {
     expect(link.getAttribute("href")).toBe(`${web.url}/compare/${run.sha}...${"f".repeat(40)}`);
   });
 
+  test("a comparison that failed does not look like good news", async () => {
+    openStandard("/approvals/9", {
+      "GET /approvals/9": () => Response.json(approval),
+      "GET /github": () => failure("not_found", 404),
+    });
+    expect(await screen.findByText(/GitHub did not compare this commit/)).toBeTruthy();
+  });
+
   test("half the name of a repo finds nothing", async () => {
     const { asked } = openStandard("/approvals?repo=acme/", { "GET /approvals": () => page(approval) });
     expect(await screen.findByText("No approvals fit these filters.")).toBeTruthy();

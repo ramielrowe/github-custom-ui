@@ -50,7 +50,7 @@ Then use it in the deploy job. This is a whole workflow:
 ```yaml
 name: Deploy to production
 on: workflow_dispatch
-# Two deployments at once could end in the wrong order.
+# Two deployments at once could get in each other's way.
 concurrency:
   group: production
   cancel-in-progress: false
@@ -81,6 +81,8 @@ jobs:
   build after the step too, and not in an earlier job.
 - Don't use `if: always()` or similar in the steps after it. They would run even when the check says no.
 - `id-token: write` lets the job prove to the server which run it is.
+- With `concurrency`, GitHub keeps only the newest waiting run by default. If you approve two more while one is
+  running, the first of them ends as cancelled.
 - The runner needs `bash`, `curl` and `jq`. GitHub's own runners have them.
 - `url` is the server's `PUBLIC_URL`, or the start of its `WEBHOOK_URL` if that is where GitHub reaches it.
 
@@ -91,8 +93,9 @@ The step only helps if nobody can go around it. On GitHub, please set up two thi
 - **The environment** takes deployments only from the default branch. You find this in the environment's settings,
   under "Deployment branches and tags". Otherwise, someone can take the step out on a branch of their own, and
   deploy from there.
-- **The default branch** changes only through pull requests with at least one review. Also turn on "Require approval of
-  the most recent reviewable push". Otherwise, one person alone can take the step out, for example by adding to a pull
+- **The default branch** changes only through pull requests with at least one review. Also turn on "Dismiss stale
+  pull request approvals when new commits are pushed" and "Require approval of the most recent reviewable push".
+  Otherwise, one person alone can take the step out, for example by adding to a pull
   request after its review.
 
 Three more things are worth doing:
@@ -105,12 +108,14 @@ Three more things are worth doing:
   corrected, and people can ask to deploy it.
 
 Keep the keys for deploying as secrets of the environment, and not of the repo. Every workflow on every branch can
-read the secrets of the repo. If your cloud trusts GitHub's tokens instead of keys, let it accept only tokens for the
-environment. For example, the subject has to end in `:environment:production`. A rule that accepts the whole repo lets
-every branch deploy.
+read the secrets of the repo. If your cloud trusts GitHub's tokens instead of keys, let it accept only tokens for
+this repo and this environment. An example of a full subject is `repo:acme/web:environment:production`. Newer repos have
+another form with IDs, so copy the subject that your repo uses. A rule that accepts the whole repo lets every branch
+deploy, and one that leaves out the repo lets in everyone on GitHub.
 
-The page with the repo's environments shows a warning when it finds something open. It looks at both settings, and at
-every workflow that uses the environment. It cannot find everything. For example, it does not see what your scripts do.
+The page with the repo's environments shows a warning when it finds something open. It looks at the environment, the
+rulesets for the branch, and every workflow. It cannot find everything. For example, it cannot read the details of branch
+protection that is not a ruleset, and it does not see what your scripts do.
 
 People who can administer the repo can change these settings, so they can always go around approvals. GitHub writes
 such changes to the organization's audit log.

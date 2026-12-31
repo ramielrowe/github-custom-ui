@@ -115,6 +115,7 @@ impl Simulator {
     pub fn protect(&self, repo: &str, reviews: u64) {
         let parameters = json!({
             "required_approving_review_count": reviews, "require_last_push_approval": true,
+            "dismiss_stale_reviews_on_push": true,
         });
         let rule = json!({ "type": "pull_request", "parameters": parameters });
         self.set_branch_rules(repo, vec![rule], false);

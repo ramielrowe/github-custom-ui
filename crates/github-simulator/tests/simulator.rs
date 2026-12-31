@@ -808,6 +808,10 @@ async fn branches_can_be_compared_and_have_rules() {
     assert_eq!(status(&first).await, "ahead");
     assert_eq!(status(&second).await, "identical");
     assert_eq!(status(&other).await, "diverged");
+    let back = bob.get(&format!("{web}/compare/{second}...{first}")).await;
+    assert_eq!(back["status"], "behind");
+    let id = bob.get(web).await["id"].clone();
+    assert_eq!(bob.get(&format!("/repositories/{id}")).await["name"], "web");
     let unknown = format!("{web}/compare/{}...main?per_page=1&page=2", "a".repeat(40));
     assert_eq!(bob.status(Method::GET, &unknown, Value::Null).await, 404);
 

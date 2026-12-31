@@ -6,7 +6,7 @@
 use super::{
     common::{FullName, Link, Name, Page, Permission, Person, RepoRef, Sha},
     repo_api::{RepoApi, encode},
-    repos::{Repo, read_repo, visible_repos},
+    repos::{Repo, read_repo, read_repo_by_id, visible_repos},
     session::ActionName,
     workflows,
 };
@@ -334,10 +334,18 @@ async fn repos_with_approvals(person: &SignedIn) -> ApiResult<HashMap<u64, Repo>
     if known.len() > FEW_REPOS {
         return visible_repos(person).await;
     }
-    let names =
-        known.into_iter().map(|(_, owner, name)| FullName::try_from(format!("{owner}/{name}")));
-    let names: Vec<_> = names.collect::<Result<_, _>>().map_err(ApiError::internal)?;
-    find_repos(person, &names).await
+    let read = known.into_iter().map(|id| find_repo_by_id(person, id));
+    let found = try_join_all(read).await?;
+    Ok(found.into_iter().flatten().map(|repo| (repo.id, repo)).collect())
+}
+
+/// Finds the repo of an approval, and remembers the name that it has now.
+async fn find_repo_by_id(person: &SignedIn, id: i64) -> ApiResult<Option<Repo>> {
+    let repo = read_repo_by_id(person, id.try_into().map_err(ApiError::internal)?).await?;
+    if let Some(repo) = &repo {
+        store::rename(&person.state.database, id, &repo.owner, &repo.name).await?;
+    }
+    Ok(repo)
 }
 
 /// Gives none for a repo that this person cannot see.
@@ -371,11 +379,7 @@ async fn find(person: &SignedIn, path: &ApprovalPath) -> ApiResult<Found> {
     let missing = || ApiError::new(ErrorCode::NotFound, "There is no such approval");
     let id = path.approval_id.parse().map_err(|_| missing())?;
     let row = store::find(&person.state.database, id).await?.ok_or_else(missing)?;
-    let name = format!("{}/{}", row.repo_owner, row.repo_name);
-    let name = FullName::try_from(name).map_err(ApiError::internal)?;
-    let repo = find_repo(person, &name).await?;
-    // Another repo can have the name by now.
-    let repo = repo.filter(|repo| store::id(repo.id) == row.repo_id).ok_or_else(missing)?;
+    let repo = find_repo_by_id(person, row.repo_id).await?.ok_or_else(missing)?;
     let api = RepoApi::new(person.clone(), repo.owner.clone(), repo.name.clone())?;
     Ok(Found { api, repo, row })
 }

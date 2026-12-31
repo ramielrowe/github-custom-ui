@@ -1,7 +1,7 @@
 use super::{Answer, Failure, PageQuery, access::Caller, counted, only};
 use crate::{
     Simulator,
-    state::{Level, State as GitHub},
+    state::{Commit, Level, State as GitHub},
 };
 use axum::{
     Json, Router,
@@ -23,6 +23,7 @@ pub fn router() -> Router<Simulator> {
         .route("/user/memberships/orgs/{org}", get(membership))
         .route("/orgs/{org}/teams/{team}/memberships/{login}", get(team_membership))
         .route("/repos/{owner}/{repo}", get(repo))
+        .route("/repositories/{id}", get(repo_by_id))
         .route("/repos/{owner}/{repo}/branches", get(branches))
         .route("/repos/{owner}/{repo}/branches/{branch}", get(branch))
         .route("/repos/{owner}/{repo}/rules/branches/{branch}", get(branch_rules))
@@ -137,6 +138,20 @@ async fn repo(
     })
 }
 
+/// Renamed repos lead here.
+async fn repo_by_id(
+    State(simulator): State<Simulator>,
+    caller: Caller,
+    Path(id): Path<u64>,
+) -> Answer {
+    simulator.with(|state| {
+        let repo =
+            state.repos.values().find(|repo| repo.id == id).ok_or_else(Failure::not_found)?;
+        let repo = caller.read(state, (&state.org.login, &repo.name), "metadata")?;
+        Ok(Json(state.repo_json(repo, Some(&caller.login))))
+    })
+}
+
 async fn branches(
     State(simulator): State<Simulator>,
     caller: Caller,
@@ -187,8 +202,7 @@ async fn branch_rules(
     })
 }
 
-/// Says whether one commit comes before another. Branches that went apart are not told from those
-/// that are behind.
+/// Says whether one commit comes before another.
 async fn compare(
     State(simulator): State<Simulator>,
     caller: Caller,
@@ -199,13 +213,17 @@ async fn compare(
         let (base, head) = range.split_once("...").ok_or_else(Failure::not_found)?;
         let find = |reference: &str| repo.commit(reference).ok_or_else(Failure::not_found);
         let (base, head) = (find(base)?, find(head)?);
-        let mut history = std::iter::successors(Some(head), |commit| {
-            commit.parent.as_ref().map(|sha| &repo.commits[sha])
-        });
-        let status = match history.position(|commit| commit.sha == base.sha) {
-            Some(0) => "identical",
-            Some(_) => "ahead",
-            None => "diverged",
+        let comes_from = |later: &Commit, earlier: &Commit| {
+            let mut history = std::iter::successors(Some(later), |commit| {
+                commit.parent.as_ref().map(|sha| &repo.commits[sha])
+            });
+            history.any(|commit| commit.sha == earlier.sha)
+        };
+        let status = match (comes_from(head, base), comes_from(base, head)) {
+            (true, true) => "identical",
+            (true, false) => "ahead",
+            (false, true) => "behind",
+            (false, false) => "diverged",
         };
         Ok(Json(json!({ "status": status, "commits": [] })))
     })

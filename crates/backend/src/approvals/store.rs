@@ -315,15 +315,12 @@ pub async fn last_deployed(
     .await
 }
 
-/// Some repos that have approvals, with the names that we know for them.
-pub async fn repos(database: &PgPool, most: i64) -> Result<Vec<(i64, String, String)>> {
-    sqlx::query_as(
-        "select distinct on (repo_id) repo_id, repo_owner, repo_name from approvals
-         order by repo_id, id desc limit $1",
-    )
-    .bind(most)
-    .fetch_all(database)
-    .await
+/// Some repos that have approvals.
+pub async fn repos(database: &PgPool, most: i64) -> Result<Vec<i64>> {
+    sqlx::query_scalar("select distinct repo_id from approvals limit $1")
+        .bind(most)
+        .fetch_all(database)
+        .await
 }
 
 /// Remembers the name that a repo has now.

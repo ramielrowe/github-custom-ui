@@ -234,7 +234,7 @@ function Comparison({ repo, deployed, requested }: { repo: RepoRef; deployed: st
   const comparison = useGitHub(
     `/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}/compare/${range}?per_page=1&page=2`,
   );
-  if (!data) return null;
+  if (!data || comparison.isLoading) return <p className="std-muted">Comparing with what is deployed…</p>;
   const link = (range: string, text: string) => <a href={`${data.url}/compare/${range}`}>{text}</a>;
   const since = link(range, "What is new since the last approved deployment");
   const status = (comparison.data?.data as { status?: string } | undefined)?.status;
@@ -249,9 +249,16 @@ function Comparison({ repo, deployed, requested }: { repo: RepoRef; deployed: st
     );
   }
   return (
-    <p className="std-links">
-      {since} {undone}
-    </p>
+    <>
+      <p>
+        {status === "diverged"
+          ? "This commit and the last approved deployment are on different lines of history."
+          : "GitHub did not compare this commit with the last approved deployment, so please check it yourself."}
+      </p>
+      <p className="std-links">
+        {since} {undone}
+      </p>
+    </>
   );
 }
 

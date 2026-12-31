@@ -200,6 +200,7 @@ impl RepoPolicy {
 
     fn workflow_warnings(&self, environment: &str) -> Vec<String> {
         let mut warnings = Vec::new();
+        let mut elsewhere = Vec::new();
         for Workflow { name, deployments } in self.workflows.iter().flatten() {
             let Some(deployments) = &**deployments else {
                 warnings.push(format!("The workflow {name} was not understood"));
@@ -212,24 +213,32 @@ impl RepoPolicy {
                     Target::Any => "can deploy to any environment",
                 };
                 let job_name = format!("The job {} in {name}", job.id);
-                warnings.extend(job.gaps.iter().map(|gap| match gap {
-                    Gap::OtherRepo => {
-                        format!(
-                            "{job_name} uses a workflow of another repo, which was not looked at"
-                        )
-                    }
-                    Gap::NoCheck => format!("{job_name} {where_to} without checking the approval"),
-                    Gap::RunsBeforeCheck => {
-                        format!("{job_name} runs something before it checks the approval")
-                    }
-                    Gap::RunsAnyway => {
-                        format!("{job_name} has a step that runs even without an approval")
-                    }
-                    Gap::OtherCommit => {
-                        format!("{job_name} does not use the commit that was approved")
-                    }
-                }));
+                for gap in &job.gaps {
+                    warnings.push(match gap {
+                        Gap::OtherRepo => {
+                            elsewhere.push(format!("{} in {name}", job.id));
+                            continue;
+                        }
+                        Gap::NoCheck => {
+                            format!("{job_name} {where_to} without checking the approval")
+                        }
+                        Gap::RunsBeforeCheck => {
+                            format!("{job_name} runs something before it checks the approval")
+                        }
+                        Gap::RunsAnyway => {
+                            format!("{job_name} has a step that runs even without an approval")
+                        }
+                        Gap::OtherCommit => {
+                            format!("{job_name} does not use the commit that was approved")
+                        }
+                    });
+                }
             }
+        }
+        // In one line, because shared workflows are common and most of them only build or test.
+        if !elsewhere.is_empty() {
+            let jobs = elsewhere.join(", ");
+            warnings.push(format!("Workflows of other repos were not looked at. Used by: {jobs}"));
         }
         warnings
     }
@@ -273,6 +282,7 @@ async fn branch_warnings(api: &RepoApi, branch: &str, head: &Head) -> ApiResult<
     #[serde(default)]
     struct Parameters {
         required_approving_review_count: u64,
+        dismiss_stale_reviews_on_push: bool,
         require_last_push_approval: bool,
     }
     #[derive(Deserialize)]
@@ -284,22 +294,25 @@ async fn branch_warnings(api: &RepoApi, branch: &str, head: &Head) -> ApiResult<
     let rules: Vec<BranchRule> = api.get(&path).await?;
     let rules = rules.into_iter().filter(|rule| rule.r#type == "pull_request");
     let rules: Vec<_> = rules.map(|rule| rule.parameters.unwrap_or_default()).collect();
-    let warning = if !rules.iter().any(|rule| rule.required_approving_review_count > 0) {
-        if head.protection.enabled {
-            // GitHub shows the details of the older kind of protection only to administrators.
-            format!("Check on GitHub that changes to {branch} need a review. It could not be read")
-        } else {
-            format!(
-                "Changes to {branch} need no review, so one person alone can take the check out"
-            )
-        }
-    } else if !rules.iter().any(|rule| rule.require_last_push_approval) {
+    let needs_review = rules.iter().any(|rule| rule.required_approving_review_count > 0);
+    // GitHub's guide does not say that one of the two is enough.
+    let covers_later_pushes = rules.iter().any(|rule| rule.dismiss_stale_reviews_on_push)
+        && rules.iter().any(|rule| rule.require_last_push_approval);
+    let warning = if needs_review && covers_later_pushes {
+        return Ok(Vec::new());
+    } else if head.protection.enabled {
+        // GitHub shows the details of the older kind of protection only to administrators.
         format!(
-            "Someone can add to a change of {branch} after its review. Require approval of the most \
-             recent push"
+            "Check on GitHub that changes to {branch} need a review, also after a later push. It could \
+             not be read"
+        )
+    } else if needs_review {
+        format!(
+            "Someone can add to a change of {branch} after its review. Dismiss stale approvals, and \
+             require approval of the most recent push"
         )
     } else {
-        return Ok(Vec::new());
+        format!("Changes to {branch} need no review, so one person alone can take the check out")
     };
     Ok(vec![warning])
 }

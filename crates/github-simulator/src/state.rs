@@ -139,8 +139,7 @@ pub struct Repo {
     /// By path.
     pub workflows: BTreeMap<String, Workflow>,
     pub environments: BTreeMap<String, Environment>,
-    /// How many reviews a change to the default branch needs, or none if anyone with write access can
-    /// change it.
+    /// What rulesets say about the default branch, as GitHub describes it.
     pub branch_rules: Vec<Value>,
     /// The older kind of protection for the default branch.
     pub classic_protection: bool,

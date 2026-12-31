@@ -3,7 +3,7 @@ use super::{
     repo_api::{RepoApi, cursor, is_served, page_number},
 };
 use crate::{
-    error::{ApiError, ApiResult},
+    error::{ApiError, ApiResult, ErrorCode},
     extract::{Path, Query},
     github_app::Owner,
     sessions::SignedIn,
@@ -188,6 +188,19 @@ pub async fn visible_repos(person: &SignedIn) -> ApiResult<HashMap<u64, Repo>> {
 pub async fn read_repo(repo: &RepoApi) -> ApiResult<Repo> {
     let answer: GitHubRepo = repo.get("").await?;
     answer.convert().ok_or_else(|| ApiError::internal("a repo's address is not a link"))
+}
+
+/// Finds a repo whose name could be another one by now. Gives none if the person cannot see it, or if it
+/// left the organization.
+pub async fn read_repo_by_id(person: &SignedIn, id: u64) -> ApiResult<Option<Repo>> {
+    let answer: GitHubRepo = match person.get(&format!("/repositories/{id}")).await {
+        Err(error) if matches!(error.code, ErrorCode::NotFound | ErrorCode::Forbidden) => {
+            return Ok(None);
+        }
+        answer => answer?,
+    };
+    let is_ours = answer.id == id && is_served(&person.state, &answer.owner.login);
+    Ok(answer.convert().filter(|_| is_ours))
 }
 
 #[utoipa::path(get, path = "/repos/{owner}/{name}", params(RepoRef), responses((status = 200, body = Repo)))]
