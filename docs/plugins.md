@@ -2,7 +2,12 @@
 
 A plugin is an npm package of React components that is built into the frontend. It uses only
 `@github-custom-ui/sdk`. [The sample plugin](../examples/release-board/src/index.tsx) adds pages, fills
-slots, replaces a page, runs an action and shows data from a workflow.
+slots, replaces a page, runs an action and shows data from a workflow. This is one of its pages:
+
+![A page with a table of repos. For each repo, it shows the commit in production and the status of the latest run](images/release-board.png)
+
+For a larger example, look at the [example shop](https://github.com/ramielrowe-test-org/custom-ui-test). It has a plugin of its own
+in a separate repo, and some of the screenshots below come from it.
 
 A plugin can live in a repo of your own, and [the builder image](#build-an-image-from-your-own-repo) puts it into
 the app. The SDK is not on npm yet. So your editor knows its types only when you work inside this repo, with the
@@ -70,6 +75,11 @@ if (!result.ok) console.log(result.error.code);
 
 Hide the button when `rerun.isSwitchedOff` is true. The operator has then switched that action off.
 
+`useStartWorkflow` starts a workflow with inputs, so you can build a form of your own for it. The example shop does
+this for its tests:
+
+![A form that starts tests against staging. It has a card for each group of tests, and options for failed tests](images/shop-run-tests.png)
+
 For data without a hook, `useGitHub` reads from a list of GitHub addresses that the backend allows. The list
 is in [`github.rs`](../crates/backend/src/api/github.rs). It includes pull requests. If your GitHub App was
 registered without the permission to read them, add "Pull requests: Read-only" in its settings on GitHub. Then an
@@ -112,6 +122,10 @@ const results = useRunData(run.repo, run.id, {
 - **Large results** load faster in pieces. Upload a small summary and a file with details for each test, all in
   one artifact. Then load a detail file only when someone opens it. The backend fetches only that part of the
   artifact.
+
+The example shop builds its test report this way:
+
+![A test report with 20 passed and 2 failed tests. One failed test is open, and shows the expected value, the actual value and the requests](images/shop-test-results.png)
 
 For other text files, such as JUnit XML, `useArtifactFile` gives the text, and `useArtifactFiles` lists what is in
 an artifact. Both need the artifact's ID, and wait while it is undefined:
@@ -167,6 +181,11 @@ other services as replaced.
 
 `useDeployments` gives you `task` and `payload`. Check the payload like any other data. Deployments have no expiry date,
 unlike artifacts, and only people and workflows with write access can create them.
+
+The example shop deploys three services this way. Its page for staging gets the version of each service, and the pull
+request that it comes from, out of the payload:
+
+![The staging page of the example shop. A card for each service shows its version, commit and pull request](images/shop-staging.png)
 
 ## Show data while a job runs
 
@@ -327,8 +346,11 @@ blocks them.
 ## Give the whole app your own look
 
 One plugin can change how everything looks, including the standard pages and the pages of other plugins.
-[The sample](../examples/own-look/src/index.tsx) does this. There are four steps, and you can stop after any of
-them:
+[The sample](../examples/own-look/src/index.tsx) does this:
+
+![The standard list of runs in a dark theme with a monospace font, square corners and a sidebar](images/own-look.png)
+
+There are four steps, and you can stop after any of them:
 
 1. **Change the theme.** Put a `theme.css` beside the `package.json` of your plugin. It can change every color,
    font and corner, and add names of your own:

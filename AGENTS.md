@@ -7,6 +7,16 @@ infrastructure technologies. Don't explain those basics or oversimplify the pros
 structures, and no em-dashes. Write it in a neutral to slightly warm tone. Ensure that it would read well for
 someone who sub-vocalizes as they read.
 
+## Screenshots
+
+- The screenshots of the README and the guides are in `docs/images`. After a visible change to a page, retake those that show it.
+- Take them at a width of 1280 with a scale of 2. Reduce them to 256 colors, and add a border of 2 pixels, because
+  a white page has no edge on GitHub.
+- `shop-*` show the plugin of `ramielrowe-test-org/custom-ui-test`. The others show the development stack, with the config of
+  the matching sample.
+- This repo is public. Show only data from the simulator or from public repos, and no photos of people. The avatars in `shop-*` are
+  replaced with a letter for that.
+
 ## API
 
 The API is defined once, in Rust, in `crates/backend/src/api`. `npm run generate` writes `openapi.json` and

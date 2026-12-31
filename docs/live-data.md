@@ -4,6 +4,10 @@ A workflow job can publish small JSON values while it runs, such as test counts,
 Open pages show them within about two seconds. The standard pages don't show them, so you need
 [a plugin](plugins.md#show-data-while-a-job-runs) that does.
 
+Here, the sample plugin adds the section "Test results" at the bottom of a run. It counts up while the tests run:
+
+![The page of a running workflow. At the bottom, the section "Test results" says "So far: 24 passed, 0 failed"](images/live-data.png)
+
 ## Set up the workflow
 
 Copy the folder [`actions/live-data`](../actions/live-data) into your repo, as `.github/actions/live-data`. Then add the

@@ -128,6 +128,10 @@ the newest one, or enter an earlier one to go back to it. The commit has to be o
 The page "Approvals" lists all requests that you can see. Each one links to what is new since the last approved
 deployment, and says if it goes back to an earlier commit. Approvers can approve or reject it there. The person who asked can withdraw a request while it is waiting.
 
+This is what an approver sees:
+
+![A waiting request to deploy to production, with a link to what is new, a comment field, and buttons to approve or reject](images/approval.png)
+
 If GitHub does not say whether a deployment has started, the approval ends as failed, and a run that did start is
 stopped by the step. Ask again in that case.
 
