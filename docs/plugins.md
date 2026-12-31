@@ -71,7 +71,9 @@ if (!result.ok) console.log(result.error.code);
 Hide the button when `rerun.isSwitchedOff` is true. The operator has then switched that action off.
 
 For data without a hook, `useGitHub` reads from a list of GitHub addresses that the backend allows. The list
-is in [`github.rs`](../crates/backend/src/api/github.rs).
+is in [`github.rs`](../crates/backend/src/api/github.rs). It includes pull requests. If your GitHub App was
+registered without the permission to read them, add "Pull requests: Read-only" in its settings on GitHub. Then an
+owner of the organization has to accept the new permission for the installation.
 
 **Approvals are a preview.** Their hooks are in `@github-custom-ui/sdk/preview`, and can still change in any
 version. Follow the permissions in the data, such as `approval.canApprove`: `allowed` says whether to show a
@@ -131,6 +133,40 @@ Keep these limits in mind:
 
 Artifacts hold whatever ran in the workflow. In a public repo, that can be code from a stranger's pull request.
 So check the data, and don't let it decide about something important, such as a deployment.
+
+## Say what is deployed
+
+GitHub creates a deployment for each job with an `environment`. It records only the commit of the run, which can
+differ from what the job deploys. When a workflow deploys several services, or a commit that it gets as an input, it
+can create its own deployments through the API and describe them in `payload`:
+
+```yaml
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    permissions:
+      deployments: write
+    environment:
+      name: staging
+      deployment: false # The step below creates it instead.
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ inputs.sha }}
+        run: |
+          jq -n --arg sha "$SHA" '{ ref: $sha, environment: "staging", task: "deploy:api",
+            auto_merge: false, required_contexts: [], payload: { service: "api", version: "1.4.0" } }' |
+            gh api "repos/$GITHUB_REPOSITORY/deployments" --input -
+```
+
+`deployment: false` does not work in an environment with a custom protection rule from an app.
+
+Then add statuses to the deployment. Set `log_url` to the address of the run, so that the app can link them. Set
+`auto_inactive` to false when several services share an environment. Otherwise, GitHub marks the deployments of the
+other services as replaced.
+
+`useDeployments` gives you `task` and `payload`. Check the payload like any other data. Deployments have no expiry date,
+unlike artifacts, and only people and workflows with write access can create them.
 
 ## Show data while a job runs
 
@@ -387,7 +423,8 @@ Add `node_modules` to `.dockerignore`. The `package.json` can be the one of your
 - The SDK has to be optional here, because npm cannot download it. The builder has it.
 - For several plugins, use npm workspaces. Plugins from a registry work too, as normal dependencies.
 - `build-ui` installs your dependencies, and follows your `package-lock.json` if there is one. It does not check
-  types.
+  types. `build-ui --check-types` checks them and builds nothing. To do both in the `Dockerfile`, write
+  `RUN build-ui --check-types && build-ui`.
 - `main` is the newest version, and can change at any time. To choose when you update, set `VERSION` to one
   of the `sha-` tags from the [list of images](https://github.com/ramielrowe/github-custom-ui/pkgs/container/github-custom-ui).
   Both images have the same tags, and have to match.

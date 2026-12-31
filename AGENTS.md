@@ -129,8 +129,8 @@ Both are on the volume `data`, so that they are deleted together. The stack itse
   matrix would otherwise fill the queue of `live.rs`, and then every page loads everything again.
 - The command `live-data` must never fail or slow down a job because of the server. It only fails for wrong use. It must
   not print a pass or a token, because scripts write its output to files.
-- Not tried on the real GitHub yet: that `check_run_id` in the token is the ID of the job in the API, and how long a
-  long job can get new tokens.
+- Tried on the real GitHub: `check_run_id` in the token is the ID of the job in the API. Not tried yet: how long a long job
+  can get new tokens.
 
 ## Data and actions
 
@@ -140,6 +140,7 @@ Both are on the volume `data`, so that they are deleted together. The stack itse
 - `SignedIn::get` always asks GitHub, with an ETag. An answer that did not change is free of the person's rate
   limit. The copies in `answers.rs` belong to one session. `limits.rs` says how much one person can ask for at
   the same time.
+- A deployment's `payload` comes from whoever can write deployments, in any form. Pass it on, and never decide by it.
 - `/github` reads only the paths in `ALLOWED` in `api/github.rs`. Add none that answer with a file, a redirect
   or a token.
 - Cursors are GitHub's page numbers, except for approvals, where they are the ID of the last one.

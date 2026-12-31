@@ -367,7 +367,7 @@ async fn environments_and_deployments(database: Database) {
         json!({
             "id": latest["id"], "repo": { "owner": "acme", "name": "web" },
             "environment": "production", "ref": "main", "sha": github.head("web", "main"),
-            "description": null, "state": "running", "createdBy": latest["createdBy"],
+            "description": null, "task": "deploy", "payload": null, "state": "running", "createdBy": latest["createdBy"],
             "createdAt": latest["createdAt"], "updatedAt": latest["updatedAt"],
             "runId": second, "environmentUrl": null,
         })
@@ -386,6 +386,14 @@ async fn environments_and_deployments(database: Database) {
     let count = async |filter: &str| {
         alice.all(&format!("/repos/acme/web/deployments?{filter}"), "id").await.len()
     };
+    github.describe_deployment("web", first, "deploy:api", json!({ "service": "api" }));
+    let deployments = alice.get("/repos/acme/web/deployments").await;
+    let described = &deployments["items"][1];
+    assert_eq!(
+        (&described["task"], &described["payload"]),
+        (&json!("deploy:api"), &json!({ "service": "api" }))
+    );
+
     assert_eq!(count("environment=production").await, 2);
     assert_eq!(count("environment=staging").await, 0);
     assert_eq!(count(&format!("sha={}", github.head("web", "main"))).await, 2);

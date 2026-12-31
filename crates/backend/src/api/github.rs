@@ -35,6 +35,8 @@ const ALLOWED: &[&str] = &[
     "/repos/{org}/*/environments/{ref}",
     "/repos/{org}/*/environments/{ref}/deployment-branch-policies",
     "/repos/{org}/*/languages",
+    "/repos/{org}/*/pulls",
+    "/repos/{org}/*/pulls/*",
     "/repos/{org}/*/readme",
     "/repos/{org}/*/releases",
     "/repos/{org}/*/releases/*",

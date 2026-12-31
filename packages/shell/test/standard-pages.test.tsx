@@ -46,6 +46,8 @@ const deployment: Deployment = {
   ref: "main",
   sha: run.sha,
   description: null,
+  task: "deploy",
+  payload: null,
   state: "success",
   createdBy: alice,
   createdAt: "2026-12-30T12:00:00Z",

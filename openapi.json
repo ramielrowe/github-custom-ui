@@ -2222,11 +2222,13 @@
           "environment",
           "environmentUrl",
           "id",
+          "payload",
           "ref",
           "repo",
           "runId",
           "sha",
           "state",
+          "task",
           "updatedAt"
         ],
         "properties": {
@@ -2269,6 +2271,9 @@
             "format": "int64",
             "minimum": 0
           },
+          "payload": {
+            "description": "What the workflow that made the deployment wrote about it, in any form. Null when it wrote\nnothing. Only people and workflows that can write deployments can set it."
+          },
           "ref": {
             "type": "string"
           },
@@ -2289,6 +2294,10 @@
           },
           "state": {
             "$ref": "#/components/schemas/DeploymentState"
+          },
+          "task": {
+            "type": "string",
+            "description": "What the deployment does, such as `deploy:frontend`. GitHub's own deployments of jobs have\n`deploy`."
           },
           "updatedAt": {
             "type": "string",
