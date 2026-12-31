@@ -157,6 +157,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/repos/{owner}/{name}/artifacts/{artifactId}/file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read one text file from an artifact, of at most 10 MB. The content behind an artifact's ID never
+         *     changes.
+         */
+        get: operations["read_artifact_file"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/repos/{owner}/{name}/artifacts/{artifactId}/files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the files in an artifact. */
+        get: operations["list_artifact_files"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/repos/{owner}/{name}/deployments": {
         parameters: {
             query?: never;
@@ -246,6 +283,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        /** List the artifacts of a run. After a new attempt, the ones from before can be gone. */
         get: operations["list_artifacts"];
         put?: never;
         post?: never;
@@ -507,6 +545,20 @@ export interface components {
             /** @description Downloads the artifact from GitHub. */
             url: components["schemas"]["Link"];
         };
+        ArtifactFile: {
+            /** @description Folders are separated by `/`. */
+            path: string;
+            /**
+             * Format: int64
+             * @description Unpacked, as the archive says.
+             */
+            sizeBytes: number;
+        };
+        ArtifactFiles: {
+            files: components["schemas"]["ArtifactFile"][];
+            /** @description There are more files than the ones listed here. */
+            truncated: boolean;
+        };
         CancelApprovalBody: {
             comment?: string | null;
         };
@@ -596,7 +648,7 @@ export interface components {
             url: components["schemas"]["Link"];
         };
         /** @enum {string} */
-        ErrorCode: "invalid_request" | "not_signed_in" | "person_changed" | "forbidden" | "action_disabled" | "not_found" | "conflict" | "rate_limited" | "internal" | "not_implemented" | "github_unavailable";
+        ErrorCode: "invalid_request" | "not_signed_in" | "person_changed" | "forbidden" | "action_disabled" | "not_found" | "conflict" | "rate_limited" | "too_large" | "internal" | "not_implemented" | "github_unavailable";
         ErrorDetail: {
             code: components["schemas"]["ErrorCode"];
             /** @description Safe to show to the person. */
@@ -886,6 +938,8 @@ export type ApprovalRun = components['schemas']['ApprovalRun'];
 export type ApprovalState = components['schemas']['ApprovalState'];
 export type ApprovalStyle = components['schemas']['ApprovalStyle'];
 export type Artifact = components['schemas']['Artifact'];
+export type ArtifactFile = components['schemas']['ArtifactFile'];
+export type ArtifactFiles = components['schemas']['ArtifactFiles'];
 export type CancelApprovalBody = components['schemas']['CancelApprovalBody'];
 export type CancelRunBody = components['schemas']['CancelRunBody'];
 export type ChangeSignal = components['schemas']['ChangeSignal'];
@@ -1239,6 +1293,75 @@ export interface operations {
             };
         };
     };
+    read_artifact_file: {
+        parameters: {
+            query: {
+                /** @description The path of a file in the artifact, such as `details/7.json`. */
+                path: string;
+            };
+            header?: never;
+            path: {
+                owner: components["schemas"]["Name"];
+                name: components["schemas"]["Name"];
+                artifactId: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    list_artifact_files: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner: components["schemas"]["Name"];
+                name: components["schemas"]["Name"];
+                artifactId: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArtifactFiles"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
     list_deployments: {
         parameters: {
             query?: {
@@ -1422,6 +1545,8 @@ export interface operations {
     list_artifacts: {
         parameters: {
             query?: {
+                /** @description Only artifacts with exactly this name. */
+                name?: string;
                 /** @description From `nextCursor` of the part before. Leave it out for the first part. */
                 cursor?: string;
             };

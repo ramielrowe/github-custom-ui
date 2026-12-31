@@ -4,6 +4,7 @@
 //! Handlers that answer `not_implemented` fix the contract for a later piece of the build.
 
 pub mod approvals;
+pub mod artifacts;
 pub mod common;
 pub mod deployments;
 pub mod github;
@@ -70,7 +71,9 @@ fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(runs::list_runs))
         .routes(routes!(runs::get_run))
         .routes(routes!(runs::list_jobs))
-        .routes(routes!(runs::list_artifacts))
+        .routes(routes!(artifacts::list_artifacts))
+        .routes(routes!(artifacts::list_artifact_files))
+        .routes(routes!(artifacts::read_artifact_file))
         .routes(routes!(runs::get_job_log))
         .routes(routes!(runs::rerun_run))
         .routes(routes!(runs::cancel_run))

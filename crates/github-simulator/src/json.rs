@@ -4,7 +4,7 @@ use crate::state::{
     App, Artifact, Attempt, Commit, Delivery, Deployment, DeploymentState, DeploymentStatus,
     Environment, Job, Repo, Role, Run, State, Status, User, Workflow,
 };
-use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{Value, json};
 use url::form_urlencoded::byte_serialize;
 
@@ -196,12 +196,12 @@ impl State {
 
     pub fn artifact_json(&self, repo: &Repo, artifact: &Artifact) -> Value {
         let url = format!("{}/actions/artifacts/{}", self.repo_api(&repo.name), artifact.id);
-        let expires_at = artifact.created_at + TimeDelta::days(90);
+        let expires_at = artifact.expires_at();
         json!({
             "id": artifact.id,
             "node_id": format!("A_{}", artifact.id),
             "name": artifact.name,
-            "size_in_bytes": artifact.size,
+            "size_in_bytes": artifact.content.len(),
             "archive_download_url": format!("{url}/zip"),
             "url": url,
             "expired": expires_at <= self.now(),

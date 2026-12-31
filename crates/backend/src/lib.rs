@@ -3,6 +3,7 @@
 mod access;
 mod answers;
 pub mod api;
+mod archive;
 mod audit;
 mod auth;
 pub mod config;
@@ -15,6 +16,7 @@ pub mod github_app;
 mod health;
 mod limits;
 pub mod live;
+mod remote_file;
 pub mod sessions;
 mod vault;
 pub mod webhooks;

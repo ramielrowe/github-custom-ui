@@ -3,7 +3,7 @@
 use axum::{
     Router,
     body::{Body, to_bytes},
-    http::{Request, StatusCode},
+    http::{HeaderMap, Request, StatusCode},
 };
 use backend::{
     AppState,
@@ -14,6 +14,7 @@ use backend::{
     github_app::{GitHubApp, Registration},
     sessions::{self, Account},
 };
+use chrono::TimeDelta;
 use github_simulator::{AppInput, RepoInput, Role, Simulator};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -138,6 +139,18 @@ impl Person {
         body
     }
 
+    /// For answers that are not JSON.
+    async fn text(&self, path: &str) -> (HeaderMap, String) {
+        let request = Request::builder()
+            .uri(format!("/api/v1{path}"))
+            .header("cookie", format!("__Host-custom-ui-session={}", self.cookie));
+        let response = self.app.clone().oneshot(request.body(Body::empty()).unwrap()).await;
+        let (parts, body) = response.unwrap().into_parts();
+        assert_eq!(parts.status, StatusCode::OK, "{path}");
+        let body = to_bytes(body, usize::MAX).await.unwrap();
+        (parts.headers, String::from_utf8(body.into()).unwrap())
+    }
+
     async fn post(&self, path: &str, body: Value) -> Value {
         let (status, answer) = self.send("POST", path, Some(body)).await;
         assert!(status.is_success(), "{path}: {status} {answer}");
@@ -194,6 +207,7 @@ async fn people_see_the_repos_that_github_lets_them_see(database: PgPool) {
     let run = backend.github.dispatch("web", DEPLOY, "main", "alice");
     backend.github.finish(run);
     let job = backend.github.run(run).latest().jobs[0].id;
+    let artifact = backend.github.add_artifact(run, "data", &[("a.json", "{}")]);
     let workflow = backend.github.workflow_id("web", DEPLOY);
     for path in [
         "/repos/acme/web".to_owned(),
@@ -204,6 +218,8 @@ async fn people_see_the_repos_that_github_lets_them_see(database: PgPool) {
         format!("/repos/acme/web/runs/{run}/jobs"),
         format!("/repos/acme/web/runs/{run}/artifacts"),
         format!("/repos/acme/web/jobs/{job}/log"),
+        format!("/repos/acme/web/artifacts/{artifact}/files"),
+        format!("/repos/acme/web/artifacts/{artifact}/file?path=a.json"),
         "/repos/acme/web/environments".into(),
         "/repos/acme/web/deployments".into(),
         "/github?path=/repos/acme/web".into(),
@@ -284,10 +300,10 @@ async fn runs_jobs_logs_and_artifacts(database: PgPool) {
     assert_eq!(alice.get(&log(build)).await, json!({ "status": "not_finished" }));
 
     let artifacts = format!("{repo}/runs/{id}/artifacts");
-    github.add_artifact(id, "report", 12);
+    let report = github.add_file_artifact(id, "report", b"twelve bytes");
     let artifact = alice.get(&artifacts).await["items"][0].clone();
     assert_eq!((&artifact["name"], &artifact["sizeBytes"]), (&json!("report"), &json!(12)));
-    assert_eq!(artifact["expired"], false);
+    assert_eq!((&artifact["id"], &artifact["expired"]), (&json!(report), &json!(false)));
     let url = format!("{}/artifacts/{}", run["url"].as_str().unwrap(), artifact["id"]);
     assert_eq!(artifact["url"], url);
 
@@ -313,6 +329,102 @@ async fn runs_jobs_logs_and_artifacts(database: PgPool) {
         alice.refused("GET", &format!("{repo}/runs/{id}?attempt=9"), None).await,
         "not_found"
     );
+}
+
+#[sqlx::test(migrator = "backend::MIGRATIONS")]
+async fn files_in_artifacts_can_be_read(database: PgPool) {
+    let backend = backend(&database, vec![]).await;
+    let github = &backend.github;
+    let alice = backend.sign_in("alice").await;
+    let run = github.dispatch("web", DEPLOY, "main", "alice");
+    let files = |id: u64| format!("/repos/acme/web/artifacts/{id}/files");
+    let file = |id: u64, path: &str| format!("/repos/acme/web/artifacts/{id}/file?path={path}");
+
+    // An archive works while the run is still going.
+    let content = [("summary.json", r#"{"passed":3}"#), ("details/a b.txt", "\u{feff}héllo")];
+    let results = github.add_artifact(run, "results", &content);
+    assert_eq!(
+        alice.get(&files(results)).await,
+        json!({ "truncated": false, "files": [
+            { "path": "summary.json", "sizeBytes": 12 },
+            { "path": "details/a b.txt", "sizeBytes": 9 },
+        ] })
+    );
+    assert_eq!(alice.get(&file(results, "summary.json")).await, json!({ "passed": 3 }));
+    let (headers, text) = alice.text(&file(results, "details/a%20b.txt")).await;
+    assert_eq!(text, "héllo");
+    assert_eq!(headers["content-type"], "text/plain; charset=utf-8");
+    assert_eq!(headers["x-content-type-options"], "nosniff");
+    assert_eq!(headers["content-security-policy"], "sandbox");
+    assert_eq!(headers["cache-control"], "no-store");
+
+    // A single file, uploaded as it is, counts as an artifact with one file.
+    let page = github.add_file_artifact(run, "page.html", b"<script>alert(1)</script>");
+    let listed = json!({ "files": [{ "path": "page.html", "sizeBytes": 25 }], "truncated": false });
+    assert_eq!(alice.get(&files(page)).await, listed);
+    let (headers, text) = alice.text(&file(page, "page.html")).await;
+    assert_eq!(headers["content-type"], "text/plain; charset=utf-8");
+    assert_eq!(text, "<script>alert(1)</script>");
+    let empty = github.add_file_artifact(run, "empty.txt", b"");
+    assert_eq!(alice.text(&file(empty, "empty.txt")).await.1, "");
+
+    const LIMIT: usize = 10 * 1024 * 1024;
+    let fits: Vec<u8> = (0..LIMIT).map(|index| b'a' + (index % 23) as u8).collect();
+    let text = str::from_utf8(&fits).unwrap();
+    let longer = format!("{text}b");
+    for (id, path) in [
+        (github.add_file_artifact(run, "fits.txt", &fits), "fits.txt"),
+        (github.add_artifact(run, "fits", &[("a.txt", "a"), ("fits.txt", text)]), "fits.txt"),
+    ] {
+        assert!(alice.text(&file(id, path)).await.1 == text, "the file has other content");
+    }
+    let bytes = github.add_file_artifact(run, "bytes.bin", &[0xff, 0xfe, 0]);
+    let damaged = github.add_archive(run, "damaged", b"PK not really".to_vec());
+    for (id, path, code) in [
+        (results, "missing.json", "not_found"),
+        (page, "summary.json", "not_found"),
+        (results, "", "invalid_request"),
+        (bytes, "bytes.bin", "invalid_request"),
+        (damaged, "a.txt", "invalid_request"),
+        (github.add_file_artifact(run, "long.txt", longer.as_bytes()), "long.txt", "too_large"),
+        (github.add_artifact(run, "long", &[("long.txt", &*longer)]), "long.txt", "too_large"),
+        (404_404, "a.txt", "not_found"),
+    ] {
+        assert_eq!(alice.refused("GET", &file(id, path), None).await, code, "{path}");
+    }
+    assert_eq!(alice.refused("GET", &files(damaged), None).await, "invalid_request");
+
+    // The filter finds one artifact among many.
+    let list = format!("/repos/acme/web/runs/{run}/artifacts");
+    assert_eq!(alice.all(&format!("{list}?name=fits.txt"), "name").await, ["fits.txt"]);
+    assert_eq!(alice.all(&format!("{list}?name=none"), "name").await, [""; 0]);
+
+    backend.github.advance_time(TimeDelta::days(91));
+    let alice = backend.sign_in("alice").await;
+    assert_eq!(alice.refused("GET", &files(results), None).await, "not_found");
+    assert_eq!(alice.refused("GET", &file(page, "page.html"), None).await, "not_found");
+}
+
+#[sqlx::test(migrator = "backend::MIGRATIONS")]
+async fn only_the_needed_part_of_an_artifact_is_downloaded(database: PgPool) {
+    let backend = backend(&database, vec![]).await;
+    let github = &backend.github;
+    let alice = backend.sign_in("alice").await;
+    let run = github.dispatch("web", DEPLOY, "main", "alice");
+    let large = "0123456789".repeat(300_000);
+    let mut files: Vec<_> = (0..10).map(|number| (format!("large/{number}"), &*large)).collect();
+    files.insert(5, ("small.json".into(), "[7]"));
+    let files: Vec<_> = files.iter().map(|(path, content)| (&**path, *content)).collect();
+    let id = github.add_artifact(run, "results", &files);
+    let file = format!("/repos/acme/web/artifacts/{id}/file?path=small.json");
+    assert_eq!(alice.get(&file).await, json!([7]));
+    let sent = github.artifact_bytes_sent("web", id);
+    assert!(sent < 1_000_000, "{sent} bytes of 30 MB were downloaded");
+
+    // GitHub deletes the artifacts of a run when the whole run starts again.
+    github.finish(run);
+    alice.post(&format!("/repos/acme/web/runs/{run}/rerun"), json!({ "jobs": "all" })).await;
+    assert_eq!(alice.refused("GET", &file, None).await, "not_found");
 }
 
 #[sqlx::test(migrator = "backend::MIGRATIONS")]

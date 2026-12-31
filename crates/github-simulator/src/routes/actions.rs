@@ -1,7 +1,7 @@
 use super::{Answer, Failure, PageQuery, access::Caller, counted, only};
 use crate::{
     Simulator,
-    state::{Attempt, Conclusion, Job, Repo, Run, State as GitHub, Status, Workflow},
+    state::{Artifact, Attempt, Conclusion, Job, Repo, Run, State as GitHub, Status, Workflow},
     workflow_file::WorkflowFile,
 };
 use axum::{
@@ -32,6 +32,8 @@ pub fn router() -> Router<Simulator> {
         .route("/runs/{run}/attempts/{attempt}/jobs", get(list_attempt_jobs))
         .route("/runs/{run}/jobs", get(list_jobs))
         .route("/runs/{run}/artifacts", get(list_artifacts))
+        .route("/artifacts/{artifact}", get(get_artifact))
+        .route("/artifacts/{artifact}/zip", get(download_artifact))
         .route("/runs/{run}/rerun", post(rerun))
         .route("/runs/{run}/rerun-failed-jobs", post(rerun_failed))
         .route("/runs/{run}/cancel", post(cancel))
@@ -317,20 +319,61 @@ async fn list_jobs(
     })
 }
 
+#[derive(Deserialize)]
+struct ArtifactsQuery {
+    name: Option<String>,
+}
+
 async fn list_artifacts(
     State(simulator): State<Simulator>,
     caller: Caller,
     Path((owner, name, id)): ItemPath,
     OriginalUri(uri): OriginalUri,
     Query(page): Query<PageQuery>,
+    Query(query): Query<ArtifactsQuery>,
 ) -> Answer<Response> {
-    only(&uri, &[])?;
+    only(&uri, &["name"])?;
     simulator.with(|state| {
         let repo = caller.read(state, (&owner, &name), "actions")?;
         find_run(state, repo, id)?;
-        let artifacts = repo.artifacts.iter().filter(|artifact| artifact.run_id == id);
+        let named = |name: &str| query.name.as_ref().is_none_or(|wanted| name == wanted);
+        let artifacts = repo.artifacts.iter().rev();
+        let artifacts = artifacts.filter(|each| each.run_id == id && named(&each.name));
         let items = artifacts.map(|artifact| state.artifact_json(repo, artifact)).collect();
         Ok(counted(&page, &state.urls.api, &uri, "artifacts", items))
+    })
+}
+
+fn find_artifact(repo: &Repo, id: u64) -> Answer<&Artifact> {
+    repo.artifacts.iter().find(|artifact| artifact.id == id).ok_or_else(Failure::not_found)
+}
+
+async fn get_artifact(
+    State(simulator): State<Simulator>,
+    caller: Caller,
+    Path((owner, name, id)): ItemPath,
+) -> Answer {
+    simulator.with(|state| {
+        let repo = caller.read(state, (&owner, &name), "actions")?;
+        Ok(Json(state.artifact_json(repo, find_artifact(repo, id)?)))
+    })
+}
+
+/// Sends the client on to the artifact's own address, which works without a token.
+async fn download_artifact(
+    State(simulator): State<Simulator>,
+    caller: Caller,
+    Path((owner, name, id)): ItemPath,
+) -> Answer<Response> {
+    simulator.with(|state| {
+        let repo = caller.read(state, (&owner, &name), "actions")?;
+        if find_artifact(repo, id)?.expires_at() <= state.now() {
+            return Err(Failure::new(StatusCode::GONE, "Artifact has expired"));
+        }
+        // The documentation says one minute. The real addresses said ten.
+        let expires = (state.now() + TimeDelta::minutes(1)).timestamp();
+        let location = format!("{}/{id}?expires={expires}", state.urls.artifacts);
+        Ok((StatusCode::FOUND, Redirect::to(&location)).into_response())
     })
 }
 

@@ -35,6 +35,8 @@ pub struct Urls {
     pub oidc: String,
     /// Where the API sends clients to download a job's log.
     pub logs: String,
+    /// Where the API sends clients to download an artifact.
+    pub artifacts: String,
 }
 
 impl Urls {
@@ -46,6 +48,7 @@ impl Urls {
             web: for_browsers.to_owned(),
             oidc: format!("{for_programs}/oidc"),
             logs: format!("{for_programs}/simulated-logs"),
+            artifacts: format!("{for_programs}/simulated-artifacts"),
         }
     }
 }

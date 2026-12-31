@@ -1,5 +1,5 @@
 use super::{
-    common::{Link, Name, Page, PageQuery, Person, RepoRef, Sha},
+    common::{Link, Name, Page, Person, RepoRef, Sha},
     repo_api::RepoApi,
     repos::{Access, read_repo},
     session::ActionName,
@@ -116,19 +116,6 @@ pub enum JobLog {
         /// True when the log was too large and only its end is included.
         truncated: bool,
     },
-}
-
-#[derive(Debug, Serialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct Artifact {
-    pub id: u64,
-    pub name: String,
-    pub size_bytes: u64,
-    pub created_at: Option<DateTime<Utc>>,
-    pub expires_at: Option<DateTime<Utc>>,
-    pub expired: bool,
-    /// Downloads the artifact from GitHub.
-    pub url: Link,
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -473,54 +460,6 @@ pub async fn list_jobs(
     let list = format!("/actions/runs/{}{attempt}/jobs", path.run_id);
     let convert =
         |list: Jobs| list.jobs.into_iter().filter_map(|job| job.convert(&api.repo)).collect();
-    Ok(Json(api.list(&list, &[], 100, input.cursor.as_deref(), convert).await?))
-}
-
-#[utoipa::path(
-    get,
-    path = "/repos/{owner}/{name}/runs/{runId}/artifacts",
-    params(RunPath, PageQuery),
-    responses((status = 200, body = Page<Artifact>))
-)]
-pub async fn list_artifacts(
-    person: SignedIn,
-    Path(path): Path<RunPath>,
-    Query(input): Query<PageQuery>,
-) -> ApiResult<Json<Page<Artifact>>> {
-    #[derive(Deserialize)]
-    struct GitHubArtifact {
-        id: u64,
-        name: String,
-        size_in_bytes: u64,
-        created_at: Option<DateTime<Utc>>,
-        expires_at: Option<DateTime<Utc>>,
-        expired: bool,
-    }
-    #[derive(Deserialize)]
-    struct Artifacts {
-        artifacts: Vec<GitHubArtifact>,
-    }
-    let api = RepoApi::new(person, path.owner, path.name)?;
-    let web = &api.person.state.github.urls.web;
-    let run = format!("{web}/{}/actions/runs/{}", api.repo.full_name(), path.run_id);
-    let convert = |list: Artifacts| {
-        let artifacts = list.artifacts.into_iter();
-        artifacts
-            .filter_map(|artifact| {
-                Some(Artifact {
-                    id: artifact.id,
-                    name: artifact.name,
-                    size_bytes: artifact.size_in_bytes,
-                    created_at: artifact.created_at,
-                    expires_at: artifact.expires_at,
-                    expired: artifact.expired,
-                    // The API's own address needs a token, and this one works in the browser.
-                    url: Link::new(&format!("{run}/artifacts/{}", artifact.id))?,
-                })
-            })
-            .collect()
-    };
-    let list = format!("/actions/runs/{}/artifacts", path.run_id);
     Ok(Json(api.list(&list, &[], 100, input.cursor.as_deref(), convert).await?))
 }
 

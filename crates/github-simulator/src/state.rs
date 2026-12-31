@@ -1,4 +1,5 @@
 use crate::{Urls, keys::KeyPair};
+use axum::body::Bytes;
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -189,8 +190,18 @@ pub struct Artifact {
     pub id: u64,
     pub run_id: u64,
     pub name: String,
-    pub size: u64,
+    pub content: Bytes,
+    /// Otherwise it is one file, which was uploaded with `archive: false`.
+    pub zipped: bool,
+    /// How many bytes of it have been sent.
+    pub sent: usize,
     pub created_at: DateTime<Utc>,
+}
+
+impl Artifact {
+    pub fn expires_at(&self) -> DateTime<Utc> {
+        self.created_at + TimeDelta::days(90)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
