@@ -17,7 +17,7 @@ export interface Registry {
 }
 
 /** Addresses that belong to the backend. */
-const RESERVED = ["api", "assets", "auth", "health", "webhooks"];
+const RESERVED = ["api", "assets", "auth", "deploy-check", "health", "live-data", "webhooks"];
 const PATH = /^\/$|^(\/(\$[A-Za-z]\w*|[a-z0-9][a-z0-9._-]*))+$/;
 
 /** Combines the plugins. Throws when they do not fit together, because no order would be right. */

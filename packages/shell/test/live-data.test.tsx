@@ -81,7 +81,7 @@ test("a page can show that the data did not arrive", async () => {
 test("the sample plugin adds up the tests of all jobs until there is an artifact", async () => {
   open("/repos/acme/web/runs/7", [standardPages, releaseBoard], {
     "GET /repos/acme/web": () => Response.json(web),
-    "GET /repos/acme/web/runs/7": () => Response.json(run),
+    "GET /repos/acme/web/runs/7": () => Response.json({ ...run, state: "running", conclusion: null }),
     "GET /repos/acme/web/runs/7/jobs": () => page(),
     "GET /repos/acme/web/runs/7/artifacts": () => page(),
     [DATA]: () => items({ passed: 20, failed: 0 }, { passed: 5, failed: 1 }),

@@ -355,6 +355,48 @@ async fn postgresql_needs_redis(pool: sqlx::PgPool) {
     broken.get(&format!("/repos/acme/web/runs/{run}")).await;
 }
 
+/// Redis can restart, and a firewall can drop a connection without a word.
+#[tokio::test]
+async fn a_broken_connection_to_redis_is_replaced() {
+    let address = std::env::var("TEST_REDIS_URL").unwrap_or("redis://127.0.0.1:6379".into());
+    let server = address.trim_start_matches("redis://").to_owned();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy = listener.local_addr().unwrap();
+    // Connections from before the latest change are closed, or get no answer any more.
+    let (breaks, state) = tokio::sync::watch::channel(None::<bool>);
+    tokio::spawn(async move {
+        loop {
+            let (mut inner, _) = listener.accept().await.unwrap();
+            let mut outer = tokio::net::TcpStream::connect(&server).await.unwrap();
+            let mut state = state.clone();
+            state.mark_unchanged();
+            tokio::spawn(async move {
+                tokio::select! {
+                    _ = tokio::io::copy_bidirectional(&mut inner, &mut outer) => {}
+                    _ = state.changed() => {}
+                }
+                let is_silent = *state.borrow() == Some(true);
+                if is_silent {
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                }
+            });
+        }
+    });
+    let (_folder, database) = support::database::sqlite().await;
+    let client = redis::Client::open(format!("redis://{proxy}/6")).unwrap();
+    let backend = backend(&database, Some(client)).await;
+    let alice = backend.sign_in("alice").await;
+    let (run, [test, _]) = start(&backend.github);
+    let pass = pass(&backend, test).await;
+    publishes(&backend.state, &pass, json!({ "a": 1 })).await;
+    for is_silent in [false, true] {
+        breaks.send(Some(is_silent)).unwrap();
+        publishes(&backend.state, &pass, json!({ "a": 2 })).await;
+        breaks.send(Some(is_silent)).unwrap();
+        assert_eq!(read(&alice, &path(run, 1)).await.len(), 1);
+    }
+}
+
 #[tokio::test]
 async fn pages_hear_about_many_updates_at_once() {
     let (_folder, database) = support::database::sqlite().await;
@@ -486,6 +528,8 @@ async fn the_command_publishes_from_a_job(backend: Backend) {
         assert_eq!(command(&format!("live-data {wrong}")).await.0, 2, "{wrong}");
     }
 
+    assert_eq!(command(r#"printf '"%020000d"' 1 | live-data set tests -"#).await.0, 0);
+
     // While the server has trouble, the command waits a while before it tries again.
     *trouble.lock().await = Some(503);
     let (code, printed) = command("live-data set tests 2").await;
@@ -511,11 +555,20 @@ async fn the_command_publishes_from_a_job(backend: Backend) {
         assert_eq!(command("live-data set tests 5").await, quiet);
     }
     *trouble.lock().await = Some(404);
+    // A proxy can answer this while the server starts again, so it is not the end.
     let (code, printed) = run(step, temp, &here, &request_url).await;
-    assert!(code == 0 && printed.contains("goes on without live data"), "{printed}");
+    assert!(code == 0 && printed.contains("(404). Trying again in 30 seconds"), "{printed}");
     *trouble.lock().await = None;
+    std::fs::write(temp.join("live-data/paused"), "1").unwrap();
     assert_eq!(command("live-data set tests 6").await, quiet);
-    assert_eq!(read(&alice, &path(run_id, 1)).await[1].2, json!(4));
+    assert_eq!(read(&alice, &path(run_id, 1)).await[1].2, json!(6));
+    // A server that never takes the pass is not asked all the time.
+    *trouble.lock().await = Some(401);
+    std::fs::write(temp.join("live-data/pass"), "").unwrap();
+    let (code, printed) = command("live-data set tests 7").await;
+    assert!(code == 0 && printed.contains("Trying again in 30 seconds"), "{printed}");
+    assert_eq!(command("live-data set tests 7").await, quiet);
+    *trouble.lock().await = None;
     for url in ["ci.example.com", "http://ci.example.com", "https://ci.example.com/x"] {
         let (code, printed) = run(step, temp, url, &request_url).await;
         assert!(code == 1 && printed.contains("::error::The input url"), "{printed}");

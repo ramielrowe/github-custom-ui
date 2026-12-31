@@ -1071,7 +1071,13 @@ fn frontend() -> Frontend {
 
 /// What the backend answers itself, also when the frontend has a page for everything else.
 async fn expect_other_answers(browser: &mut Browser) {
-    let missing = ["/api/missing", "/webhooks/missing", "/auth/missing", "/health/missing"];
+    let missing = [
+        "/api/missing",
+        "/webhooks/missing",
+        "/live-data/missing",
+        "/auth/missing",
+        "/health/missing",
+    ];
     let missing = missing.map(|path| ("GET", path));
     for (method, path) in missing.into_iter().chain([("POST", "/"), ("DELETE", "/assets/x.js")]) {
         let page = browser.send(method, path).await;

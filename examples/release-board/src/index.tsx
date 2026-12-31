@@ -135,7 +135,8 @@ function RunningTests({ run }: { run: Run }) {
     <section>
       <h2>Test results</h2>
       <p>
-        So far: {sum(({ passed }) => passed)} passed, {sum(({ failed }) => failed)} failed
+        {run.state !== "completed" && "So far: "}
+        {sum(({ passed }) => passed)} passed, {sum(({ failed }) => failed)} failed
       </p>
     </section>
   );

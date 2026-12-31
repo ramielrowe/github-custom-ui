@@ -146,8 +146,8 @@ const passed = tests.data?.reduce((sum, { value }) => sum + value.passed, 0);
 - **`run`** decides which attempt you get. Slots such as `run.main` pass the attempt that the page shows.
 - **`parse`** works as in `useRunData`. When it throws for one job, `tests.error` says why, and `tests.data` has the
   values of the others.
-- **The last value stays** when a job fails or someone cancels it. So look at `run.state` before you say that something is
-  still going on.
+- **The last value stays** when a job fails or someone cancels it, and an update can get lost. So the value can be out of
+  date. Look at `run.state` before you say that something is still going on.
 
 Any script in the job can publish anything, so treat these values like the ones from artifacts. They disappear after a
 day or earlier. Put final results into an artifact, as the sample plugin does.

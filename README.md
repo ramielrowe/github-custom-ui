@@ -309,8 +309,8 @@ To add Redis to the setup in `deploy`, add [`compose.redis.yaml`](deploy/compose
 COMPOSE_FILE=compose.yaml:compose.postgres.yaml:compose.redis.yaml
 ```
 
-For a Redis server that you already have, set only `REDIS_URL`. Give it a memory limit and an eviction policy such as
-`allkeys-lru`.
+For a Redis server that you already have, set only `REDIS_URL`. Give it a memory limit and the eviction policy
+`volatile-lru`, which leaves the data of other applications alone.
 
 ### Audit log
 

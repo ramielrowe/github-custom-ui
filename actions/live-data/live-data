@@ -25,16 +25,24 @@ switch_off() { say "$1. The job goes on without live data"; save off < /dev/null
 pause() { say "$1. Trying again in 30 seconds"; echo $(($(date +%s) + 30)) | save paused; }
 is_paused() { [[ -e $folder/paused ]] && (($(date +%s) < $(< "$folder/paused"))); }
 
-# Sets `status` and `answer`. The arguments are for curl.
+# Sends the first argument as the input of curl, and the others are its arguments. Sets `status` and `answer`, and
+# `is_slow` if it took so long that a job would notice. The input goes through a pipe, because `<<<` can need a file
+# and fail when the disk is full.
 ask() {
-  answer=$(curl -sS --connect-timeout 3 --max-time 5 -w '\n%{http_code}' -X POST "$@" 2> /dev/null) || answer=$'\n000'
+  local input=$1 started=$SECONDS
+  shift
+  answer=$(printf '%s' "$input" |
+    curl -sS --connect-timeout 3 --max-time 5 -w '\n%{http_code}' "$@" 2> /dev/null) || answer=$'\n000'
   status=${answer##*$'\n'}
   answer=${answer%$'\n'*}
+  is_slow=$((SECONDS - started >= 2))
 }
+
+field() { printf '%s' "$answer" | jq -er "$1" 2> /dev/null; }
 
 reason() {
   local text
-  text=$(jq -er .error.message <<< "$answer" 2> /dev/null | tr -d '\r\n') || text="There was no usable answer"
+  text=$(field .error.message | tr -d '\r\n') || text="There was no usable answer"
   echo "$text ($status)"
 }
 
@@ -44,20 +52,21 @@ get_pass() {
     switch_off "GitHub gives this job no token. It needs the permission id-token: write, and pull requests from forks cannot have it"
     return 1
   fi
-  local token
-  if ! token=$(curl -sSf --retry 2 --max-time 10 --get --data-urlencode "audience=$url/live-data" -H @- \
-    "$ACTIONS_ID_TOKEN_REQUEST_URL" <<< "Authorization: Bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" 2> /dev/null | jq -er .value); then
-    pause "GitHub gave the job no token"
+  local token pass
+  ask "Authorization: Bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" -H @- \
+    --get --data-urlencode "audience=$url/live-data" "$ACTIONS_ID_TOKEN_REQUEST_URL"
+  if ! token=$(field .value); then
+    pause "GitHub gave the job no token ($status)"
     return 1
   fi
-  ask -H @- "$url/live-data/pass" <<< "Authorization: Bearer $token"
-  local pass
-  if [[ $status == 200 ]] && pass=$(jq -er .pass <<< "$answer" 2> /dev/null); then
-    echo "Authorization: Bearer $pass" | save pass
+  ask "Authorization: Bearer $token" -H @- -X POST "$url/live-data/pass"
+  if [[ $status == 200 ]] && pass=$(field .pass); then
+    printf 'Authorization: Bearer %s\n' "$pass" | save pass
     return 0
   fi
-  case $status in
-    4?? | 501) switch_off "$(reason)" ;;
+  # Only the server itself can say that it will never work. A proxy can answer anything during an update.
+  case $(field .error.code) in
+    forbidden | not_implemented) switch_off "$(reason)" ;;
     *) pause "$(reason)" ;;
   esac
   return 1
@@ -66,23 +75,24 @@ get_pass() {
 send() {
   is_paused && return
   [[ -s $folder/pass ]] || get_pass || return
-  local tries=0
-  while true; do
-    ask -H "@$folder/pass" -H "Content-Type: application/json" --data-binary @- "$url/live-data" <<< "$1"
-    tries=$((tries + 1))
+  local try
+  for try in 1 2; do
+    ask "$1" -H "@$folder/pass" -H "Content-Type: application/json" --data-binary @- "$url/live-data"
     case $status in
-      204) return ;;
-      # The pass has ended, or the server got another key.
-      401) ((tries < 2)) && get_pass || return ;;
-      429)
-        ((tries < 2)) || { say "$(reason)"; return; }
-        sleep 1
+      204)
+        ((is_slow)) && pause "The server is slow"
+        return
         ;;
-      4??) say "$(reason)"; return ;;
-      501) switch_off "$(reason)"; return ;;
-      *) pause "$(reason)"; return ;;
+      400 | 413) say "$(reason)"; return ;;
+      # The pass has ended, or the server got another key.
+      401) ((try == 2)) || get_pass || return ;;
+      *)
+        ((is_slow)) && break
+        ((try == 2)) || sleep 1
+        ;;
     esac
   done
+  pause "$(reason)"
 }
 
 command=${1:-}
@@ -118,6 +128,8 @@ case $command in
   *) if [[ $3 == - ]]; then value=$(cat); else value=$3; fi ;;
 esac
 [[ -n $value ]] || { say "the JSON for $name is empty"; exit 0; }
+# The server refuses it anyway.
+((${#value} <= 16384)) || { say "the JSON for $name has more than 16 KB"; exit 0; }
 [[ -e $folder/off ]] && exit 0
 url=$(< "$folder/url")
 send "{\"$name\":$value}"

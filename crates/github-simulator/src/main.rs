@@ -163,6 +163,10 @@ fn find_check(github: &Simulator, run: u64) -> Option<u64> {
 fn find_step(github: &Simulator, run: u64, name: &str) -> Option<u64> {
     let is_active = |step: &&Step| step.status == Status::InProgress;
     let run = github.run(run);
+    // This one only has to end.
+    if run.latest().cancelling {
+        return None;
+    }
     let mut jobs = run.latest().jobs.iter();
     let is_wanted = |step: &Step| step.name.contains(name);
     jobs.find(|job| job.steps.iter().find(is_active).is_some_and(is_wanted)).map(|job| job.id)

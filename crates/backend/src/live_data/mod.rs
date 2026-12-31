@@ -189,7 +189,11 @@ impl Job {
     fn open(state: &AppState, pass: &str) -> Option<Self> {
         let text = state.vault.open(PASS, &URL_SAFE_NO_PAD.decode(pass).ok()?)?;
         let job: Self = serde_json::from_str(&text).ok()?;
-        (Utc::now() < job.until).then_some(job)
+        job.is_good_at(Utc::now()).then_some(job)
+    }
+
+    fn is_good_at(&self, time: DateTime<Utc>) -> bool {
+        time < self.until
     }
 }
 
@@ -259,6 +263,18 @@ pub async fn publish(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pass_ends() {
+        let until = Utc::now();
+        let repo = RepoRef {
+            owner: "acme".to_owned().try_into().unwrap(),
+            name: "web".to_owned().try_into().unwrap(),
+        };
+        let job = Job { repo_id: 1, repo, run_id: 2, attempt: 1, id: 3, until };
+        assert!(job.is_good_at(until - TimeDelta::seconds(1)));
+        assert!(!job.is_good_at(until));
+    }
 
     #[test]
     fn updates_are_checked() {

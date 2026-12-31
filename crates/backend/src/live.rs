@@ -63,12 +63,18 @@ pub async fn publish(database: &Database, change: &Change) -> database::Result<(
 #[derive(Clone)]
 pub struct Live {
     changes: broadcast::Sender<Change>,
+    /// Live data from jobs. There can be a lot, and it must not push out the other changes.
+    live_data: broadcast::Sender<Change>,
     stopped: watch::Sender<bool>,
 }
 
 impl Default for Live {
     fn default() -> Self {
-        Self { changes: broadcast::Sender::new(MOST_WAITING), stopped: watch::Sender::new(false) }
+        Self {
+            changes: broadcast::Sender::new(MOST_WAITING),
+            live_data: broadcast::Sender::new(MOST_WAITING),
+            stopped: watch::Sender::new(false),
+        }
     }
 }
 
@@ -79,8 +85,10 @@ impl Live {
     }
 
     fn send(&self, change: Change) {
+        let is_live_data = matches!(change.signal, ChangeSignal::LiveData { .. });
+        let channel = if is_live_data { &self.live_data } else { &self.changes };
         // Fails when no page is connected.
-        let _ = self.changes.send(change);
+        let _ = channel.send(change);
     }
 
     /// Passes on what the database announces, for as long as the backend runs.
@@ -112,6 +120,7 @@ impl Live {
         check_session.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let follower = Follower {
             changes: self.changes.subscribe(),
+            live_data: self.live_data.subscribe(),
             repos: VisibleRepos::Unknown { ask_at: Instant::now() },
             missed: false,
             check_session,
@@ -137,6 +146,7 @@ enum VisibleRepos {
 struct Follower {
     person: SignedIn,
     changes: broadcast::Receiver<Change>,
+    live_data: broadcast::Receiver<Change>,
     repos: VisibleRepos,
     /// There were changes while it was unknown which repos the person can see.
     missed: bool,
@@ -172,6 +182,12 @@ impl Follower {
                         Some(visible) if visible.contains(&repo_id) => return Some(change.signal),
                         Some(_) => {}
                         None => self.missed = true,
+                    }
+                }
+                // Missing some of these is no reason to load everything again.
+                Ok(Change { repo_id: Some(repo_id), signal }) = self.live_data.recv() => {
+                    if self.visible_repos().await.ok()?.is_some_and(|ids| ids.contains(&repo_id)) {
+                        return Some(signal);
                     }
                 }
             }

@@ -9,11 +9,15 @@ use crate::{
 use chrono::{DateTime, Utc};
 use moka::{ops::compute::Op, policy::EvictionPolicy, sync::Cache};
 use redis::{
-    Script,
+    RedisError, RedisResult, Script,
     aio::{ConnectionManager, ConnectionManagerConfig},
 };
 use serde_json::value::RawValue;
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, RwLock},
+    time::Duration,
+};
 
 /// Since the last update of the attempt.
 const FORGET_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
@@ -55,11 +59,71 @@ redis.call('EXPIRE', key, ARGV[1])
 return 1
 ";
 
+/// A connection to Redis that all requests share.
+#[derive(Clone)]
+pub struct Redis {
+    client: redis::Client,
+    connection: Arc<RwLock<Arc<ConnectionManager>>>,
+}
+
+impl Redis {
+    fn new(client: &redis::Client) -> Self {
+        // Two libraries for encryption are built in, and Redis does not choose between them. This fails when
+        // there already is a choice.
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let connection = Arc::new(RwLock::new(Self::connect(client)));
+        Self { client: client.clone(), connection }
+    }
+
+    /// Connects when it is first used. A job gives up after five seconds, so both tries together have to be
+    /// faster.
+    fn connect(client: &redis::Client) -> Arc<ConnectionManager> {
+        let config = ConnectionManagerConfig::new()
+            .set_number_of_retries(0)
+            .set_connection_timeout(Some(Duration::from_millis(1_500)))
+            .set_response_timeout(Some(Duration::from_secs(1)));
+        let manager = client.get_connection_manager_lazy(config);
+        Arc::new(manager.expect("the settings are good"))
+    }
+
+    /// Runs something that does no harm when it runs twice. If the connection is broken, it tries once more
+    /// with a new one. The library would keep one that just does not answer any more.
+    async fn run<T, Answer: Future<Output = RedisResult<T>>>(
+        &self,
+        action: impl Fn(ConnectionManager) -> Answer,
+    ) -> ApiResult<T> {
+        let current = || self.connection.read().expect("nothing panics with this lock").clone();
+        let used = current();
+        let error = match action(ConnectionManager::clone(&used)).await {
+            Ok(result) => return Ok(result),
+            Err(error) => error,
+        };
+        if !is_about_the_connection(&error) {
+            return Err(ApiError::internal(error));
+        }
+        {
+            let mut connection = self.connection.write().expect("nothing panics with this lock");
+            // Another request can have replaced it already.
+            if Arc::ptr_eq(&connection, &used) {
+                *connection = Self::connect(&self.client);
+            }
+        }
+        action(ConnectionManager::clone(&current())).await.map_err(ApiError::internal)
+    }
+}
+
+fn is_about_the_connection(error: &RedisError) -> bool {
+    error.is_io_error()
+        || error.is_timeout()
+        || error.is_connection_dropped()
+        || error.is_unrecoverable_error()
+}
+
 #[derive(Clone)]
 pub enum Store {
     /// For one copy of the backend.
     Memory(Cache<Attempt, Arc<Values>>),
-    Redis(ConnectionManager),
+    Redis(Redis),
     /// Several copies of the backend can run, and each would know only a part.
     Off,
 }
@@ -93,16 +157,7 @@ fn read_field(field: &str, text: &str) -> Option<LiveValue> {
 impl Store {
     pub fn new(database: &Database, redis: Option<&redis::Client>) -> Self {
         if let Some(client) = redis {
-            // Two libraries for encryption are built in, and Redis does not choose between them. This fails
-            // when there already is a choice.
-            let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-            // Neither a job nor a page should wait long for this.
-            let config = ConnectionManagerConfig::new()
-                .set_number_of_retries(1)
-                .set_connection_timeout(Some(Duration::from_secs(2)))
-                .set_response_timeout(Some(Duration::from_secs(2)));
-            let manager = client.get_connection_manager_lazy(config);
-            return Self::Redis(manager.expect("the settings are good"));
+            return Self::Redis(Redis::new(client));
         }
         match database {
             Database::Sqlite(_) => Self::Memory(
@@ -153,7 +208,7 @@ impl Store {
                 });
                 if fits { Ok(()) } else { Err(too_large()) }
             }
-            Self::Redis(connection) => {
+            Self::Redis(redis) => {
                 let script = Script::new(WRITE);
                 let mut call = script.key(key(attempt));
                 call.arg(FORGET_AFTER.as_secs()).arg(MOST_EACH).arg(EXTRA);
@@ -161,8 +216,10 @@ impl Store {
                     let value = value.map(|value| format!("{}:{value}", now.timestamp_millis()));
                     call.arg(format!("{job}:{name}")).arg(value.unwrap_or_default());
                 }
-                let written: bool =
-                    call.invoke_async(&mut connection.clone()).await.map_err(ApiError::internal)?;
+                let call = &call;
+                let write =
+                    |mut connection| async move { call.invoke_async(&mut connection).await };
+                let written: bool = redis.run(write).await?;
                 if written { Ok(()) } else { Err(too_large()) }
             }
         }
@@ -183,12 +240,13 @@ impl Store {
                 });
                 Ok(items.collect())
             }
-            Self::Redis(connection) => {
-                let fields: BTreeMap<String, String> = redis::cmd("HGETALL")
-                    .arg(key(attempt))
-                    .query_async(&mut connection.clone())
-                    .await
-                    .map_err(ApiError::internal)?;
+            Self::Redis(redis) => {
+                let mut command = redis::cmd("HGETALL");
+                command.arg(key(attempt));
+                let command = &command;
+                let read =
+                    |mut connection| async move { command.query_async(&mut connection).await };
+                let fields: BTreeMap<String, String> = redis.run(read).await?;
                 let items = fields.iter().filter_map(|(field, text)| read_field(field, text));
                 let mut items: Vec<_> = items.collect();
                 items.sort_by(|a, b| (a.job_id, &a.name).cmp(&(b.job_id, &b.name)));

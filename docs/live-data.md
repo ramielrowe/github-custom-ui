@@ -36,18 +36,20 @@ live-data set tests '{"passed": 120, "failed": 2}'
 live-data remove coverage
 ```
 
-Each `set` replaces the earlier value of that name. With `-`, the command reads the JSON from its input.
+Each `set` replaces the earlier value of that name. With `-`, the command reads the JSON from its input. Use
+that for generated JSON, because the system limits the length of arguments.
 
 ## What to expect
 
 - **The job never depends on it.** When the server is down or refuses something, the command prints a message and
-  succeeds. After trouble, it skips updates for 30 seconds, so that it does not slow the job down. Only wrong use is an
-  error, such as a missing argument.
+  succeeds. When the server fails or is slow, it skips updates for 30 seconds, so that the job is not held up. Only wrong
+  use is an error, such as a missing argument.
+- **Updates can get lost**, even the last one of a job. The page then shows an older value.
 - **Each job has its own values.** Two jobs of a matrix can both publish `tests`, and the plugin gets both. Each attempt of
   a run starts with nothing.
 - **Values go away** 24 hours after the last update of the run, or earlier when the server restarts or needs the space.
   Upload final results as an artifact.
-- **Pull requests from forks can't publish**, because GitHub normally gives them no token. The same goes for Dependabot.
+- **Pull requests from forks can't publish**, because GitHub normally gives them no token.
   The step prints a warning, and the job goes on.
 - **Updates that run at the same time** can arrive in any order. Use a name for each script that runs in parallel.
 
@@ -59,6 +61,8 @@ These are the limits:
 | All values of one attempt | 256 KB                                  |
 | Updates of one job        | 10 per second, with bursts of up to 100 |
 | Name                      | 64 letters, digits, `.`, `-` and `_`    |
+
+A job that publishes faster is slowed down for a moment, and then skips updates.
 
 ## Security
 
