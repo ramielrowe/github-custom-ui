@@ -180,14 +180,14 @@ Then let Compose build the image from your files. Add this line to `deploy/.env`
 COMPOSE_FILE=compose.yaml:compose.build.yaml
 ```
 
+With PostgreSQL, add its file at the end of the same line.
+
 Build and start the image after each change, also when you merge a new version from this repo:
 
 ```sh
 docker compose build --pull
 docker compose up --detach
 ```
-
-With PostgreSQL, add its file at the end of the same line.
 
 To leave `custom-ui.json` as it is, use a file of your own. Set `CUSTOM_UI_CONFIG` in `deploy/.env` to its path,
 relative to the root of the repo. The file has to be in `packages` or `examples`.
