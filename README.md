@@ -1,178 +1,175 @@
 # GitHub Custom UI
 
-GitHub Custom UI is a web page for your GitHub Actions, deployments and environments. You host it yourself,
-and shape it to fit your team. People sign in with their own GitHub account. Teams can add their own pages.
+GitHub Custom UI is a self-hosted, customizable frontend for GitHub Actions, deployments and environments.
+It runs as your own GitHub App and serves one organization. People sign in with GitHub and act as themselves,
+so their existing repo permissions apply. Teams can extend or replace any page with React plugins.
 
-The project is still young. Today you can:
+The project is still young. Today it can:
 
-- find a run, and see its jobs, steps and logs
-- start a workflow, run it again, or cancel it
-- see what is deployed where, and what was there before
-- write your own pages
+- list workflow runs, with their jobs, steps and logs
+- dispatch, re-run and cancel workflows
+- show the current deployment of each environment, and its history
+- load plugins with your own pages and components
 
-A log appears when its job has ended. Until then, a link takes you to the job on GitHub.
+Logs are available once a job has finished. Until then, the page links to the live log on GitHub.
 
-## Try it
+## Quick start
 
-You need Docker, with Docker Compose. Open a terminal in this folder and run:
+The development stack needs only Docker Compose. It includes a GitHub simulator, so you can try everything
+without a GitHub account.
 
 ```sh
 docker compose up --watch
 ```
 
-The first start takes a few minutes. When it is ready, the log shows a link that starts the setup. Open it,
-and follow the steps. You register an app, install it, and then sign in.
+The first start takes a few minutes, because it compiles the backend. When it is ready, the backend logs a
+setup link. Open it to register and install the app, then sign in as Alice, Bob or Carol. The simulator asks
+for no password.
 
-You don't need a GitHub account for this. The project comes with a small stand-in for GitHub, and it runs
-on your own computer. It lets you sign in as Alice, Bob or Carol, without a password.
+Frontend changes reload in the browser. Changes to the Rust code restart the affected services.
 
-You can leave everything running while you work. When you change the web page, you see the result at once.
-When you change the server, it restarts by itself. That can take a moment.
+## Run it against GitHub
 
-## Try it with the real GitHub
-
-For this you need a GitHub organization, and you need to be one of its owners.
-
-First, make a secret key. This command prints one:
+You need to be an owner of a GitHub organization. Generate an encryption key:
 
 ```sh
 openssl rand -base64 32
 ```
 
-Next, create a file called `.env` in this folder. Put in the name of your organization and your key:
+Put it in `.env`, together with the name of the organization:
 
 ```sh
 GITHUB_ORG=your-organization
 ENCRYPTION_KEY=your-key
 ```
 
-Then start everything with this command:
+Then start the stack with the GitHub override:
 
 ```sh
 docker compose -f compose.yaml -f compose.github.yaml up --watch
 ```
 
-Open the setup link from the log, and follow the steps. GitHub creates an app that belongs to your
-organization. Only you decide which repos it can see.
+Open the setup link from the backend log. The setup registers a GitHub App that your organization owns, and
+you choose which repos it is installed on.
 
-GitHub also has to reach your computer, to tell it when something changes. So this opens a tunnel through a
-free service from Cloudflare. You need no account for it. The tunnel leads only to the place where the
-server takes these messages. The server checks that each one really comes from GitHub. The page itself stays
-on your own computer.
-
-The tunnel gets a new address each time you start everything. That is fine, because the server tells GitHub
-about it. You don't have to do the setup again.
-
-Sometimes the tunnel does not open. The server then waits for a minute, writes a warning to the log, and
-starts without it. If you see this warning before the setup, please stop everything and start it again.
-GitHub only sends these messages if the tunnel was there during the setup. If the tunnel never opens, you can
-still do the setup. You then see changes when you load the page again.
-
-The tunnel can also break later. If open pages stop updating by themselves, stop everything and start it
-again.
-
-If you did the setup before the tunnel was part of this project, please do it once more. How that works is
-below, where it says what to do if you lose the key. You can keep your key.
-
-When you are done, you can remove everything again. Delete the app on GitHub, and then run:
+To stop and delete everything, delete the app on GitHub and run:
 
 ```sh
 docker compose -f compose.yaml -f compose.github.yaml down --volumes
 ```
 
-## Settings for the server
+### Webhook tunnel
 
-The server reads its settings from environment variables. The commands above already set what they need. You
-only need this list when you host it yourself.
+The override also starts a Cloudflare quick tunnel, so that GitHub can deliver webhooks to your machine. It
+needs no Cloudflare account. It exposes only the webhook endpoint, and the backend verifies the signature of
+every delivery. The hostname changes on each start, and the backend updates the app's webhook URL to match.
 
-- `PUBLIC_URL` is the address that people open, like `https://ci.example.com`.
-- `GITHUB_ORG` is the name of your GitHub organization.
-- `GITHUB_TEAM` is optional. Set it to let in only the members of one team. Use the short name from the
-  address of the team's page on GitHub.
-- `ENCRYPTION_KEY` protects what the server stores. Keep it safe, and keep it apart from the database.
-- `DATABASE_URL` is the address of your PostgreSQL database.
-- `WEBHOOK_URL` is where GitHub sends its updates. You can usually leave it out. Then it is your `PUBLIC_URL`
-  with `/webhooks/github` at the end.
-- `FRONTEND_DIR` is the folder with the finished web page. You make it with `npm run build`, and find it in
-  `packages/shell/dist`. Only people who are signed in can load the files in it.
-  If you leave this out, the server shows no web page. The commands above leave it out, because they start
-  the web page on its own.
-- `DISABLED_ACTIONS` is optional. It switches off things that people can do here. For example,
-  `run.cancel,workflow.disable` means that nobody can cancel a run or disable a workflow. The other names
-  are `run.rerun`, `workflow.dispatch` and `workflow.enable`.
-- `PORT` is the port that the server listens on. It is 4000 if you leave it out.
+If the tunnel is not up within a minute, the backend logs a warning and starts without it. What to do next
+depends on the setup:
 
-Only members of your organization can sign in. If you set `GITHUB_TEAM`, only members of that team can.
-People in the teams below it count too. Someone who leaves loses their access here after about ten minutes.
-If GitHub is down, it can take up to an hour.
+- **Before the setup:** restart the stack and wait for the tunnel. An app that is registered without a webhook
+  URL never receives webhooks.
+- **After the setup:** everything still works, but open pages don't update until you reload them. Restart the
+  stack to try again.
 
-Did you rename the team on GitHub? Then please change `GITHUB_TEAM` too.
+A tunnel can also drop later. If open pages stop updating, restart the stack.
 
-GitHub remembers `PUBLIC_URL` from the setup. If you change it later, please change it in the settings of
-your app on GitHub too. The server tells GitHub about a new `WEBHOOK_URL` by itself. But if there was
-no such address during the setup, you have to do the setup again.
+If your app was registered before this project had the tunnel, [register it again](#register-the-app-again).
 
-Open pages update by themselves when something changes on GitHub. For this, GitHub has to be able to reach
-your server. If it can't, everything else still works. You then see changes when you load the page again.
+## Configuration
 
-The server keeps a record of every change that people make with it. You find it in the database, in the
-table `audit_log`. It says who did what, when, and how it ended. It does not keep the values that people
-type into the form for a workflow, only the names of the fields.
+The backend is configured through environment variables. The Compose files set the required ones for
+development.
 
-If you lose the key, you have to do the setup again. Delete the app on GitHub, set a new key, and run the
-server once with the word `forget-app`. In the setup for the real GitHub, the command is:
+| Variable | Required | Description |
+| --- | --- | --- |
+| `PUBLIC_URL` | yes | The origin that browsers use, such as `https://ci.example.com`. It must use HTTPS, except on localhost. |
+| `GITHUB_ORG` | yes | The GitHub organization to serve. |
+| `ENCRYPTION_KEY` | yes | 32 random bytes in base64. It encrypts the stored credentials, so keep it apart from the database. |
+| `DATABASE_URL` | yes | The PostgreSQL connection URL. |
+| `GITHUB_TEAM` | no | The slug of a team. Only its members can sign in, including members of its child teams. |
+| `WEBHOOK_URL` | no | Where GitHub delivers webhooks. With an HTTPS `PUBLIC_URL`, it defaults to `/webhooks/github` on that origin. |
+| `FRONTEND_DIR` | no | The built frontend, which `npm run build` writes to `packages/shell/dist`. Without it, the backend serves no frontend. |
+| `DISABLED_ACTIONS` | no | A comma-separated list of actions to turn off for everyone: `run.cancel`, `run.rerun`, `workflow.dispatch`, `workflow.enable` and `workflow.disable`. |
+| `PORT` | no | The port to listen on. The default is 4000. |
+
+If you change `PUBLIC_URL` after the setup, update it in the GitHub App's settings too. The backend updates a
+changed `WEBHOOK_URL` on GitHub by itself. If there was no webhook URL during the setup, you have to
+[register the app again](#register-the-app-again).
+
+## Operations
+
+### Access
+
+Only members of the organization can sign in, or only members of `GITHUB_TEAM` if you set it. Membership is
+checked again every ten minutes. If GitHub is unreachable, a session stays valid for up to an hour after the
+last successful check. If you rename the team on GitHub, update `GITHUB_TEAM`.
+
+The frontend bundle contains your plugins, so the backend serves it only to people who are signed in.
+
+### Live updates
+
+Open pages update through webhooks, so GitHub has to be able to reach `WEBHOOK_URL`. Without webhooks,
+everything else still works, and a reload shows the current state.
+
+### Audit log
+
+Every change that someone makes through the app is recorded in the `audit_log` table, with the person, the
+action, the time and the outcome. For workflow dispatches, it records the names of the inputs but not their
+values, because those could contain secrets.
+
+### Register the app again
+
+You need this if you lose the encryption key, or if the app was registered without a webhook URL.
+
+1. Delete the app on GitHub.
+2. If you lost the key, set a new `ENCRYPTION_KEY`.
+3. Run the backend once with the `forget-app` command. This also signs everyone out. With the Compose stack,
+   the command is:
+
+   ```sh
+   docker compose -f compose.yaml -f compose.github.yaml run --rm backend cargo run -p backend forget-app
+   ```
+
+4. Start the backend and open the new setup link from the log.
+
+The command in step 3 also starts the tunnel and the database. If you don't want to start the stack again,
+stop them with:
 
 ```sh
-docker compose -f compose.yaml -f compose.github.yaml run --rm backend cargo run -p backend forget-app
+docker compose -f compose.yaml -f compose.github.yaml down
 ```
 
-After that, start the server as usual, and open the setup link from the log. If you don't want to start it
-again, run the same command with `down` at the end, instead of `run` and what follows. This also closes the
-tunnel.
+## Plugins
 
-## Find your way around
+A plugin is a package of React components that is built into the frontend. It can add pages, fill slots in the
+standard pages, or replace parts of the UI. `custom-ui.json` lists the plugins to include.
 
-- `packages/shell` is the web page.
-- `packages/standard-pages` holds the pages that come with it.
-- `packages/sdk` is the toolkit for building your own pages.
-- `examples/release-board` is a sample of what a team could build.
-- `crates/backend` is the server behind the page.
-- `crates/github-simulator` is the stand-in for GitHub.
+[Write a plugin](docs/plugins.md) covers the SDK, and `examples/release-board` is a working sample.
 
-The web page is written in TypeScript. The server is written in Rust.
+## Repository layout
 
-## Make it yours
+The frontend is TypeScript and React. The backend is Rust.
 
-You can add your own pages. You can also add to the pages that come with it, or replace them. You do this
-with a plugin, which is a small package of React code.
+- `packages/shell`: the frontend application that loads the plugins
+- `packages/standard-pages`: the built-in pages, which are a plugin too
+- `packages/sdk`: the plugin SDK
+- `examples/release-board`: a sample plugin
+- `crates/backend`: the API, sign-in and webhook handling
+- `crates/github-simulator`: the GitHub simulator for development and tests
 
-The guide [Write a plugin](docs/plugins.md) shows you how. The file `custom-ui.json` lists the plugins that
-are in use.
+## Development
 
-## Check your changes
-
-You need Node.js and Rust. The files `.node-version` and `rust-toolchain.toml` tell you which versions.
-
-Install the packages and start the database:
+Install the Node.js and Rust versions from `.node-version` and `rust-toolchain.toml`. Then install the
+packages, start the database and run all checks:
 
 ```sh
 npm ci
 docker compose up --detach database
-```
-
-Then run all the checks:
-
-```sh
 npm run check
 ```
 
-If you changed the API, run `npm run generate` first. It updates the files that are made from the API.
-Please commit those files too.
+After an API change, run `npm run generate` and commit the updated OpenAPI document and TypeScript types.
 
-## Checks on GitHub
-
-GitHub runs the same checks each time `main` changes.
-
-It does not check pull requests by itself, because that uses up our free minutes. To ask for a check, add
-the label `run-ci` to your pull request. If you push more commits later, remove the label and add it
-again.
+CI runs on every push to `main`. To save Actions minutes, it runs on a pull request only when you add the
+`run-ci` label. After pushing more commits, remove the label and add it again.
