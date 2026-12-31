@@ -17,7 +17,7 @@ mod workflow_file;
 
 pub use apps::{AppInput, Tokens};
 pub use repos::{Membership, RepoInput};
-pub use state::{App, Conclusion, Delivery, Level, Role, Run, Status};
+pub use state::{App, Conclusion, Delivery, Level, Role, Run, Status, Step};
 
 use chrono::{DateTime, TimeDelta, Utc};
 use state::State;

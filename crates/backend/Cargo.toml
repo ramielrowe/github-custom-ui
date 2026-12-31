@@ -44,4 +44,4 @@ utoipa-axum = "0.3.0"
 
 [dev-dependencies]
 github-simulator = { path = "../github-simulator" }
-tokio = { version = "1.55.1", features = ["test-util"] }
+tokio = { version = "1.55.1", features = ["process", "test-util"] }

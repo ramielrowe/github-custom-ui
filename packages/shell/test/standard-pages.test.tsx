@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { type Deployment, definePlugin, type Job, Link, type WorkflowForm } from "@github-custom-ui/sdk";
+import type { Approval } from "@github-custom-ui/sdk/preview";
 import standard from "@github-custom-ui/standard-pages";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
@@ -565,4 +566,178 @@ test.each([
 ] as const)("a plugin can replace %s", async (name, address) => {
   open(address, [standard, definePlugin({ id: "own", replace: { [name]: () => <p>My {name}</p> } })]);
   expect(await screen.findByText(`My ${name}`)).toBeTruthy();
+});
+
+describe("approvals", () => {
+  const yes = { allowed: true, reason: null };
+  const no = (reason: string) => ({ allowed: false, reason });
+  const approval: Approval = {
+    id: "9",
+    repo,
+    environment: "production",
+    style: "app_run",
+    sha: run.sha,
+    state: "requested",
+    outcome: null,
+    warning: null,
+    deployedSha: "f".repeat(40),
+    comment: "Fixes the login",
+    requestedBy: { ...alice, login: "bob" },
+    requestedAt: "2026-12-30T12:00:00Z",
+    updatedAt: "2026-12-30T12:00:00Z",
+    decisions: [],
+    run: null,
+    pullRequest: null,
+    canApprove: yes,
+    canReject: yes,
+    canCancel: no("Only the person who asked can withdraw this"),
+  };
+  const policy = {
+    style: "app_run",
+    approverTeams: ["leads", "release-approvers"],
+    allowSelfApproval: false,
+    canRequest: yes,
+    canChooseCommit: true,
+    warnings: [] as string[],
+  };
+  const environments = (approval: object | null) => () =>
+    page({ name: "production", repo, latestDeployment: null, url: web.url, approval });
+  const body = async (request: Request | undefined) => request?.json();
+
+  test("a request is found and approved with a comment", async () => {
+    let current = approval;
+    const { asked } = openStandard("/approvals?mine=true&state=requested&repo=web", {
+      "GET /approvals": () => page(current),
+      "GET /approvals/9": () => Response.json(current),
+      "GET /github": () => Response.json({ data: { status: "ahead" }, nextPath: null }),
+      "POST /approvals/9/approve": () => {
+        current = {
+          ...approval,
+          state: "deploying",
+          canApprove: no("This request is not waiting any more"),
+          canReject: no("This request is not waiting any more"),
+          run: { id: 7, url: run.url },
+          decisions: [{ verdict: "approved", by: alice, at: "2026-12-30T12:05:00Z", comment: "Go" }],
+        };
+        return Response.json(current);
+      },
+    });
+    fireEvent.click(await screen.findByRole("link", { name: "web to production" }));
+    const search = query(asked("GET /approvals")[0]);
+    expect([...search]).toEqual(
+      expect.arrayContaining([
+        ["canApprove", "true"],
+        ["state", "requested"],
+        ["repo", "acme/web"],
+      ]),
+    );
+    const compare = await screen.findByRole("link", {
+      name: "What is new since the last approved deployment",
+    });
+    expect(compare.getAttribute("href")).toBe(`${web.url}/compare/${"f".repeat(40)}...${run.sha}`);
+    fireEvent.change(screen.getByLabelText("Comment (optional)"), { target: { value: " Go " } });
+    await click("Approve");
+    expect(screen.getByText("Deploy 0123456 to production now?")).toBeTruthy();
+    expect(asked("POST /approvals/9/approve")).toHaveLength(0);
+    await click("Yes, approve");
+    expect(await screen.findByText("Deploying")).toBeTruthy();
+    expect(await body(asked("POST /approvals/9/approve")[0])).toEqual({ sha: run.sha, comment: "Go" });
+    expect(screen.getByRole("link", { name: "Run" }).getAttribute("href")).toBe("/repos/acme/web/runs/7");
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+    expect(screen.queryByText(/not waiting any more/)).toBeNull();
+  });
+
+  test("a person who cannot approve hears why, and can withdraw their own request", async () => {
+    const own = "You cannot approve your own request for this environment";
+    const { asked } = openStandard("/approvals/9", {
+      "GET /approvals/9": () =>
+        Response.json({ ...approval, canApprove: no(own), canReject: no(own), canCancel: yes }),
+      "POST /approvals/9/cancel": () => failure("conflict", 409),
+    });
+    expect(await screen.findByText(`${own}.`)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Reject" })).toBeNull();
+    await click("Withdraw");
+    await click("Yes, withdraw");
+    expect((await screen.findByRole("alert")).textContent).toContain("Because of conflict");
+    // Someone else may have been faster, so the page looks again.
+    await waitFor(() => expect(asked("GET /approvals/9")).toHaveLength(2));
+  });
+
+  test("a request that goes back to an earlier commit says so", async () => {
+    openStandard("/approvals/9", {
+      "GET /approvals/9": () => Response.json(approval),
+      "GET /github": () => Response.json({ data: { status: "behind" }, nextPath: null }),
+    });
+    expect(await screen.findByText("This goes back to an earlier commit.")).toBeTruthy();
+    const link = screen.getByRole("link", { name: "What this takes back" });
+    expect(link.getAttribute("href")).toBe(`${web.url}/compare/${run.sha}...${"f".repeat(40)}`);
+  });
+
+  test("a comparison that failed does not look like good news", async () => {
+    openStandard("/approvals/9", {
+      "GET /approvals/9": () => Response.json(approval),
+      "GET /github": () => failure("not_found", 404),
+    });
+    expect(await screen.findByText(/GitHub did not compare this commit/)).toBeTruthy();
+  });
+
+  test("shows an earlier commit also without the link to GitHub", async () => {
+    openStandard("/approvals/9", {
+      "GET /approvals/9": () => Response.json(approval),
+      "GET /repos/acme/web": () => failure("not_found", 404),
+      "GET /github": () => Response.json({ data: { status: "behind" }, nextPath: null }),
+    });
+    expect(await screen.findByText("This goes back to an earlier commit.")).toBeTruthy();
+  });
+
+  test("half the name of a repo finds nothing", async () => {
+    const { asked } = openStandard("/approvals?repo=acme/", { "GET /approvals": () => page(approval) });
+    expect(await screen.findByText("No approvals fit these filters.")).toBeTruthy();
+    expect(asked("GET /approvals")).toHaveLength(0);
+  });
+
+  test("a deployment that never checked its approval stands out", async () => {
+    const warning = "This deployment never checked its approval, so it would have run without one";
+    openStandard("/approvals/9", {
+      "GET /approvals/9": () => Response.json({ ...approval, state: "done", outcome: "success", warning }),
+    });
+    expect((await screen.findByRole("alert")).textContent).toBe(`${warning}.`);
+    expect(screen.getByText("Deployed")).toBeTruthy();
+  });
+
+  test("someone asks for a deployment on the page of the environments", async () => {
+    const { asked } = openStandard("/repos/acme/web/environments", {
+      "GET /repos/acme/web/environments": environments({
+        ...policy,
+        warnings: ["Every branch can deploy here"],
+      }),
+      "POST /repos/acme/web/approvals": () => Response.json(approval),
+      "GET /approvals/9": () => Response.json(approval),
+    });
+    expect(
+      await screen.findByText(/Deployments need an approval from leads or release-approvers/),
+    ).toBeTruthy();
+    expect(screen.getByText("Warning: Every branch can deploy here.")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Comment (optional)"), { target: { value: "Fixes the login" } });
+    await click("Ask for approval");
+    expect(await screen.findByRole("heading", { name: "web to production" })).toBeTruthy();
+    expect(await body(asked("POST /repos/acme/web/approvals")[0])).toEqual({
+      environment: "production",
+      sha: null,
+      comment: "Fixes the login",
+    });
+  });
+
+  test("an environment says why nobody can ask", async () => {
+    openStandard("/repos/acme/web/environments", {
+      "GET /repos/acme/web/environments": environments({
+        ...policy,
+        approverTeams: [],
+        canRequest: no("The file .github/approvals.yml has a mistake"),
+      }),
+    });
+    expect(await screen.findByText("The file .github/approvals.yml has a mistake.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Ask for approval" })).toBeNull();
+  });
 });

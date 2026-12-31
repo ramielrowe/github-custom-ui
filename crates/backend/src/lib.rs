@@ -3,6 +3,7 @@
 mod access;
 mod answers;
 pub mod api;
+mod approvals;
 mod archive;
 mod audit;
 mod auth;
@@ -16,6 +17,7 @@ pub mod github_app;
 mod health;
 mod limits;
 pub mod live;
+mod oidc;
 mod remote_file;
 pub mod sessions;
 mod vault;
@@ -23,6 +25,7 @@ pub mod webhooks;
 mod workflow_file;
 
 use answers::Answers;
+use approvals::policy::WorkflowFiles;
 use auth::SignInLimit;
 use axum::{
     Router,
@@ -33,6 +36,7 @@ use config::Settings;
 use github::GitHub;
 use limits::Limits;
 use live::Live;
+use oidc::SigningKeys;
 use sessions::{AccessChecks, Refreshes};
 use sqlx::{PgPool, migrate::Migrator};
 use std::sync::Arc;
@@ -56,6 +60,8 @@ pub struct AppState {
     sign_ins: SignInLimit,
     answers: Answers,
     limits: Limits,
+    workflow_files: WorkflowFiles,
+    signing_keys: SigningKeys,
 }
 
 impl AppState {
@@ -71,6 +77,8 @@ impl AppState {
             sign_ins: SignInLimit::default(),
             answers: Answers::default(),
             limits: Limits::default(),
+            workflow_files: WorkflowFiles::default(),
+            signing_keys: SigningKeys::default(),
         }
     }
 
@@ -85,6 +93,7 @@ pub fn app(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health::health))
         .route("/webhooks/github", post(webhooks::receive))
+        .route("/deploy-check", post(approvals::check::check))
         .nest(API_BASE_PATH, api::router())
         .nest("/auth", auth::router(&state))
         .fallback(frontend::serve)

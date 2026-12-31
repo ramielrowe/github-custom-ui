@@ -1,7 +1,5 @@
 //! The API that the frontend and plugins use. These types and handlers are its only definition:
 //! `openapi.json` and the TypeScript types are generated from them.
-//!
-//! Handlers that answer `not_implemented` fix the contract for a later piece of the build.
 
 pub mod approvals;
 pub mod artifacts;

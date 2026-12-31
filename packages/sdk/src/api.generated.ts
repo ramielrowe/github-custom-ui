@@ -11,7 +11,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List approvals across repos, newest first. */
+        /**
+         * List approvals across repos, newest first. A part can have no items and still not be the last one,
+         *     when `canApprove` is given.
+         */
         get: operations["list_approvals"];
         put?: never;
         post?: never;
@@ -63,7 +66,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Withdraw a request. */
+        /** Withdraw a request. Only the person who asked can do it. */
         post: operations["cancel_approval"];
         delete?: never;
         options?: never;
@@ -480,6 +483,7 @@ export interface components {
             canReject: components["schemas"]["Permission"];
             comment: string | null;
             decisions: components["schemas"]["ApprovalDecision"][];
+            deployedSha: components["schemas"]["Sha"] | null;
             environment: string;
             /** @description Its form depends on the style, so treat it as plain text. */
             id: string;
@@ -495,6 +499,8 @@ export interface components {
             style: components["schemas"]["ApprovalStyle"];
             /** Format: date-time */
             updatedAt: string;
+            /** @description What went wrong with the approval itself, written for people. */
+            warning: string | null;
         };
         ApprovalDecision: {
             /** Format: date-time */
@@ -558,9 +564,6 @@ export interface components {
             files: components["schemas"]["ArtifactFile"][];
             /** @description There are more files than the ones listed here. */
             truncated: boolean;
-        };
-        CancelApprovalBody: {
-            comment?: string | null;
         };
         CancelRunBody: {
             /** @description Stops a run that ignores a normal cancel. */
@@ -940,7 +943,6 @@ export type ApprovalStyle = components['schemas']['ApprovalStyle'];
 export type Artifact = components['schemas']['Artifact'];
 export type ArtifactFile = components['schemas']['ArtifactFile'];
 export type ArtifactFiles = components['schemas']['ArtifactFiles'];
-export type CancelApprovalBody = components['schemas']['CancelApprovalBody'];
 export type CancelRunBody = components['schemas']['CancelRunBody'];
 export type ChangeSignal = components['schemas']['ChangeSignal'];
 export type Conclusion = components['schemas']['Conclusion'];
@@ -1099,11 +1101,7 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["CancelApprovalBody"];
-            };
-        };
+        requestBody?: never;
         responses: {
             /** @description OK */
             200: {

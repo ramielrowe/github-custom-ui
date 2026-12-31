@@ -109,13 +109,39 @@ It keeps apps and sign-ins in `STATE_FILE`, because the backend's database remem
   the same time.
 - `/github` reads only the paths in `ALLOWED` in `api/github.rs`. Add none that answer with a file, a redirect
   or a token.
-- Cursors are GitHub's page numbers.
+- Cursors are GitHub's page numbers, except for approvals, where they are the ID of the last one.
 - `api/artifacts.rs` reads one file from an artifact, and `remote_file.rs` fetches only the parts that this
   needs. GitHub's storage sends the whole file for a range that counts from the end, so always name the start.
 - An artifact's content is written by whatever ran in the workflow, on a public repo also by strangers. Send it
   as plain text only, and never base a decision about access or approvals on it.
 - When a whole run starts again, GitHub deletes its earlier artifacts. Not tried yet: what it does when only the
   failed jobs run again, and reading artifacts with a person's token.
+
+## Approvals
+
+`docs/approvals.md` is the guide for teams. The code is in `src/approvals` and `api/approvals.rs`.
+
+- What makes an approval count is `check.rs`, and not the page. A deploy job sends GitHub's token for the job
+  to `POST /deploy-check`. Each approval belongs to one run, and works once, in its first attempt. Anything
+  unexpected has to be a no.
+- The check has to be a step of the deploy job. In another job, a re-run of only the deploy job skips it.
+- Read files, and compare commits, at the SHA from `read_head`, and never by the name of a branch. A tag can have
+  the same name.
+- The token's `sub` is not checked on purpose. Repos can choose its form, and other claims say the same.
+- The rules in `.github/approvals.yml` count only on the default branch, and are read again for each approval.
+  A file with a mistake must stop everything, and never look like there were no rules.
+- Every step between two states is one SQL statement in `store.rs` that names the state before. The approval is
+  taken before GitHub starts the run. If GitHub did not say whether it started, the approval is over.
+- The end of a run is read from GitHub when someone looks at the approval, because webhooks get lost.
+- Trouble while gathering warnings becomes a warning. It must not break the page.
+- Someone who cannot see a repo gets the same answer for its approvals as for ones that don't exist.
+- The step in `actions/check-approval` runs in `tests/approvals.rs`. It tries again for 409, 5xx and no answer.
+- Lists read single repos by ID while up to ten have approvals, and all of a person's repos after that. The second
+  is slow with thousands of repos.
+- Not tried on the real GitHub yet: `/repositories/{id}`, which GitHub does not document. Approvals look missing if it
+  does not work.
+- `policy.rs` finds the step by the folder name `check-approval`. Its warnings are help, and protect nothing.
+- Pull request approvals, the second style, are not built yet.
 
 ## Database
 
