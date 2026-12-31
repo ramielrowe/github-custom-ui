@@ -97,10 +97,11 @@ const results = useRunData(run.repo, run.id, {
 });
 ```
 
-- **`results.data`** is null when the run has no such artifact, or not yet. It appears by itself when the job
-  that uploads it ends.
+- **`results.data`** is null when the run has no such artifact, or not yet, or when GitHub deleted it. The data
+  appears by itself when the job that uploads it ends. A file that is missing from the artifact is an error.
 - **`parse`** gets the JSON, checks it, and returns it with your type. It has to throw when something is wrong.
-  The error is then in `results.error`.
+  The error is then in `results.error`. `parse` runs once for each file, so it must not use props or state. Pick
+  or filter from `results.data` afterwards.
 - **Small values** work the same way. GitHub's API does not give out the outputs of jobs, so write them to a file,
   for example with `toJSON(needs.build.outputs)`.
 - **Large results** load faster in pieces. Upload a small summary and a file with details for each test, all in
@@ -108,11 +109,18 @@ const results = useRunData(run.repo, run.id, {
   artifact.
 
 For other text files, such as JUnit XML, `useArtifactFile` gives the text, and `useArtifactFiles` lists what is in
-an artifact. Both need the artifact's ID, which `useArtifacts(repo, runId, { name: "test-results" })` finds.
+an artifact. Both need the artifact's ID, and wait while it is undefined:
+
+```tsx
+const artifacts = useArtifacts(run.repo, run.id, { name: "junit" });
+const id = artifacts.data?.find((artifact) => !artifact.expired)?.id;
+const files = useArtifactFiles(run.repo, id);
+const report = useArtifactFile(run.repo, id, "unit.xml");
+```
 
 Keep these limits in mind:
 
-- One file can have at most 10 MB. Larger ones fail with the code `too_large`.
+- One file can have at most 10 MB. A larger one gives an `ApiError` whose `code` is `too_large`.
 - Only text in UTF-8 can be read, so no images.
 - GitHub deletes artifacts after 90 days by default, and when someone runs all jobs of a run again.
 - Artifacts belong to a run and not to one attempt.

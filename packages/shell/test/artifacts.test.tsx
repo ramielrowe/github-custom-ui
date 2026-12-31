@@ -8,6 +8,7 @@ import {
   useRunData,
 } from "@github-custom-ui/sdk";
 import standardPages from "@github-custom-ui/standard-pages";
+import { focusManager } from "@tanstack/react-query";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import { expect, test } from "vitest";
@@ -37,7 +38,7 @@ function Data() {
       parsed += 1;
       const { passed } = value as { passed?: number };
       if (passed === undefined) throw new Error("Nothing passed");
-      return passed;
+      return passed as number;
     },
   });
   return (
@@ -103,6 +104,7 @@ test.each([
     "The file a b/summary.json is not valid JSON",
     () => new Response("", { headers: { "content-length": "0" } }),
   ],
+  ["The plugin's `parse` returned nothing", () => new Response('{"passed":null}')],
   ["Because of too_large", () => failure("too_large", 413)],
 ])("a page can show what went wrong: %s", async (message, answer) => {
   openWith(Data, { [LIST]: () => page(artifact), [FILE]: answer });
@@ -119,6 +121,103 @@ test("a failed file loads again when asked", async () => {
   works = true;
   click("Load");
   await shows("5");
+});
+
+test("the newest artifact counts, and expired ones do not", async () => {
+  const old = { ...artifact, id: 12, createdAt: "2026-12-30T12:00:00Z" };
+  const latest = { ...artifact, createdAt: "2026-12-30T12:05:00Z" };
+  let items = [old, latest];
+  const { asked } = openWith(Data, {
+    [LIST]: () => page(...items),
+    [FILE]: () => new Response('{"passed":6}'),
+  });
+  await shows("6");
+  items = [{ ...latest, expired: true }];
+  click("Load");
+  await shows("none");
+  expect(asked("GET /repos/acme/web/artifacts/12/file")).toHaveLength(0);
+});
+
+test("a file that can never be read is not asked for again and again", async () => {
+  const { asked } = openWith(Data, { [LIST]: () => page(artifact), [FILE]: () => failure("too_large", 413) });
+  await shows("Because of too_large");
+  focusManager.setFocused(false);
+  focusManager.setFocused(true);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(asked(FILE)).toHaveLength(1);
+});
+
+test("each run and file has its own data", async () => {
+  function Switch() {
+    const [[runId, file], choose] = useState<[number, string]>([7, "a"]);
+    const { data } = useRunData(web, runId, { artifact: "results", file, parse: String });
+    return (
+      <>
+        <output>{data ?? "nothing"}</output>
+        {[7, 8].flatMap((id) =>
+          ["a", "b"].map((name) => (
+            <button type="button" key={id + name} onClick={() => choose([id, name])}>
+              {id + name}
+            </button>
+          )),
+        )}
+      </>
+    );
+  }
+  const answer = (id: number) => (request: Request) =>
+    Response.json(`${id} ${new URL(request.url).searchParams.get("path")}`);
+  openWith(Switch, {
+    [LIST]: () => page(artifact),
+    "GET /repos/acme/web/runs/8/artifacts": () => page({ ...artifact, id: 10 }),
+    [FILE]: answer(9),
+    "GET /repos/acme/web/artifacts/10/file": answer(10),
+  });
+  await shows("9 a");
+  for (const [name, text] of [
+    ["7b", "9 b"],
+    ["8b", "10 b"],
+    ["8a", "10 a"],
+    ["7a", "9 a"],
+  ] as const) {
+    click(name);
+    await shows(text);
+  }
+});
+
+test("data appears when a job ends, and a loaded file stays", async () => {
+  let items: unknown[] = [];
+  let send = (_signal: object) => {};
+  const { asked } = openWith(Data, {
+    "GET /signals": () =>
+      new Response(
+        new ReadableStream({
+          start(stream) {
+            send = (signal) =>
+              stream.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(signal)}\n\n`));
+          },
+        }),
+      ),
+    [LIST]: () => page(...items),
+    [FILE]: () => new Response('{"passed":7}'),
+  });
+  await shows("none");
+  items = [artifact];
+  send({ type: "job", repo: { owner: "acme", name: "web" }, runId: 7, jobId: 71 });
+  await waitFor(() => expect(screen.getByRole("status").textContent).toBe("7"), { timeout: 5000 });
+  const lists = asked(LIST).length;
+  send({ type: "refresh" });
+  await waitFor(() => expect(asked(LIST).length).toBeGreaterThan(lists), { timeout: 5000 });
+  expect(asked(FILE)).toHaveLength(1);
+}, 15_000);
+
+test("text without an artifact is not asked for", async () => {
+  function None() {
+    const { data, isLoading } = useArtifactFile(web, undefined, "a");
+    return <output>{`${data} ${isLoading}`}</output>;
+  }
+  const { asked } = openWith(None, {});
+  await shows("undefined false");
+  expect(asked(FILE)).toHaveLength(0);
 });
 
 test("a plugin can list an artifact and read text, also text that looks like JSON", async () => {

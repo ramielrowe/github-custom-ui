@@ -8,7 +8,7 @@ import {
 import type { ActionName } from "./api.generated.ts";
 import type { ApiClient } from "./client.ts";
 import { DataContext, SessionContext, useRequired } from "./context.ts";
-import type { ApiError } from "./errors.ts";
+import { ApiError } from "./errors.ts";
 import { PLUGIN } from "./keys.ts";
 
 // These types and options are the SDK's own, so that a new version of TanStack Query does not break plugins.
@@ -56,6 +56,10 @@ interface Request<T> {
   when?: boolean;
 }
 
+/** Something that never changes fails in the same way each time. */
+const isFinalError = (error: unknown) =>
+  error instanceof ApiError && ["invalid_request", "not_found", "too_large"].includes(error.code);
+
 /** Repeated calls would otherwise cancel each other, and a slow answer would never arrive. */
 const JOIN = { cancelRefetch: false };
 
@@ -73,6 +77,7 @@ export function useLoaded<T, Failure extends Error = ApiError>({
       enabled: when,
       ...(isFinal && {
         staleTime: ({ state }) => (state.data !== undefined && isFinal(state.data) ? "static" : 30_000),
+        refetchOnWindowFocus: ({ state }) => !isFinalError(state.error),
       }),
     },
     queries,
@@ -176,7 +181,7 @@ export type KeyPart =
 export type DataKey = readonly [plugin: string, ...parts: KeyPart[]];
 
 /** Plugins and their libraries can throw anything, but pages show the message of an `Error`. */
-function realError(error: unknown): Error {
+export function realError(error: unknown): Error {
   if (error instanceof Error) return error;
   const message = typeof error === "string" ? error : (error as { message?: unknown } | null)?.message;
   return new Error(typeof message === "string" ? message : "Something went wrong", { cause: error });

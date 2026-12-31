@@ -126,8 +126,8 @@ export function useJobLog(repo: RepoRef, jobId: number): Loaded<JobLog> {
 }
 
 /**
- * The artifacts of a run, newest first. They belong to the whole run, not to one attempt. Running all jobs
- * again deletes the earlier ones.
+ * The artifacts of a run. They belong to the whole run, not to one attempt. When all jobs run again, GitHub
+ * deletes the earlier ones.
  */
 export function useArtifacts(
   repo: RepoRef,
