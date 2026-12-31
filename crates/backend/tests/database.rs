@@ -5,6 +5,7 @@ mod support;
 use backend::database::{
     Database, app, approvals, audit,
     sessions::{self, LockError, New},
+    sqlite::back_up,
 };
 use chrono::{TimeDelta, Utc};
 use serde_json::json;
@@ -183,4 +184,31 @@ async fn only_one_copy_of_the_backend_uses_a_file() {
     drop(database);
     let next = next.await.unwrap().unwrap();
     assert!(sessions::find(&next, &[2]).await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn a_backup_can_be_made_while_the_backend_runs() {
+    let (folder, database) = sqlite().await;
+    with_sessions(&database).await;
+    let source = folder.path().join("test.db");
+    let other = tempfile::tempdir().unwrap();
+    let backup = other.path().join("test.db");
+    // Like after a backup that was interrupted.
+    std::fs::write(other.path().join("test.db.partial"), "half").unwrap();
+    back_up(&source, &backup).await.unwrap();
+    assert_eq!(backup.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+
+    // Nothing is replaced, not even the database itself.
+    for file in [&backup, &source] {
+        assert!(back_up(&source, file).await.is_err());
+    }
+    // A wrong name must not look like an empty database, or leave a file behind.
+    let missing = other.path().join("missing.db");
+    assert!(back_up(&missing, &other.path().join("new.db")).await.is_err());
+    assert_eq!(other.path().read_dir().unwrap().count(), 1);
+
+    let restored = Database::open_within(address(other.path()), Duration::ZERO).await.unwrap();
+    for database in [&database, &restored] {
+        assert!(sessions::find(database, &[2]).await.unwrap().is_some());
+    }
 }

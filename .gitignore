@@ -3,3 +3,9 @@ dist/
 target/
 .env
 *.pem
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.db.lock
+*.db.partial

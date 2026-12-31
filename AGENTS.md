@@ -161,3 +161,13 @@ All SQL is in `crates/backend/src/database`. Other modules call its functions an
   Never change one that is on `main`.
 - Tests that need a database are functions that take a `Database` and are listed in `on_both!`. That makes a
   test with each kind. For PostgreSQL only, use `#[sqlx::test(migrator = "backend::database::POSTGRES_MIGRATIONS")]`.
+
+## Production image
+
+- `Dockerfile` makes it, and `deploy/compose.yaml` is the example with one container and SQLite. CI does not build
+  the image, to save Actions minutes. So build it in the session after a change to it.
+- The final image has no shell and no other tools. What an operator needs inside becomes a command of the backend,
+  like `backup`. The builder of the backend has to use the same Debian release, because of glibc.
+- A command that opens the database takes the lock on the SQLite file, so it only runs while the app is stopped.
+  `backup` is the exception.
+- Whatever is in the repo gets into the build, except what `.dockerignore` names. Only `dist` reaches the image.

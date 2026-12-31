@@ -221,6 +221,8 @@ The operator lists plugins in `custom-ui.json`, in the order in which they fill 
 
 `connect` lists other services that plugins call. The browser blocks requests to any other address.
 
+The operator then builds the image as described in [Deploy](../README.md#deploy).
+
 To try the sample plugin, run:
 
 ```sh
