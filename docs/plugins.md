@@ -287,7 +287,7 @@ them:
 2. **Replace shared components.** `replace: { "ui.button": MyButton }` changes the button on every page. Each
    shared component in the lists above has such a name, apart from `TextFilter`, `Load`, `Items`, `Problem`,
    `CommitLink`, `TimeAgo` and `Duration`. Pass on all props that you don't use yourself, including `ref`.
-   Otherwise, labels, menus and the keyboard stop working.
+   Otherwise, labels, menus and the keyboard stop working. A table inside another table keeps the standard look.
 
 3. **Replace the layout.** `layout` is everything around a page: the header, the navigation and the button to sign
    out. `useNavigation`, `useSession` and `useAppTitle` give you what belongs there. Show

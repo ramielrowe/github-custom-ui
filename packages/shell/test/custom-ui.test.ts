@@ -111,7 +111,8 @@ test("the development server knows the styles of an installed plugin, and a them
       // The real one, because a restart reads it again.
       configFile: join(shell, "vite.config.ts"),
       logLevel: "error",
-      cacheDir: join(folder, "cache"),
+      // Vite still writes there after it closes, so it cannot be in the folder that gets deleted.
+      cacheDir: join(shell, "node_modules/.vite-test"),
       server: { port: 0 },
     });
     await server.listen();
