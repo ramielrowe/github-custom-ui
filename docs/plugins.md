@@ -1,8 +1,8 @@
 # Write a plugin
 
 A plugin is an npm package of React components that is built into the frontend. It uses only
-`@github-custom-ui/sdk`. [The sample plugin](../examples/release-board/src/index.tsx) adds pages, fills a
-slot, replaces a page and runs an action.
+`@github-custom-ui/sdk`. [The sample plugin](../examples/release-board/src/index.tsx) adds pages, fills
+slots, replaces a page, runs an action and shows data from a workflow.
 
 The SDK is not published yet, so for now a plugin has to live in this repo, in `examples` or `packages`.
 
@@ -73,6 +73,53 @@ is in [`github.rs`](../crates/backend/src/api/github.rs).
 **Approvals are a preview.** Their hooks are in `@github-custom-ui/sdk/preview`, and can still change in any
 version. Follow the permissions in the data, such as `approval.canApprove`: `allowed` says whether to show a
 button, and `reason` says why not. [Approve deployments](approvals.md) explains how approvals work.
+
+## Show data from a workflow
+
+A workflow can hand data to your plugin as an artifact. Write it as JSON and upload it:
+
+```yaml
+- run: ./run-tests --output results/summary.json
+- uses: actions/upload-artifact@v7
+  if: ${{ !cancelled() }} # also when tests fail
+  with:
+    name: test-results
+    path: results
+```
+
+`useRunData` finds the artifact in a run and reads one file from it:
+
+```tsx
+const results = useRunData(run.repo, run.id, {
+  artifact: "test-results",
+  file: "summary.json",
+  parse: toResults,
+});
+```
+
+- **`results.data`** is null when the run has no such artifact, or not yet. It appears by itself when the job
+  that uploads it ends.
+- **`parse`** gets the JSON, checks it, and returns it with your type. It has to throw when something is wrong.
+  The error is then in `results.error`.
+- **Small values** work the same way. GitHub's API does not give out the outputs of jobs, so write them to a file,
+  for example with `toJSON(needs.build.outputs)`.
+- **Large results** load faster in pieces. Upload a small summary and a file with details for each test, all in
+  one artifact. Then load a detail file only when someone opens it. The backend fetches only that part of the
+  artifact.
+
+For other text files, such as JUnit XML, `useArtifactFile` gives the text, and `useArtifactFiles` lists what is in
+an artifact. Both need the artifact's ID, which `useArtifacts(repo, runId, { name: "test-results" })` finds.
+
+Keep these limits in mind:
+
+- One file can have at most 10 MB. Larger ones fail with the code `too_large`.
+- Only text in UTF-8 can be read, so no images.
+- GitHub deletes artifacts after 90 days by default, and when someone runs all jobs of a run again.
+- Artifacts belong to a run and not to one attempt.
+- Each file costs the person a few requests of GitHub's hourly limit, so don't load data for many runs at once.
+
+Artifacts hold whatever ran in the workflow. In a public repo, that can be code from a stranger's pull request.
+So check the data, and don't let it decide about something important, such as a deployment.
 
 ## Use data from your own service
 

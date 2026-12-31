@@ -52,24 +52,35 @@ interface Request<T> {
   load: (api: ApiClient, signal: AbortSignal) => Promise<T>;
   /** For answers that can never change. */
   isFinal?: (data: T) => boolean;
+  /** False while something that `load` needs is still missing. */
+  when?: boolean;
 }
 
 /** Repeated calls would otherwise cancel each other, and a slow answer would never arrive. */
 const JOIN = { cancelRefetch: false };
 
-export function useLoaded<T>({ key, load, isFinal }: Request<T>): Loaded<T> {
+export function useLoaded<T, Failure extends Error = ApiError>({
+  key,
+  load,
+  isFinal,
+  when = true,
+}: Request<T>): Loaded<T, Failure> {
   const { api, queries } = useRequired(DataContext);
-  const { data, error, isPending, refetch } = useQuery<T, ApiError>(
+  const { data, error, isPending, refetch } = useQuery<T, Failure>(
     {
       queryKey: key,
       queryFn: ({ signal }) => load(api, signal),
+      enabled: when,
       ...(isFinal && {
         staleTime: ({ state }) => (state.data !== undefined && isFinal(state.data) ? "static" : 30_000),
       }),
     },
     queries,
   );
-  return { data, error, isLoading: isPending, refetch: () => void refetch(JOIN) };
+  const again = () => {
+    if (when) void refetch(JOIN);
+  };
+  return { data, error, isLoading: isPending && when, refetch: again };
 }
 
 interface Part<T> {

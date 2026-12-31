@@ -5,11 +5,13 @@ import {
   Link,
   params as param,
   type RepoRef,
+  type Run,
   RunStatus,
   useDeployments,
   useFilters,
   useRepos,
   useRerun,
+  useRunData,
   useRuns,
   useSession,
 } from "@github-custom-ui/sdk";
@@ -111,6 +113,40 @@ function RepoReleases({ params }: { params: RepoRef }) {
   );
 }
 
+interface Results {
+  passed: number;
+  failed: number;
+}
+
+/** Anything that runs in the workflow can write the file, so its content is checked. */
+function toResults(data: unknown): Results {
+  const { passed, failed } = (data ?? {}) as Partial<Results>;
+  if (typeof passed !== "number" || typeof failed !== "number") throw new Error("These are no test results");
+  return { passed, failed };
+}
+
+/** Shows what the workflow uploaded as an artifact, on the standard page of a run. */
+function TestResults({ run }: { run: Run }) {
+  const results = useRunData(run.repo, run.id, {
+    artifact: "test-results",
+    file: "summary.json",
+    parse: toResults,
+  });
+  // Most runs have no test results.
+  if (results.data === null || results.isLoading) return null;
+  return (
+    <section>
+      <h2>Test results</h2>
+      {results.error && <p role="alert">{results.error.message}</p>}
+      {results.data && (
+        <p>
+          {results.data.passed} passed, {results.data.failed} failed
+        </p>
+      )}
+    </section>
+  );
+}
+
 function Organization() {
   return <span>{useSession().organization}</span>;
 }
@@ -121,6 +157,6 @@ export default definePlugin({
     definePage({ path: "/releases", title: "Releases", navigation: true, component: Releases }),
     definePage({ path: "/releases/$owner/$name", title: "Releases of a repo", component: RepoReleases }),
   ],
-  slots: { "header.end": [Organization] },
+  slots: { "header.end": [Organization], "run.main": [TestResults] },
   replace: { "page.home": Welcome },
 });
