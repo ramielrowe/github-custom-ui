@@ -10,12 +10,16 @@ use axum::{
     http::{Request, StatusCode},
     routing::get,
 };
-use backend::{AppState, api::session::ActionName, app, github::GitHubUrls};
+use backend::{AppState, api::session::ActionName, app, database::Database, github::GitHubUrls};
+use chrono::{TimeDelta, Utc};
 use github_simulator::{RepoInput, Role, Simulator};
 use serde_json::{Value, json};
-use sqlx::PgPool;
 use std::{collections::HashMap, process::Stdio};
-use support::{Backend, Person, app_of, settings};
+use support::{
+    Backend, Person, app_of,
+    database::{ago, execute, execute_at, on, on_both},
+    settings,
+};
 use tokio::net::TcpListener;
 use tower::ServiceExt;
 
@@ -42,7 +46,7 @@ jobs:
 
 /// Alice, Bob and Carol can write to both repos, and Bob and Dan are approvers. Dan can only read,
 /// and Eve sees nothing.
-async fn backend(database: &PgPool, disabled_actions: Vec<ActionName>) -> Backend {
+async fn backend(database: &Database, disabled_actions: Vec<ActionName>) -> Backend {
     let github = Simulator::start("acme").await;
     for login in ["alice", "bob", "carol", "dan", "eve"] {
         github.add_user(login);
@@ -106,8 +110,7 @@ async fn refusal(state: &AppState, token: &str) -> String {
     message
 }
 
-#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
-async fn an_approved_deployment_runs_once_with_the_approved_commit(database: PgPool) {
+async fn an_approved_deployment_runs_once_with_the_approved_commit(database: Database) {
     let backend = backend(&database, vec![]).await;
     let github = &backend.github;
     let (alice, bob) = (backend.sign_in("alice").await, backend.sign_in("bob").await);
@@ -166,8 +169,7 @@ async fn an_approved_deployment_runs_once_with_the_approved_commit(database: PgP
     assert_eq!(refusal(&backend.state, &first).await, "This approval was already used");
 }
 
-#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
-async fn a_run_that_nobody_approved_is_refused(database: PgPool) {
+async fn a_run_that_nobody_approved_is_refused(database: Database) {
     let backend = backend(&database, vec![]).await;
     let github = &backend.github;
     let run = github.dispatch("web", DEPLOY, "main", "bob");
@@ -177,8 +179,7 @@ async fn a_run_that_nobody_approved_is_refused(database: PgPool) {
     assert_eq!(message, "No approval exists for this run");
 }
 
-#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
-async fn only_the_right_token_uses_an_approval(database: PgPool) {
+async fn only_the_right_token_uses_an_approval(database: Database) {
     let backend = backend(&database, vec![]).await;
     let github = &backend.github;
     let (alice, bob) = (backend.sign_in("alice").await, backend.sign_in("bob").await);
@@ -243,8 +244,7 @@ async fn only_the_right_token_uses_an_approval(database: PgPool) {
     assert!(check(&backend.state, &token).await.is_ok());
 }
 
-#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
-async fn a_job_that_is_early_or_meets_trouble_can_ask_again(database: PgPool) {
+async fn a_job_that_is_early_or_meets_trouble_can_ask_again(database: Database) {
     let backend = backend(&database, vec![]).await;
     let github = &backend.github;
     let (alice, bob) = (backend.sign_in("alice").await, backend.sign_in("bob").await);
@@ -252,12 +252,9 @@ async fn a_job_that_is_early_or_meets_trouble_can_ask_again(database: PgPool) {
     let token = github.oidc_token(start_job(github, &approved), HERE);
 
     // As long as GitHub has not told us the run.
-    sqlx::query("update approvals set run_id = null").execute(&database).await.unwrap();
+    execute(&database, "update approvals set run_id = null").await;
     assert_eq!(check(&backend.state, &token).await.unwrap_err().0, 409);
-    sqlx::query("update approvals set decided_at = now() - interval '3 minutes'")
-        .execute(&database)
-        .await
-        .unwrap();
+    execute_at(&database, "update approvals set decided_at = $1", ago(TimeDelta::minutes(3))).await;
     assert_eq!(check(&backend.state, &token).await.unwrap_err().0, 403);
     // Nobody will ever know, so it does not stay open.
     let lost = alice.get(&path(&approved, "")).await;
@@ -267,12 +264,8 @@ async fn a_job_that_is_early_or_meets_trouble_can_ask_again(database: PgPool) {
     github.push("web", "main", "alice", "More", &[("more", "1")]);
     let approved = approve(&bob, &ask(&alice, "production").await).await;
     let late = github.oidc_token(start_job(github, &approved), HERE);
-    sqlx::query(
-        "update approvals set decided_at = now() - interval '25 hours' where run_id is not null",
-    )
-    .execute(&database)
-    .await
-    .unwrap();
+    let query = "update approvals set decided_at = $1 where run_id is not null";
+    execute_at(&database, query, ago(TimeDelta::hours(25))).await;
     assert_eq!(refusal(&backend.state, &late).await, "This approval is more than a day old");
 
     let web = github.urls().web.parse().unwrap();
@@ -282,8 +275,7 @@ async fn a_job_that_is_early_or_meets_trouble_can_ask_again(database: PgPool) {
     assert_eq!(check(&state, &token).await.unwrap_err().0, 502);
 }
 
-#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
-async fn only_other_members_of_the_team_can_approve(database: PgPool) {
+async fn only_other_members_of_the_team_can_approve(database: Database) {
     let backend = backend(&database, vec![]).await;
     let github = &backend.github;
     let alice = backend.sign_in("alice").await;
@@ -336,8 +328,7 @@ async fn only_other_members_of_the_team_can_approve(database: PgPool) {
     assert_eq!(approve(&bob, &own).await["state"], "approved");
 }
 
-#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
-async fn the_rules_on_the_default_branch_count_at_the_time_of_the_approval(database: PgPool) {
+async fn the_rules_on_the_default_branch_count_at_the_time_of_the_approval(database: Database) {
     let backend = backend(&database, vec![]).await;
     let github = &backend.github;
     let (alice, bob) = (backend.sign_in("alice").await, backend.sign_in("bob").await);
@@ -369,8 +360,7 @@ async fn the_rules_on_the_default_branch_count_at_the_time_of_the_approval(datab
     assert_eq!(code, "conflict");
 }
 
-#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
-async fn a_request_names_a_commit_of_the_default_branch(database: PgPool) {
+async fn a_request_names_a_commit_of_the_default_branch(database: Database) {
     let backend = backend(&database, vec![]).await;
     let github = &backend.github;
     let (alice, dan) = (backend.sign_in("alice").await, backend.sign_in("dan").await);
@@ -399,8 +389,7 @@ async fn a_request_names_a_commit_of_the_default_branch(database: PgPool) {
     alice.post(approvals, body("production", &new).unwrap()).await;
 }
 
-#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
-async fn requests_can_be_rejected_and_withdrawn(database: PgPool) {
+async fn requests_can_be_rejected_and_withdrawn(database: Database) {
     let backend = backend(&database, vec![]).await;
     let (alice, bob) = (backend.sign_in("alice").await, backend.sign_in("bob").await);
 
@@ -425,7 +414,8 @@ async fn requests_can_be_rejected_and_withdrawn(database: PgPool) {
 
     type Record = (String, String, String, Value, Option<String>);
     let query = "select person_login, action, repo, details, outcome from audit_log order by id";
-    let records: Vec<Record> = sqlx::query_as(query).fetch_all(&database).await.unwrap();
+    let records: Vec<Record> =
+        on!(&database, pool => sqlx::query_as(query).fetch_all(pool).await).unwrap();
     let done: Vec<_> = records
         .iter()
         .filter(|record| record.4.as_deref() == Some("done"))
@@ -446,8 +436,7 @@ async fn requests_can_be_rejected_and_withdrawn(database: PgPool) {
     assert!(records.iter().all(|record| !record.3.to_string().contains("Friday")));
 }
 
-#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
-async fn lists_have_parts_and_filters(database: PgPool) {
+async fn lists_have_parts_and_filters(database: Database) {
     let backend = backend(&database, vec![]).await;
     let github = &backend.github;
     let (alice, bob) = (backend.sign_in("alice").await, backend.sign_in("bob").await);
@@ -477,10 +466,14 @@ async fn lists_have_parts_and_filters(database: PgPool) {
 
     // Repos without approvals are not asked for, but with many the list has to be right too.
     for number in 0..11_i64 {
-        let query = "insert into approvals (repo_id, repo_owner, repo_name, environment,
-                environment_key, sha, requested_by_id, requested_by_login, requested_by_avatar)
-             values ($1, 'acme', 'hidden', 'production', 'production', 'x', 1, 'a', 'a')";
-        sqlx::query(query).bind(900_000 + number).execute(&database).await.unwrap();
+        let query = format!(
+            "insert into approvals (repo_id, repo_owner, repo_name, environment, environment_key,
+                sha, requested_by_id, requested_by_login, requested_by_avatar, requested_at,
+                updated_at)
+             values ({}, 'acme', 'hidden', 'production', 'production', 'x', 1, 'a', 'a', $1, $1)",
+            900_000 + number
+        );
+        execute_at(&database, &query, Utc::now()).await;
     }
     assert_eq!(alice.all("/approvals", "id").await, newest_first);
 
@@ -490,11 +483,8 @@ async fn lists_have_parts_and_filters(database: PgPool) {
     let body = json!({ "environment": "staging" });
     let code = alice.refused("POST", "/repos/acme/api/approvals", Some(body)).await;
     assert_eq!(code, "conflict");
-    sqlx::query("update approvals set state = 'requested' where id = $1")
-        .bind(elsewhere["id"].as_str().unwrap().parse::<i64>().unwrap())
-        .execute(&database)
-        .await
-        .unwrap();
+    let id = elsewhere["id"].as_str().unwrap();
+    execute(&database, &format!("update approvals set state = 'requested' where id = {id}")).await;
     let list = alice.get("/approvals").await;
     assert_eq!(list["items"][0]["id"], elsewhere["id"]);
     let reason = &list["items"][0]["canApprove"]["reason"];
@@ -503,7 +493,7 @@ async fn lists_have_parts_and_filters(database: PgPool) {
     // An approval stays with its repo when that gets another name, also if another repo takes the old one.
     let rename = "update approvals set repo_name = 'api' where repo_name = 'web'";
     for ask_first in [path(&own, ""), "/approvals".into()] {
-        sqlx::query(rename).execute(&database).await.unwrap();
+        execute(&database, rename).await;
         alice.get(&ask_first).await;
         assert_eq!(alice.get(&path(&own, "")).await["repo"]["name"], "web");
         assert_eq!(alice.all("/approvals", "id").await, newest_first);
@@ -542,8 +532,7 @@ async fn with_trouble(backend: &Backend, place: &'static str, status: u16) -> Ap
     AppState::new(backend.state.database.clone(), settings(urls, vec![]))
 }
 
-#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
-async fn a_deployment_that_does_not_start_gives_nobody_an_approval(database: PgPool) {
+async fn a_deployment_that_does_not_start_gives_nobody_an_approval(database: Database) {
     let backend = backend(&database, vec![]).await;
     let (alice, bob) = (backend.sign_in("alice").await, backend.sign_in("bob").await);
     let asked = ask(&alice, "production").await;
@@ -571,8 +560,7 @@ async fn a_deployment_that_does_not_start_gives_nobody_an_approval(database: PgP
     assert_eq!(refusal(&backend.state, &token).await, "No approval exists for this run");
 }
 
-#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
-async fn the_end_of_a_run_is_the_end_of_its_deployment(database: PgPool) {
+async fn the_end_of_a_run_is_the_end_of_its_deployment(database: Database) {
     let backend = backend(&database, vec![]).await;
     let github = &backend.github;
     let (alice, bob) = (backend.sign_in("alice").await, backend.sign_in("bob").await);
@@ -601,8 +589,7 @@ async fn the_end_of_a_run_is_the_end_of_its_deployment(database: PgPool) {
     refusal(&backend.state, &token).await;
 }
 
-#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
-async fn environments_say_how_they_are_protected(database: PgPool) {
+async fn environments_say_how_they_are_protected(database: Database) {
     let backend = backend(&database, vec![]).await;
     let github = &backend.github;
     let (alice, dan) = (backend.sign_in("alice").await, backend.sign_in("dan").await);
@@ -707,8 +694,7 @@ async fn environments_say_how_they_are_protected(database: PgPool) {
     }
 }
 
-#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
-async fn operators_can_switch_off_approvals(database: PgPool) {
+async fn operators_can_switch_off_approvals(database: Database) {
     let actions = [
         ActionName::ApprovalRequest,
         ActionName::ApprovalApprove,
@@ -763,8 +749,7 @@ fn rand_name() -> String {
     format!("{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed))
 }
 
-#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
-async fn the_step_for_deploy_jobs_stops_what_was_not_approved(database: PgPool) {
+async fn the_step_for_deploy_jobs_stops_what_was_not_approved(database: Database) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let here = format!("http://{}", listener.local_addr().unwrap());
     let backend = backend(&database, vec![]).await;
@@ -806,4 +791,21 @@ async fn the_step_for_deploy_jobs_stops_what_was_not_approved(database: PgPool) 
     stopped("ci.example.com", &request_url, "The input url").await;
     stopped("http://ci.example.com", &request_url, "The input url").await;
     stopped("http://127.0.0.1:1", &request_url, "Not approved (000)").await;
+}
+
+on_both! {
+    an_approved_deployment_runs_once_with_the_approved_commit,
+    a_run_that_nobody_approved_is_refused,
+    only_the_right_token_uses_an_approval,
+    a_job_that_is_early_or_meets_trouble_can_ask_again,
+    only_other_members_of_the_team_can_approve,
+    the_rules_on_the_default_branch_count_at_the_time_of_the_approval,
+    a_request_names_a_commit_of_the_default_branch,
+    requests_can_be_rejected_and_withdrawn,
+    lists_have_parts_and_filters,
+    a_deployment_that_does_not_start_gives_nobody_an_approval,
+    the_end_of_a_run_is_the_end_of_its_deployment,
+    environments_say_how_they_are_protected,
+    operators_can_switch_off_approvals,
+    the_step_for_deploy_jobs_stops_what_was_not_approved,
 }

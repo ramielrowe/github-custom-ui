@@ -2,7 +2,8 @@
 
 use super::{Database, Result, execute, on};
 use chrono::{DateTime, Utc};
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{PgPool, Postgres, SqlitePool, Transaction};
+use tokio::sync::OwnedMutexGuard;
 
 #[derive(sqlx::FromRow)]
 pub struct Row {
@@ -54,7 +55,7 @@ pub async fn create(database: &Database, new: &New) -> Result<()> {
 
 /// Remembers a check of someone's access. `checked_at` stays the same if there is none.
 ///
-/// This does nothing while the session is locked. A refresh can hold the lock for as long as GitHub takes.
+/// With PostgreSQL, this does nothing while the session is locked. A refresh can hold the lock for as long as GitHub takes.
 /// Waiting for it would use up the database connections, so then a later request checks again.
 pub async fn set_checked(
     database: &Database,
@@ -72,6 +73,15 @@ pub async fn set_checked(
         .bind(next_check_at)
         .execute(pool)
         .await
+        .map(drop),
+        Database::Sqlite(_) => execute!(
+            database,
+            "update sessions set checked_at = coalesce($2, checked_at), next_check_at = $3
+             where id_hash = $1",
+            id,
+            checked_at,
+            next_check_at,
+        )
         .map(drop),
     }
 }
@@ -102,6 +112,8 @@ pub struct Lock {
 enum Held {
     /// The lock is on the row.
     Postgres(Transaction<'static, Postgres>),
+    /// The lock is in memory, and no transaction is open.
+    Sqlite(SqlitePool, OwnedMutexGuard<()>),
 }
 
 /// Waits for the lock on a session. Gives none if there is no such session.
@@ -120,6 +132,10 @@ pub async fn lock(
             .fetch_optional(&mut *transaction)
             .await?;
             (Held::Postgres(transaction), row)
+        }
+        Database::Sqlite(sqlite) => {
+            let guard = sqlite.lock_session(id).await.ok_or(LockError::Busy)?;
+            (Held::Sqlite(sqlite.pool.clone(), guard), find(database, id).await?)
         }
     };
     Ok(row.map(|row| (Lock { id: id.to_owned(), held }, row)))
@@ -144,6 +160,15 @@ impl Lock {
                 .await?;
                 transaction.commit().await
             }
+            Held::Sqlite(pool, _guard) => sqlx::query(
+                "update sessions set content = $2, access_expires_at = $3 where id_hash = $1",
+            )
+            .bind(&self.id)
+            .bind(content)
+            .bind(access_expires_at)
+            .execute(&pool)
+            .await
+            .map(drop),
         }
     }
 
@@ -155,6 +180,10 @@ impl Lock {
                     .execute(&mut *transaction)
                     .await?;
                 transaction.commit().await
+            }
+            Held::Sqlite(pool, _guard) => {
+                let query = sqlx::query("delete from sessions where id_hash = $1").bind(&self.id);
+                query.execute(&pool).await.map(drop)
             }
         }
     }
@@ -170,6 +199,14 @@ pub async fn delete(database: &Database, id: &[u8]) -> std::result::Result<Optio
                 .fetch_all(&mut *transaction)
                 .await?;
             transaction.commit().await?;
+            Ok(rows.into_iter().next())
+        }
+        Database::Sqlite(sqlite) => {
+            let _guard = sqlite.lock_session(id).await.ok_or(LockError::Busy)?;
+            let rows = sqlx::query_as("delete from sessions where id_hash = $1 returning *")
+                .bind(id)
+                .fetch_all(&sqlite.pool)
+                .await?;
             Ok(rows.into_iter().next())
         }
     }

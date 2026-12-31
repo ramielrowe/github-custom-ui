@@ -3,7 +3,10 @@
 use super::{Database, Result};
 use sqlx::{PgPool, postgres::PgListener};
 use std::{convert::Infallible, time::Duration};
-use tokio::time::{sleep, timeout};
+use tokio::{
+    sync::broadcast::error::RecvError,
+    time::{sleep, timeout},
+};
 
 /// The name of the channel in the database.
 const CHANNEL: &str = "changes";
@@ -20,6 +23,11 @@ pub enum Event {
 pub async fn publish(database: &Database, message: &str) -> Result<()> {
     match database {
         Database::Postgres(pool) => notify(pool, message).await,
+        Database::Sqlite(sqlite) => {
+            // Fails when nobody listens yet. Whoever starts to listen hears that they missed something.
+            let _ = sqlite.messages.send(message.to_owned());
+            Ok(())
+        }
     }
 }
 
@@ -27,6 +35,17 @@ pub async fn publish(database: &Database, message: &str) -> Result<()> {
 pub async fn listen(database: &Database, tell: impl Fn(Event)) -> Result<Infallible> {
     match database {
         Database::Postgres(pool) => listen_to_postgres(pool, tell).await,
+        Database::Sqlite(sqlite) => {
+            let mut messages = sqlite.messages.subscribe();
+            tell(Event::Missed);
+            loop {
+                match messages.recv().await {
+                    Ok(message) => tell(Event::Message(message)),
+                    Err(RecvError::Lagged(_)) => tell(Event::Missed),
+                    Err(RecvError::Closed) => return Err(sqlx::Error::PoolClosed),
+                }
+            }
+        }
     }
 }
 

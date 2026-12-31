@@ -7,24 +7,32 @@ pub mod approvals;
 pub mod audit;
 pub mod changes;
 pub mod sessions;
+pub mod sqlite;
 
 use anyhow::Context;
+use sqlite::Sqlite;
 use sqlx::{
     PgPool,
     migrate::Migrator,
     postgres::{PgConnectOptions, PgPoolOptions},
 };
-use std::time::Duration;
+use std::{path::PathBuf, time::Duration};
 
 pub type Error = sqlx::Error;
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// Brings the database up to date. Several copies of the backend can run it at once.
-pub static MIGRATIONS: Migrator = sqlx::migrate!("migrations/postgres");
+pub static POSTGRES_MIGRATIONS: Migrator = sqlx::migrate!("migrations/postgres");
+pub static SQLITE_MIGRATIONS: Migrator = sqlx::migrate!("migrations/sqlite");
+
+/// How long a new copy of the backend waits for the old one to stop, with SQLite.
+const PATIENCE: Duration = Duration::from_secs(30);
 
 #[derive(Clone)]
 pub enum Database {
     Postgres(PgPool),
+    /// For one copy of the backend.
+    Sqlite(Sqlite),
 }
 
 /// Runs the same query on whichever database is in use. With `returning`, a query has to use `fetch_all`,
@@ -33,6 +41,10 @@ macro_rules! on {
     ($database:expr, $pool:ident => $query:expr) => {
         match $database {
             $crate::database::Database::Postgres($pool) => $query,
+            $crate::database::Database::Sqlite($crate::database::sqlite::Sqlite {
+                pool: $pool,
+                ..
+            }) => $query,
         }
     };
 }
@@ -50,11 +62,24 @@ macro_rules! execute {
 use execute;
 
 /// Where the database is. It has no `Debug`, because it can hold a password.
-pub struct Address(PgConnectOptions);
+pub enum Address {
+    Postgres(Box<PgConnectOptions>),
+    Sqlite(PathBuf),
+}
 
 impl Address {
     pub fn parse(text: &str) -> Option<Self> {
-        text.parse().ok().map(Self)
+        match text.split_once("://")? {
+            ("postgres" | "postgresql", _) => {
+                text.parse().ok().map(|options| Self::Postgres(Box::new(options)))
+            }
+            // Options after a question mark are not supported. A database in memory would forget the
+            // app, so it is not either.
+            ("sqlite", path) if !path.is_empty() && !path.contains(['?', ':']) => {
+                Some(Self::Sqlite(path.into()))
+            }
+            _ => None,
+        }
     }
 }
 
@@ -67,13 +92,25 @@ impl From<PgPool> for Database {
 impl Database {
     /// Connects, and brings the database up to date.
     pub async fn open(address: Address) -> anyhow::Result<Self> {
-        let pool = PgPoolOptions::new()
-            .acquire_timeout(Duration::from_secs(5))
-            .connect_with(address.0)
-            .await
-            .context("the database cannot be reached")?;
-        MIGRATIONS.run(&pool).await.context("the database cannot be brought up to date")?;
-        Ok(Self::Postgres(pool))
+        Self::open_within(address, PATIENCE).await
+    }
+
+    /// Waits only this long for another copy of the backend to stop, with SQLite.
+    pub async fn open_within(address: Address, patience: Duration) -> anyhow::Result<Self> {
+        let database = match address {
+            Address::Postgres(options) => {
+                let pool = PgPoolOptions::new().acquire_timeout(Duration::from_secs(5));
+                let pool = pool.connect_with(*options).await;
+                Self::Postgres(pool.context("the database cannot be reached")?)
+            }
+            Address::Sqlite(path) => Self::Sqlite(Sqlite::open(&path, patience).await?),
+        };
+        match &database {
+            Self::Postgres(pool) => POSTGRES_MIGRATIONS.run(pool).await,
+            Self::Sqlite(sqlite) => SQLITE_MIGRATIONS.run(&sqlite.pool).await,
+        }
+        .context("the database cannot be brought up to date")?;
+        Ok(database)
     }
 
     pub async fn check(&self) -> Result<()> {

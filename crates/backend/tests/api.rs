@@ -1,16 +1,19 @@
+mod support;
+
 use axum::{
     Router,
     body::{Body, to_bytes},
     http::{Request, StatusCode},
     response::Response,
 };
-use backend::{AppState, app, config::Settings, github::GitHubUrls};
+use backend::{AppState, app, config::Settings, database::Database, github::GitHubUrls};
 use serde_json::{Value, json};
-use sqlx::{PgPool, postgres::PgPoolOptions};
+use sqlx::postgres::PgPoolOptions;
 use std::time::Duration;
+use support::database::on_both;
 use tower::ServiceExt;
 
-fn state(database: PgPool) -> AppState {
+fn state(database: impl Into<Database>) -> AppState {
     let settings = Settings {
         public_url: "https://ci.example.com".parse().unwrap(),
         webhook_url: None,
@@ -114,9 +117,12 @@ async fn health_reports_a_missing_database() {
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
 }
 
-/// Uses the development stack's database. `.cargo/config.toml` says where it is.
-#[sqlx::test]
-async fn health_is_fine_with_a_database(database: PgPool) {
+/// Uses the development stack's database for PostgreSQL. `.cargo/config.toml` says where it is.
+async fn health_is_fine_with_a_database(database: Database) {
     let response = send(app(state(database)), "GET", "/health", None).await;
     assert_eq!(response.status(), StatusCode::OK);
+}
+
+on_both! {
+    health_is_fine_with_a_database,
 }

@@ -93,7 +93,7 @@ development.
 | `PUBLIC_URL`       | yes      | The origin that browsers use, such as `https://ci.example.com`. It must use HTTPS, except on localhost.                                                                                                                             |
 | `GITHUB_ORG`       | yes      | The GitHub organization to serve.                                                                                                                                                                                                   |
 | `ENCRYPTION_KEY`   | yes      | 32 random bytes in base64. It encrypts the stored credentials, so keep it apart from the database.                                                                                                                                  |
-| `DATABASE_URL`     | yes      | The PostgreSQL connection URL.                                                                                                                                                                                                      |
+| `DATABASE_URL`     | yes      | The database: a PostgreSQL URL, or a file such as `sqlite:///data/custom-ui.db`. See [Database](#database).                                                                                                                         |
 | `GITHUB_TEAM`      | no       | The slug of a team. Only its members can sign in, including members of its child teams.                                                                                                                                             |
 | `WEBHOOK_URL`      | no       | Where GitHub delivers webhooks. With an HTTPS `PUBLIC_URL`, it defaults to `/webhooks/github` on that origin.                                                                                                                       |
 | `FRONTEND_DIR`     | no       | The built frontend, which `npm run build` writes to `packages/shell/dist`. Without it, the backend serves no frontend. The Compose stack leaves it out, because Vite serves the frontend there.                                     |
@@ -113,6 +113,26 @@ checked again every ten minutes. If GitHub is unreachable, a session stays valid
 last successful check. If you rename the team on GitHub, update `GITHUB_TEAM`.
 
 The frontend bundle contains your plugins, so the backend serves it only to people who are signed in.
+
+### Database
+
+The backend supports PostgreSQL and SQLite. It creates the tables and updates them when it starts.
+
+SQLite is the simpler choice. It needs no database server, and everything is in one file. It has a few limits:
+
+- Only one copy of the backend can run. A second one waits up to 30 seconds for the first to stop, and then
+  exits. On your host, choose a deployment strategy that stops the old copy first. Each update has a short
+  downtime.
+- The file has to be on a local disk or a block volume that survives restarts, and its folder has to exist.
+  Network filesystems such as NFS do not work.
+- To back it up while the backend runs, use `sqlite3 custom-ui.db "VACUUM INTO 'backup.db'"`. A plain copy of
+  the file can miss recent changes.
+
+The path in the URL needs three slashes to be absolute, and URL options are not supported. With PostgreSQL, you
+can run several copies and update them without downtime.
+
+You cannot move an installation from one database to the other. If you switch, you have to
+[register the app again](#register-the-app-again), and the audit log and approvals stay in the old database.
 
 ### Live updates
 
@@ -148,6 +168,8 @@ You need this if you lose the encryption key, or if the app was registered witho
    ```sh
    docker compose -f compose.yaml -f compose.github.yaml run --rm backend cargo run -p backend forget-app
    ```
+
+   With SQLite, stop the backend before you run the command.
 
 4. Start the backend, or restart it if it is still running. In the Compose stack, check the log for a tunnel
    warning first. Then open the new setup link.

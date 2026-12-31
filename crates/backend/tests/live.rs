@@ -1,5 +1,7 @@
 //! Follows changes from the simulated GitHub, through webhooks and the database, to a browser.
 
+mod support;
+
 use axum::{
     body::{Body, BodyDataStream, Bytes},
     extract::Request,
@@ -10,6 +12,7 @@ use axum::{
 use backend::{
     AppState, app,
     config::Settings,
+    database::Database,
     github::{GitHubUrls, Tokens},
     github_app::{GitHubApp, Registration},
     sessions::{self, Account},
@@ -29,6 +32,7 @@ use std::{
     },
     time::Duration,
 };
+use support::database::{ago, execute_at, on, on_both};
 use tokio::{net::TcpListener, time::timeout};
 use tower::ServiceExt;
 use url::Url;
@@ -51,7 +55,7 @@ struct Setup {
     broken: Arc<AtomicBool>,
 }
 
-fn backend(database: &PgPool, github: &Url, webhook_url: &str) -> AppState {
+fn backend(database: &Database, github: &Url, webhook_url: &str) -> AppState {
     let settings = Settings {
         public_url: "https://ci.example.com".parse().unwrap(),
         webhook_url: Some(webhook_url.parse().unwrap()),
@@ -66,7 +70,7 @@ fn backend(database: &PgPool, github: &Url, webhook_url: &str) -> AppState {
 }
 
 /// Alice can see both repos, and Bob only `api`.
-async fn setup(database: &PgPool) -> Setup {
+async fn setup(database: &Database) -> Setup {
     let github = Simulator::start("acme").await;
     github.add_user("alice");
     github.add_user("bob");
@@ -187,8 +191,7 @@ fn repo(name: &str) -> Value {
     json!({ "owner": "acme", "name": name })
 }
 
-#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
-async fn people_hear_only_about_repos_that_they_can_see(database: PgPool) {
+async fn people_hear_only_about_repos_that_they_can_see(database: Database) {
     let setup = setup(&database).await;
     setup.listen().await;
     let mut alice = setup.follow(&setup.sign_in("alice").await).await;
@@ -227,8 +230,7 @@ async fn people_hear_only_about_repos_that_they_can_see(database: PgPool) {
     assert!(bob.is_silent().await);
 }
 
-#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
-async fn the_run_of_an_approval_changes_the_approval_too(database: PgPool) {
+async fn the_run_of_an_approval_changes_the_approval_too(database: Database) {
     let setup = setup(&database).await;
     setup.listen().await;
     let run = setup.run("web");
@@ -239,17 +241,19 @@ async fn the_run_of_an_approval_changes_the_approval_too(database: PgPool) {
     let response = app(setup.copies[0].clone()).oneshot(request).await.unwrap();
     let web = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let web: Value = serde_json::from_slice(&web).unwrap();
-    let id: i64 = sqlx::query_scalar(
+    let id: i64 = on!(&database, pool => sqlx::query_scalar(
         "insert into approvals (repo_id, repo_owner, repo_name, environment, environment_key,
             sha, state, run_id, requested_by_id, requested_by_login, requested_by_avatar,
-            decided_by_id, decided_at)
-         values ($1, 'acme', 'web', 'production', 'production', 'x', 'approved', $2, 1, 'a', 'a', 2, now())
+            decided_by_id, decided_at, requested_at, updated_at)
+         values ($1, 'acme', 'web', 'production', 'production', 'x', 'approved', $2, 1, 'a', 'a',
+            2, $3, $3, $3)
          returning id",
     )
     .bind(web["id"].as_i64())
     .bind(i64::try_from(run).unwrap())
-    .fetch_one(&database)
-    .await
+    .bind(Utc::now())
+    .fetch_one(pool)
+    .await)
     .unwrap();
 
     let mut signals = setup.follow(&alice).await;
@@ -260,8 +264,7 @@ async fn the_run_of_an_approval_changes_the_approval_too(database: PgPool) {
 
 const TEN_MINUTES: u64 = 10 * 60;
 
-#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
-async fn everyone_hears_when_the_app_gets_other_repos(database: PgPool) {
+async fn everyone_hears_when_the_app_gets_other_repos(database: Database) {
     let setup = setup(&database).await;
     setup.github.install(setup.app.id, "alice", Some(&["api"]));
     setup.github.webhooks_sent().await;
@@ -279,8 +282,7 @@ async fn everyone_hears_when_the_app_gets_other_repos(database: PgPool) {
     assert_eq!(alice.next().await.unwrap()["repo"], repo("web"));
 }
 
-#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
-async fn many_changes_of_access_do_not_use_up_the_hourly_limit(database: PgPool) {
+async fn many_changes_of_access_do_not_use_up_the_hourly_limit(database: Database) {
     let setup = setup(&database).await;
     setup.listen().await;
     let mut alice = setup.follow(&setup.sign_in("alice").await).await;
@@ -298,8 +300,7 @@ async fn many_changes_of_access_do_not_use_up_the_hourly_limit(database: PgPool)
     assert_eq!(alice.next().await.unwrap()["repo"], repo("web"));
 }
 
-#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
-async fn nothing_is_passed_on_while_github_does_not_say_who_can_see_it(database: PgPool) {
+async fn nothing_is_passed_on_while_github_does_not_say_who_can_see_it(database: Database) {
     let setup = setup(&database).await;
     setup.listen().await;
     let mut alice = setup.follow(&setup.sign_in("alice").await).await;
@@ -315,8 +316,7 @@ async fn nothing_is_passed_on_while_github_does_not_say_who_can_see_it(database:
     assert!(alice.is_silent().await);
 }
 
-#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
-async fn a_stream_ends_with_the_session_and_with_the_backend(database: PgPool) {
+async fn a_stream_ends_with_the_session_and_with_the_backend(database: Database) {
     let setup = setup(&database).await;
     assert_eq!(get_signals(&setup.copies[1], "").await.status(), StatusCode::UNAUTHORIZED);
 
@@ -336,8 +336,9 @@ async fn a_stream_ends_with_the_session_and_with_the_backend(database: PgPool) {
     assert_eq!(setup.follow(&bob).await.next().await, None);
 }
 
-#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
-async fn a_lost_database_connection_leads_to_a_refresh(database: PgPool) {
+#[sqlx::test(migrator = "backend::database::POSTGRES_MIGRATIONS")]
+async fn a_lost_database_connection_leads_to_a_refresh(pool: PgPool) {
+    let database = Database::from(pool.clone());
     let setup = setup(&database).await;
     setup.listen().await;
     let mut alice = setup.follow(&setup.sign_in("alice").await).await;
@@ -345,7 +346,7 @@ async fn a_lost_database_connection_leads_to_a_refresh(database: PgPool) {
         "select count(pg_terminate_backend(pid)) from pg_stat_activity
          where datname = current_database() and query like 'LISTEN%'",
     )
-    .fetch_one(&database)
+    .fetch_one(&pool)
     .await
     .unwrap();
     assert_eq!(ended, 1);
@@ -354,8 +355,7 @@ async fn a_lost_database_connection_leads_to_a_refresh(database: PgPool) {
     assert_eq!(alice.next().await.unwrap()["type"], "run");
 }
 
-#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
-async fn webhooks_need_a_good_signature(database: PgPool) {
+async fn webhooks_need_a_good_signature(database: Database) {
     let setup = setup(&database).await;
     setup.listen().await;
     let mut alice = setup.follow(&setup.sign_in("alice").await).await;
@@ -400,8 +400,7 @@ async fn webhooks_need_a_good_signature(database: PgPool) {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
-#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
-async fn an_unfinished_webhook_is_given_up(database: PgPool) {
+async fn an_unfinished_webhook_is_given_up(database: Database) {
     let setup = setup(&database).await;
     let request = Request::post("/webhooks/github")
         .header("x-hub-signature-256", format!("sha256={}", "0".repeat(64)))
@@ -414,8 +413,7 @@ async fn an_unfinished_webhook_is_given_up(database: PgPool) {
     assert_eq!(answer.status(), StatusCode::REQUEST_TIMEOUT);
 }
 
-#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
-async fn failed_webhooks_are_sent_again(database: PgPool) {
+async fn failed_webhooks_are_sent_again(database: Database) {
     let setup = setup(&database).await;
     let [state, other] = &setup.copies;
     let sent = || setup.github.deliveries().len();
@@ -434,8 +432,8 @@ async fn failed_webhooks_are_sent_again(database: PgPool) {
     setup.broken.store(false, Ordering::Relaxed);
 
     // GitHub gives times in whole seconds, so this must not be in the same one.
-    let query = "update github_app set webhooks_checked_at = now() - interval '1 minute'";
-    sqlx::query(query).execute(&database).await.unwrap();
+    let query = "update github_app set webhooks_checked_at = $1";
+    execute_at(&database, query, ago(TimeDelta::minutes(1))).await;
     // It is too early for the next check.
     replay_failed(state, later(2)).await.unwrap();
     setup.github.webhooks_sent().await;
@@ -454,8 +452,7 @@ async fn failed_webhooks_are_sent_again(database: PgPool) {
     assert_eq!(sent() - before, too_old + 2 * failed);
 }
 
-#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
-async fn a_webhook_that_never_arrives_is_given_up(database: PgPool) {
+async fn a_webhook_that_never_arrives_is_given_up(database: Database) {
     let setup = setup(&database).await;
     setup.broken.store(true, Ordering::Relaxed);
     let before = setup.github.deliveries().len();
@@ -465,8 +462,8 @@ async fn a_webhook_that_never_arrives_is_given_up(database: PgPool) {
     let mut attempts = Vec::new();
     for _ in 0..4 {
         // Looks at all attempts so far, and not only at those since the last check.
-        let query = "update github_app set webhooks_checked_at = now() - interval '30 minutes'";
-        sqlx::query(query).execute(&database).await.unwrap();
+        let query = "update github_app set webhooks_checked_at = $1";
+        execute_at(&database, query, ago(TimeDelta::minutes(30))).await;
         let later = Utc::now() + TimeDelta::minutes(2);
         replay_failed(&setup.copies[0], later).await.unwrap();
         setup.github.webhooks_sent().await;
@@ -476,14 +473,13 @@ async fn a_webhook_that_never_arrives_is_given_up(database: PgPool) {
     assert_eq!(attempts, [2, 4, 7, 10]);
 }
 
-#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
-async fn a_replay_goes_on_where_github_stopped_answering(database: PgPool) {
+async fn a_replay_goes_on_where_github_stopped_answering(database: Database) {
     let setup = setup(&database).await;
     let nowhere = Url::parse("http://127.0.0.1:1").unwrap();
     let state = backend(&database, &nowhere, "https://ci.example.com/webhooks/github");
     let checked_at = async || -> DateTime<Utc> {
         let query = "select webhooks_checked_at from github_app";
-        sqlx::query_scalar(query).fetch_one(&database).await.unwrap()
+        on!(&database, pool => sqlx::query_scalar(query).fetch_one(pool).await).unwrap()
     };
     let before = checked_at().await;
     let later = Utc::now() + TimeDelta::minutes(10);
@@ -493,8 +489,7 @@ async fn a_replay_goes_on_where_github_stopped_answering(database: PgPool) {
     assert!(checked_at().await > before);
 }
 
-#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
-async fn github_learns_a_new_address_for_webhooks(database: PgPool) {
+async fn github_learns_a_new_address_for_webhooks(database: Database) {
     let setup = setup(&database).await;
     let hook = || {
         let saved: Value = serde_json::from_str(&setup.github.save_apps()).unwrap();
@@ -509,4 +504,19 @@ async fn github_learns_a_new_address_for_webhooks(database: PgPool) {
     update_address(&moved).await.unwrap();
     assert_eq!(hook()["url"], "https://new.example.com/hook");
     assert_eq!(hook()["secret"], before["secret"]);
+}
+
+on_both! {
+    people_hear_only_about_repos_that_they_can_see,
+    the_run_of_an_approval_changes_the_approval_too,
+    everyone_hears_when_the_app_gets_other_repos,
+    many_changes_of_access_do_not_use_up_the_hourly_limit,
+    nothing_is_passed_on_while_github_does_not_say_who_can_see_it,
+    a_stream_ends_with_the_session_and_with_the_backend,
+    webhooks_need_a_good_signature,
+    an_unfinished_webhook_is_given_up,
+    failed_webhooks_are_sent_again,
+    a_webhook_that_never_arrives_is_given_up,
+    a_replay_goes_on_where_github_stopped_answering,
+    github_learns_a_new_address_for_webhooks,
 }
