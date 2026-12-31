@@ -141,7 +141,8 @@ Two more files in `deploy` change the setup from SQLite to PostgreSQL:
   DATABASE_URL=postgres://user:password@db.example.com/custom_ui
   ```
 
-Compose reads `COMPOSE_FILE` by itself, so all other commands stay the same.
+Compose reads `COMPOSE_FILE` by itself, so the commands to start and update the app stay the same.
+[Backups](#database) work differently.
 
 ### Reverse proxy
 
@@ -225,6 +226,7 @@ SQLite is the simpler choice, because it needs no database server. It has a few 
   whole folder, because SQLite keeps more files beside the database. Network filesystems such as NFS do not
   work.
 - Do not write to the database with other tools while the backend runs.
+- In a SQLite URL, the path needs three slashes to be absolute, and options are not supported.
 
 The `backup` command copies a SQLite database to a new file while the backend runs. A plain copy of the file can
 miss recent changes. With the setup in `deploy`, run:
@@ -256,16 +258,15 @@ With `compose.postgres.yaml`, use the tools of PostgreSQL for a backup:
 docker compose exec -T database pg_dump --username custom_ui --format custom > backup.dump
 ```
 
-To restore it, start the app once on a new host, and then run:
+To restore it, start the app once on a new host, and then run the commands below. They replace the whole database.
 
 ```sh
 docker compose stop app
-docker compose exec -T database pg_restore --username custom_ui --dbname custom_ui --clean --if-exists < backup.dump
+docker compose exec -T database pg_restore --username custom_ui --dbname postgres --clean --if-exists --create < backup.dump
 docker compose start app
 ```
 
-The path in the URL needs three slashes to be absolute, and URL options are not supported. With PostgreSQL, you
-can run several copies and update them without downtime.
+With PostgreSQL, you can run several copies and update them without downtime.
 
 You cannot move an installation from one database to the other. If you switch, you have to
 [register the app again](#register-the-app-again), and the audit log and approvals stay in the old database.
@@ -317,7 +318,7 @@ You need this if you lose the encryption key, or if the app was registered witho
    `docker compose up --detach`, because `start` and `restart` ignore changes in `.env`. In the Compose stack,
    check the log for a tunnel warning first. Then open the new setup link.
 
-In the Compose stack, the last command in step 3 also starts the tunnel. If you don't want to start the
+In the Compose stack, the last command in step 3 also starts the tunnel and its proxy. If you don't want to start the
 stack again, stop them with:
 
 ```sh
