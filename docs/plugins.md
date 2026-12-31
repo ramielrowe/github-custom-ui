@@ -247,8 +247,10 @@ The colors have names, such as `bg-raised`, `text-muted` and `border-accent`. Th
 and the light or dark mode of the person. [`theme.css`](../packages/sdk/theme.css) lists them, with the fonts and
 corners. Tailwind's own colors work too.
 
-The shared components take a `className` for their place on the page, such as `mt-4`. Don't use it to change how they
-look, because one class does not reliably win over another. To change them, replace them as described below.
+`Button`, `Card`, `Row`, `Cell` and the components for forms, apart from `TextFilter`, take a `className` for their
+place on the page, such as `mt-4`. Around the others, put an element of your own. Don't use classes to change how
+shared components look, because one class does not reliably win over another. To change them, replace them as
+described below.
 
 Tailwind removes the browser's own styles, so a plain `<button>` or `<ul>` looks like text. Headings and links
 have a standard style.

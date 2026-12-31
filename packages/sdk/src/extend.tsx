@@ -5,6 +5,8 @@ import type { Contribution } from "./registry.ts";
 
 interface BoundaryProps {
   plugin: string;
+  /** Whether the content includes parts that came from somewhere else. */
+  hasOthers?: boolean;
   /** What the content depends on. After an error, it is tried again when any of these change. */
   retryOn: object;
   children: ReactNode;
@@ -30,7 +32,12 @@ export class PluginBoundary extends Component<BoundaryProps, { failed: boolean }
 
   override render() {
     if (this.state.failed) {
-      return <Alert>This part of the plugin “{this.props.plugin}” failed.</Alert>;
+      const { plugin, hasOthers } = this.props;
+      return (
+        <Alert>
+          This part of the plugin “{plugin}”{hasOthers && ", or something inside it,"} failed.
+        </Alert>
+      );
     }
     // Plugins can load their components with `lazy`.
     return <Suspense fallback={<Loading />}>{this.props.children}</Suspense>;
@@ -40,7 +47,7 @@ export class PluginBoundary extends Component<BoundaryProps, { failed: boolean }
 function Contributed({ of, props }: { of: Contribution; props: object }) {
   const Part = of.component;
   return (
-    <PluginBoundary plugin={of.plugin} retryOn={props}>
+    <PluginBoundary plugin={of.plugin} hasOthers={"children" in props} retryOn={props}>
       <Part {...props} />
     </PluginBoundary>
   );
@@ -60,12 +67,15 @@ const Replaced = createContext<readonly string[]>([]);
 
 /**
  * Makes a component that shows `standard`, unless a plugin replaces it. Inside its own replacement it shows
- * `standard`, so a plugin can add to a part or change only some cases. What it gets as `children` comes from
- * outside, so a part of the same kind in there is replaced too.
+ * `standard`, so a plugin can add to a part or change only some cases.
+ *
+ * That includes what it gets as `children`. For a part that can contain others of its kind, set `nests`, and those
+ * are replaced too. The replacement can then no longer look into its `children`, because they are wrapped.
  */
 export function replaceable<Name extends keyof Replaceables>(
   name: Name,
   standard: ComponentType<Replaceables[Name]>,
+  { nests = false } = {},
 ): ComponentType<Replaceables[Name]> {
   const Standard = standard as ComponentType<object>;
   // biome-ignore lint/correctness/noComponentHookFactories: called once for each part, outside components
@@ -75,9 +85,7 @@ export function replaceable<Name extends keyof Replaceables>(
     if (!replacement || replaced.includes(name)) return <Standard {...props} />;
     const { children } = props as { children?: ReactNode };
     const given =
-      children && typeof children !== "function"
-        ? { ...props, children: <Replaced value={replaced}>{children}</Replaced> }
-        : props;
+      nests && children ? { ...props, children: <Replaced value={replaced}>{children}</Replaced> } : props;
     return (
       <Replaced value={[...replaced, name]}>
         <Contributed of={replacement} props={given} />

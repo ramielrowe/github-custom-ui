@@ -13,7 +13,7 @@ import {
 } from "@github-custom-ui/sdk";
 import standard from "@github-custom-ui/standard-pages";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { type ReactNode, useState } from "react";
+import { cloneElement, isValidElement, type ReactNode, useState } from "react";
 import { expect, expectTypeOf, test, vi } from "vitest";
 import { alice, failure, open, page, run } from "./open.tsx";
 
@@ -76,6 +76,43 @@ test("a replaced part is replaced everywhere, also inside another one of its kin
   expect(screen.getAllByRole("group")).toHaveLength(2);
 });
 
+test("a replaced field can reach into what it holds", async () => {
+  show(
+    () => (
+      <Field label="Name">
+        <Input />
+      </Field>
+    ),
+    {
+      "ui.field": ({ label, children }) => (
+        <>
+          <label htmlFor="own-id">{label}</label>
+          {isValidElement<{ id: string }>(children) && cloneElement(children, { id: "own-id" })}
+        </>
+      ),
+    },
+  );
+  expect((await screen.findByLabelText("Name")).tagName).toBe("INPUT");
+});
+
+test("an error inside a replaced part does not only blame the replacement", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const Broken = () => {
+    throw new Error("broken");
+  };
+  show(
+    () => (
+      <Card>
+        <Broken />
+      </Card>
+    ),
+    { "ui.card": ({ children }) => <div>{children}</div> },
+  );
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "This part of the plugin “a”, or something inside it, failed.",
+  );
+});
+
 test("a plugin replaces what shows without a layout or a page", async () => {
   const own = definePlugin({
     id: "a",
@@ -97,7 +134,9 @@ test("a broken replacement of an error message still leaves a message", async ()
   };
   const plugin = definePlugin({ id: "a", replace: { "ui.alert": broken, "ui.loading": broken } });
   open("/", [standard, plugin], { "GET /session": () => failure("internal", 500) });
-  expect((await screen.findByRole("alert")).textContent).toBe("This part of the plugin “a” failed.");
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "This part of the plugin “a”, or something inside it, failed.",
+  );
 });
 
 test("a dialog closes with its button or Escape, and gives the focus back", async () => {

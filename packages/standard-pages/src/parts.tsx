@@ -22,7 +22,7 @@ export const Fact = ({ children }: Props) => (
 
 /** A row of buttons and links. */
 export const Actions = ({ children }: Props) => (
-  <div className="my-3 flex flex-wrap items-center gap-x-4 gap-y-2">{children}</div>
+  <div className="my-3 flex flex-wrap items-center gap-x-4 gap-y-2 [&>[role=alert]]:my-0">{children}</div>
 );
 
 /** A row of fields above a list. */

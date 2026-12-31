@@ -1,8 +1,8 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { build, type Rolldown } from "vite";
-import { expect, test } from "vitest";
+import { build, createServer, type Rolldown, type ViteDevServer } from "vite";
+import { expect, test, vi } from "vitest";
 import { contentSecurityPolicy, customUi, parseConfig } from "../custom-ui.ts";
 
 const shell = resolve(import.meta.dirname, "..");
@@ -49,8 +49,6 @@ test("a plugin's theme and class names count only when it is listed", { timeout:
     buildWith("custom-ui.json"),
     buildWith("examples/own-look/custom-ui.json"),
   ]);
-  // The order of the layers has to be known before anything else is read, or a plugin could change it.
-  expect(standard.css).toMatch(/^[^{]*(@layer properties\{.*\}\s*)?@layer theme\{/s);
   expect(standard.css).toContain("--color-accent");
   expect(standard.css).not.toContain("bg-sidebar");
   expect(standard.code).toContain("GitHub Custom UI");
@@ -59,6 +57,76 @@ test("a plugin's theme and class names count only when it is listed", { timeout:
   expect(own.css).toMatch(/--color-accent:\s*#ffb454/);
   expect(own.css).not.toMatch(/--color-accent:[^;]*0969da/);
   expect(own.code).toContain("Acme Control Room");
+});
+
+test("a plugin's CSS cannot change the order of the layers", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "layers-"));
+  try {
+    writeFileSync(join(folder, "own.css"), "@layer utilities { .own { color: red } }");
+    writeFileSync(join(folder, "index.js"), 'import "./own.css"; export default { id: "own" };');
+    const config = join(folder, "custom-ui.json");
+    writeFileSync(config, JSON.stringify({ plugins: [join(folder, "index.js")], connect: [] }));
+    const { css } = await buildWith(config);
+    expect(css).toContain(".own{");
+    expect(css.indexOf("@layer theme")).toBeGreaterThanOrEqual(0);
+    expect(css.indexOf("@layer theme")).toBeLessThan(css.indexOf("@layer utilities"));
+  } finally {
+    rmSync(folder, { recursive: true });
+  }
+});
+
+test("refuses a plugin in a folder that Tailwind would misunderstand", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "{a,b}-"));
+  try {
+    writeFileSync(join(folder, "index.js"), 'export default { id: "own" };');
+    const config = join(folder, "custom-ui.json");
+    writeFileSync(config, JSON.stringify({ plugins: [join(folder, "index.js")], connect: [] }));
+    await expect(buildWith(config)).rejects.toThrow("must not contain");
+  } finally {
+    rmSync(folder, { recursive: true });
+  }
+});
+
+test("the development server knows the styles of an installed plugin, and a theme that is added later", {
+  timeout: 60_000,
+}, async () => {
+  // Inside the project, so that the plugin is found by its name.
+  const plugin = join(shell, "node_modules/test-look");
+  const folder = mkdtempSync(join(tmpdir(), "development-"));
+  mkdirSync(plugin, { recursive: true });
+  let server: ViteDevServer | undefined;
+  try {
+    writeFileSync(
+      join(plugin, "package.json"),
+      JSON.stringify({ name: "test-look", main: "index.js", type: "module" }),
+    );
+    writeFileSync(join(plugin, "index.js"), 'export default { id: "test-look", uses: "mt-[123px]" };');
+    // Vite does not watch installed plugins, but it does watch this one.
+    writeFileSync(join(folder, "index.js"), 'export default { id: "own" };');
+    const config = join(folder, "custom-ui.json");
+    writeFileSync(config, JSON.stringify({ plugins: ["test-look", join(folder, "index.js")], connect: [] }));
+    vi.stubEnv("CUSTOM_UI_CONFIG", config);
+    server = await createServer({
+      root: shell,
+      // The real one, because a restart reads it again.
+      configFile: join(shell, "vite.config.ts"),
+      logLevel: "error",
+      cacheDir: join(folder, "cache"),
+      server: { port: 0 },
+    });
+    await server.listen();
+    // So that the server has made its own copy of the plugin.
+    await server.environments.client.depsOptimizer?.scanProcessing;
+    const styles = async () => (await server?.transformRequest("/src/shell.css"))?.code ?? "";
+    expect(await styles()).toContain("123px");
+    writeFileSync(join(folder, "theme.css"), "@theme { --color-brand: #123456; }");
+    await vi.waitFor(async () => expect(await styles()).toContain("--color-brand"), 10_000);
+  } finally {
+    await server?.close();
+    vi.unstubAllEnvs();
+    rmSync(plugin, { recursive: true });
+    rmSync(folder, { recursive: true });
+  }
 });
 
 test("finds the class names and the theme of an installed plugin", async () => {

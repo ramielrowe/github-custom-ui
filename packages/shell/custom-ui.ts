@@ -1,10 +1,10 @@
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, join, relative, sep } from "node:path";
+import { dirname, join, relative } from "node:path";
 import tailwindcss from "@tailwindcss/vite";
-import type { Plugin } from "vite";
+import { createIdResolver, normalizePath, type Plugin, type ViteDevServer } from "vite";
 
 const VIRTUAL = "virtual:custom-ui-plugins";
-const STYLES = join(import.meta.dirname, "src/shell.css");
+const STYLES = normalizePath(join(import.meta.dirname, "src/shell.css"));
 /** Only in development, where Vite adds its own inline scripts and styles. */
 const NONCE = "development";
 /** Where avatars come from in the development stack. */
@@ -53,9 +53,11 @@ function packageFolder(file: string): string {
 }
 
 /** Lets Tailwind find the class names in these packages, and read the `theme.css` of each plugin. */
-export function stylesFor(sdk: string, plugins: readonly string[]): string {
+function stylesFor(sdk: string, plugins: readonly string[]): string {
   const path = (...parts: string[]) => {
-    const file = relative(dirname(STYLES), join(...parts)).replaceAll(sep, "/");
+    const file = normalizePath(relative(dirname(STYLES), join(...parts)));
+    // Tailwind would read these as patterns, and silently find nothing.
+    if (/[*?{}"]/.test(file)) throw new Error(`The path "${file}" must not contain any of * ? { } "`);
     return JSON.stringify(file.startsWith(".") ? file : `./${file}`);
   };
   const themes = plugins.filter((folder) => existsSync(join(folder, "theme.css")));
@@ -99,6 +101,9 @@ export function customUi(configFile: string): Plugin[] {
 function plugins(configFile: string): Plugin {
   const read = () => parseConfig(readFileSync(configFile, "utf8"));
   let development = false;
+  let server: ViteDevServer | undefined;
+  /** Where the plugins can have a `theme.css`. */
+  let themes: string[] = [];
   return {
     name: "custom-ui",
     enforce: "pre",
@@ -121,7 +126,18 @@ function plugins(configFile: string): Plugin {
         },
         // No test covers this. Otherwise the development server puts a copy of the SDK into each installed plugin.
         optimizeDeps: { exclude: ["@github-custom-ui/sdk"] },
+        // The policy blocks fonts that are part of a CSS file.
+        build: { assetsInlineLimit: (file) => (/\.(woff2?|ttf|otf)$/.test(file) ? false : undefined) },
       };
+    },
+    configureServer(started) {
+      server = started;
+      // Tailwind keeps the list of plugins and themes that it started with.
+      const restart = () => void started.restart();
+      const config = normalizePath(configFile);
+      started.watcher.add(config);
+      started.watcher.on("change", (file) => normalizePath(file) === config && restart());
+      started.watcher.on("add", (file) => themes.includes(normalizePath(file)) && restart());
     },
     resolveId: (id) => (id === VIRTUAL ? `\0${VIRTUAL}` : undefined),
     load(id) {
@@ -135,12 +151,16 @@ export const title = ${JSON.stringify(title)};`;
     async transform(code, id) {
       if (id.split("?")[0] !== STYLES) return;
       this.addWatchFile(configFile);
+      const resolve = createIdResolver(this.environment.config);
       const folderOf = async (name: string) => {
-        const found = await this.resolve(name, id);
+        // `this.resolve` would give the development server's own copy of an installed plugin.
+        const found = await resolve(this.environment, name, id);
         if (!found) throw new Error(`custom-ui.json lists "${name}", which is not installed`);
-        return packageFolder(found.id);
+        return packageFolder(found);
       };
       const folders = await Promise.all(read().plugins.map(folderOf));
+      themes = folders.map((folder) => normalizePath(join(folder, "theme.css")));
+      server?.watcher.add(themes);
       return `${code}\n${stylesFor(await folderOf("@github-custom-ui/sdk"), folders)}`;
     },
     transformIndexHtml: () => [

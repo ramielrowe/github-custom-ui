@@ -5,12 +5,16 @@ import { classNames } from "./class-names.ts";
 export type CardProps = ComponentProps<"section">;
 
 /** A box around things that belong together. A heading can be its first child. */
-export const Card = replaceable("ui.card", ({ className, ...section }) => (
-  <section
-    {...section}
-    className={classNames("rounded-box border p-4 [&>:last-child]:mb-0 [&>h2]:mt-0", className)}
-  />
-));
+export const Card = replaceable(
+  "ui.card",
+  ({ className, ...section }) => (
+    <section
+      {...section}
+      className={classNames("rounded-box border p-4 [&>:last-child]:mb-0 [&>h2]:mt-0", className)}
+    />
+  ),
+  { nests: true },
+);
 
 export interface TableProps {
   /** The headings. */
