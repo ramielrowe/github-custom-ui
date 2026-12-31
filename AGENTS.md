@@ -15,6 +15,7 @@ someone who sub-vocalizes as they read.
 - `shop-*` show the plugin of `ramielrowe-test-org/custom-ui-test`, with the data of its real runs. Where artifacts cannot be
   downloaded, rebuild the test reports from its `shared/catalog.json`, with the results of those runs. `own-look` shows the sample
   of that name, `release-board` and `live-data` show the sample `release-board`, and the others show the default config.
+- The README has only light screenshots.
 - Wait until everything on the page has loaded, such as the test counts in `shop-*`.
 - This repo is public. Show only data from the simulator or from public repos, and no photos of people. The avatars in `shop-*` are
   replaced with a letter for that.
