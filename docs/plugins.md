@@ -132,6 +132,28 @@ Keep these limits in mind:
 Artifacts hold whatever ran in the workflow. In a public repo, that can be code from a stranger's pull request.
 So check the data, and don't let it decide about something important, such as a deployment.
 
+## Show data while a job runs
+
+An artifact is there only after the job has uploaded it. For values that change during the job, such as test counts or
+progress, jobs can publish live data. [Show live data from jobs](live-data.md) explains the setup in the workflow.
+`useLiveData` reads it, and updates by itself:
+
+```tsx
+const tests = useLiveData(run, { name: "tests", parse: toResults });
+const passed = tests.data?.reduce((sum, { value }) => sum + value.passed, 0);
+```
+
+- **`tests.data`** has one item for each job that published something as `tests`, with its `jobId`, `value` and
+  `updatedAt`. It is empty when there is nothing.
+- **`run`** decides which attempt you get. Slots such as `run.main` pass the attempt that the page shows.
+- **`parse`** works as in `useRunData`. When it throws for one job, `tests.error` says why, and `tests.data` has the
+  values of the others.
+- **The last value stays** when a job fails or someone cancels it, and an update can get lost. So the value can be out of
+  date. Look at `run.state` before you say that something is still going on.
+
+Any script in the job can publish anything, so treat these values like the ones from artifacts. They disappear after a
+day or earlier. Put final results into an artifact, as the sample plugin does.
+
 ## Use data from your own service
 
 `useLoad` and `useChange` do the same for data that is not from GitHub. The operator has to allow the

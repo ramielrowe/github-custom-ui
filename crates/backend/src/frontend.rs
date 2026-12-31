@@ -20,7 +20,7 @@ use tower::ServiceExt;
 use tower_http::services::{ServeDir, ServeFile};
 
 /// The backend's own addresses. Under these, a wrong address is an error and not a page.
-const BACKEND: [&str; 4] = ["api", "auth", "health", "webhooks"];
+const BACKEND: [&str; 6] = ["api", "auth", "deploy-check", "health", "live-data", "webhooks"];
 
 const HEADERS: [(HeaderName, &str); 4] = [
     // Neither a proxy nor the browser may keep a copy that outlives the session.

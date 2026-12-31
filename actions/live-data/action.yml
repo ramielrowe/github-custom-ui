@@ -1,0 +1,27 @@
+# Lets the scripts of a job publish values while it runs, for the pages of GitHub Custom UI.
+# See docs/live-data.md.
+name: Live data
+description: Adds the command live-data, which shows values in GitHub Custom UI while the job runs
+
+inputs:
+  url:
+    description: The public address of your GitHub Custom UI
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Get ready for live data
+      shell: bash
+      env:
+        LIVE_DATA_URL: ${{ inputs.url }}
+      run: |
+        set -euo pipefail
+        # Not in the workspace, because a later checkout can empty that.
+        folder=$RUNNER_TEMP/live-data
+        mkdir -p "$folder"
+        chmod 700 "$folder"
+        cp "$GITHUB_ACTION_PATH/live-data" "$folder/live-data"
+        chmod +x "$folder/live-data"
+        echo "$folder" >> "$GITHUB_PATH"
+        "$folder/live-data" connect "$LIVE_DATA_URL"

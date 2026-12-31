@@ -3,8 +3,8 @@
 use anyhow::Context;
 use chrono::{TimeDelta, Utc};
 use github_simulator::{RepoInput, Role, Simulator, Status, Step, Urls};
-use serde_json::json;
-use std::{env, fs, time::Duration};
+use serde_json::{Value, json};
+use std::{collections::HashMap, env, fs, time::Duration};
 use tokio::net::TcpListener;
 
 const CI: &str = "name: CI
@@ -91,10 +91,25 @@ async fn main() -> anyhow::Result<()> {
     // Runs that people start should get somewhere. The jobs can ask this backend for their approval.
     let backend = env::var("BACKEND_URL").ok().filter(|url| !url.is_empty());
     let client = reqwest::Client::builder().timeout(Duration::from_secs(5)).build()?;
+    let mut passed = HashMap::new();
     let mut ticks = tokio::time::interval(Duration::from_secs(2));
     loop {
         ticks.tick().await;
         for run in github.active_runs() {
+            if let (Some(job), Some(backend)) = (find_tests(&github, run), &backend) {
+                // The tests take a few ticks, and tell how far they are.
+                let passed = passed.entry(job).or_insert(0);
+                *passed += 6;
+                if *passed <= 42 {
+                    let results = json!({ "passed": passed, "failed": 0 });
+                    if let Err(error) = publish(&github, &client, backend, job, &results).await {
+                        tracing::warn!(%error, "the backend did not take live data");
+                    }
+                    continue;
+                }
+                let summary = json!({ "passed": 42, "failed": 0 }).to_string();
+                github.add_artifact(run, "test-results", &[("summary.json", &*summary)]);
+            }
             match (find_check(&github, run), &backend) {
                 (Some(job), Some(backend)) => {
                     let token = github.oidc_token(job, backend);
@@ -119,13 +134,42 @@ async fn main() -> anyhow::Result<()> {
     }
 }
 
+/// Does what the command `live-data` does in a real job.
+async fn publish(
+    github: &Simulator,
+    client: &reqwest::Client,
+    backend: &str,
+    job: u64,
+    results: &Value,
+) -> reqwest::Result<()> {
+    let token = github.oidc_token(job, &format!("{backend}/live-data"));
+    let answer = client.post(format!("{backend}/live-data/pass")).bearer_auth(token);
+    let answer: Value = answer.send().await?.error_for_status()?.json().await?;
+    let update = client.post(format!("{backend}/live-data"));
+    let update = update.bearer_auth(answer["pass"].as_str().unwrap_or_default());
+    update.json(&json!({ "tests": results })).send().await?.error_for_status().map(drop)
+}
+
+fn find_tests(github: &Simulator, run: u64) -> Option<u64> {
+    find_step(github, run, "npm test")
+}
+
 /// The job of a run that is at the step which checks the approval.
 fn find_check(github: &Simulator, run: u64) -> Option<u64> {
+    find_step(github, run, "check-approval")
+}
+
+/// The job of a run whose current step has this in its name.
+fn find_step(github: &Simulator, run: u64, name: &str) -> Option<u64> {
     let is_active = |step: &&Step| step.status == Status::InProgress;
     let run = github.run(run);
+    // This one only has to end.
+    if run.latest().cancelling {
+        return None;
+    }
     let mut jobs = run.latest().jobs.iter();
-    let is_checking = |step: &Step| step.name.contains("check-approval");
-    jobs.find(|job| job.steps.iter().find(is_active).is_some_and(is_checking)).map(|job| job.id)
+    let is_wanted = |step: &Step| step.name.contains(name);
+    jobs.find(|job| job.steps.iter().find(is_active).is_some_and(is_wanted)).map(|job| job.id)
 }
 
 fn add_example(github: &Simulator) {

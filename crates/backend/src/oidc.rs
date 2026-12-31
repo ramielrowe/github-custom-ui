@@ -35,6 +35,8 @@ pub struct Claims {
     pub run_id: String,
     pub run_attempt: String,
     pub environment: Option<String>,
+    /// The ID of the job, which GitHub also calls a check run.
+    pub check_run_id: Option<String>,
 }
 
 #[derive(Default)]
@@ -91,16 +93,29 @@ fn refused() -> ApiError {
     ApiError::new(ErrorCode::NotSignedIn, "The token is not a valid one from GitHub Actions")
 }
 
+/// What a job can use its token for. A token for one purpose is refused for the others.
+#[derive(Clone, Copy)]
+pub enum Purpose {
+    DeployCheck,
+    LiveData,
+}
+
 /// The addresses under which jobs can reach this deployment. A token has to be meant for one of them.
-fn audiences(settings: &Settings) -> Vec<String> {
+fn audiences(settings: &Settings, purpose: Purpose) -> Vec<String> {
+    let path = match purpose {
+        Purpose::DeployCheck => "",
+        Purpose::LiveData => "/live-data",
+    };
     let addresses = [Some(&settings.public_url), settings.webhook_url.as_ref()];
-    addresses.into_iter().flatten().map(|url| url.origin().ascii_serialization()).collect()
+    let origins = addresses.into_iter().flatten().map(|url| url.origin().ascii_serialization());
+    origins.map(|origin| origin + path).collect()
 }
 
 pub async fn verify(
     keys: &SigningKeys,
     github: &GitHub,
     settings: &Settings,
+    purpose: Purpose,
     token: &str,
 ) -> ApiResult<Claims> {
     let header = jsonwebtoken::decode_header(token).map_err(|_| refused())?;
@@ -110,7 +125,7 @@ pub async fn verify(
     let mut validation = Validation::new(Algorithm::RS256);
     validation.set_required_spec_claims(&["exp", "iss", "aud"]);
     validation.set_issuer(&[&github.urls.oidc]);
-    validation.set_audience(&audiences(settings));
+    validation.set_audience(&audiences(settings, purpose));
     validation.validate_nbf = true;
     validation.leeway = 30;
     let token = jsonwebtoken::decode(token, &key, &validation);

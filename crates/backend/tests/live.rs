@@ -63,6 +63,7 @@ fn backend(database: &Database, github: &Url, webhook_url: &str) -> AppState {
         team: None,
         encryption_key: [1; 32],
         github: GitHubUrls::simulated(github, github),
+        redis: None,
         frontend: None,
         disabled_actions: Vec::new(),
     };

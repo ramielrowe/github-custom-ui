@@ -29,6 +29,8 @@ pub struct Settings {
     pub team: Option<Name>,
     pub encryption_key: [u8; 32],
     pub github: GitHubUrls,
+    /// Keeps the live data of jobs, or none if the backend does that itself.
+    pub redis: Option<redis::Client>,
     /// The built frontend, or none if something else serves it, like in development.
     pub frontend: Option<Frontend>,
     /// Nobody can do these here, whatever GitHub allows them.
@@ -103,6 +105,11 @@ impl Settings {
                 }
                 None => GitHubUrls::default(),
             },
+            // The cause is left out, because it can repeat the password.
+            redis: get("REDIS_URL")
+                .map(|url| redis::Client::open(url.trim()).ok())
+                .map(|client| client.context("REDIS_URL is not the address of a Redis server"))
+                .transpose()?,
             frontend: get("FRONTEND_DIR")
                 .map(|folder| Frontend::open(Path::new(&folder)))
                 .transpose()?,
@@ -167,6 +174,11 @@ mod tests {
             ),
             ("GITHUB_TEAM", "hunter/2", "GITHUB_TEAM is not the short name of a team"),
             ("GITHUB_ORG", "hunter/2", "GITHUB_ORG is not the name of an organization"),
+            (
+                "REDIS_URL",
+                "http://user:hunter2@cache",
+                "REDIS_URL is not the address of a Redis server",
+            ),
             ("FRONTEND_DIR", "/hunter2", "FRONTEND_DIR has no index.html"),
             (
                 "DISABLED_ACTIONS",

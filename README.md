@@ -66,8 +66,8 @@ docker compose -f compose.yaml -f compose.github.yaml down --volumes
 ### Webhook tunnel
 
 The override also starts a Cloudflare quick tunnel, so that GitHub can deliver webhooks to your machine. It
-needs no Cloudflare account. It exposes only two endpoints: the one for webhooks, and the one where deploy jobs
-check their [approval](#deployment-approvals). The backend verifies the signature of every webhook and every job
+needs no Cloudflare account. It exposes only the endpoints for webhooks, for the [approval](#deployment-approvals)
+of deploy jobs, and for [live data](#live-data) from jobs. The backend verifies the signature of every webhook and every job
 token. The hostname changes on each start, and the backend updates the app's webhook URL to match.
 
 If the tunnel is not up within a minute, the backend logs a warning and starts without it. What to do next
@@ -154,9 +154,9 @@ The container listens for plain HTTP on `127.0.0.1:4000`. Put a reverse proxy in
 for `PUBLIC_URL`. Use HTTP/2, because every visible tab keeps one connection open for live updates. The proxy
 should not buffer or time out these responses. They carry a keep-alive every 15 seconds.
 
-GitHub and your runners only need `/webhooks/github` and `/deploy-check`. If the app is on a private network,
-expose these two paths on another hostname. Then set `WEBHOOK_URL` to the full URL, such as
-`https://hooks.example.com/webhooks/github`. Deploy jobs use `https://hooks.example.com` for the approval step.
+GitHub needs `/webhooks/github`. Your runners need `/deploy-check` for approvals, and `/live-data` and
+`/live-data/pass` for live data. If the app is on a private network, expose these paths on another hostname. Then set `WEBHOOK_URL` to the full URL, such as
+`https://hooks.example.com/webhooks/github`. Jobs use `https://hooks.example.com` for the approval step and for live data.
 
 To try the image on your own machine without a proxy, set `PUBLIC_URL=http://localhost:4000`. GitHub cannot reach
 it then, so there are no live updates, and approvals do not work. Before you move to a public address,
@@ -221,6 +221,7 @@ development.
 | `WEBHOOK_URL`      | no       | The full URL where GitHub delivers webhooks. With an HTTPS `PUBLIC_URL`, it defaults to `/webhooks/github` on that origin.                                                                                                          |
 | `FRONTEND_DIR`     | no       | The built frontend, which `npm run build` writes to `packages/shell/dist`. The image sets it. Without it, the backend serves no frontend. The Compose stack leaves it out, because Vite serves the frontend there.                  |
 | `DISABLED_ACTIONS` | no       | A comma-separated list of actions to turn off for everyone: `run.cancel`, `run.rerun`, `workflow.dispatch`, `workflow.enable`, `workflow.disable`, `approval.request`, `approval.approve`, `approval.reject` and `approval.cancel`. |
+| `REDIS_URL`        | no       | A Redis server for [live data](#live-data) from jobs, such as `redis://cache:6379`. You need it for live data with PostgreSQL.                                                                                                      |
 | `PORT`             | no       | The port to listen on. The default is 4000.                                                                                                                                                                                         |
 
 If you change `PUBLIC_URL` after the setup, also update the homepage, callback and setup URLs in the GitHub
@@ -310,6 +311,31 @@ Runners have to be able to reach `/deploy-check` on the origin of `PUBLIC_URL` o
 is down, protected deployments stop. [Approve deployments](docs/approvals.md) covers the setup of a repo, the
 GitHub settings that approvals rely on, and the emergency procedure.
 
+### Live data
+
+Workflow jobs can publish small JSON values while they run, such as test counts, and plugins show them.
+[Show live data from jobs](docs/live-data.md) explains how.
+
+Each job identifies itself with a token from GitHub, so there is no secret to set up. Only repos of your
+organization can publish, and only people who can see the repo can read. The values are kept for 24 hours after the
+last update:
+
+- **With SQLite**, they are in memory. A restart clears them.
+- **With `REDIS_URL`**, they are in Redis, unencrypted. Use a `rediss://` URL if the connection leaves your network. The
+  backend also starts and works while Redis is down, only without live data.
+- **With PostgreSQL and no `REDIS_URL`**, live data is off. Several copies of the backend can run there, and they need a
+  shared place for it.
+
+To add Redis to the setup in `deploy`, add [`compose.redis.yaml`](deploy/compose.redis.yaml) to `COMPOSE_FILE` in
+`deploy/.env`. For PostgreSQL in a container, that is:
+
+```sh
+COMPOSE_FILE=compose.yaml:compose.postgres.yaml:compose.redis.yaml
+```
+
+For a Redis server that you already have, set only `REDIS_URL`. Give it a memory limit and the eviction policy
+`volatile-lru`, which removes only keys that expire. If other applications keep such keys there, use a separate server.
+
 ### Audit log
 
 Every change that someone makes through the app is recorded in the `audit_log` table, with the person, the
@@ -372,6 +398,7 @@ The frontend is TypeScript and React. The backend is Rust.
 - `packages/standard-pages`: the built-in pages, which are a plugin too
 - `packages/sdk`: the plugin SDK, with the shared components and the theme
 - `actions/check-approval`: the step that verifies an approval in a deploy job
+- `actions/live-data`: the step that lets a job publish live data
 - `examples`: the sample plugins
 - `crates/backend`: the API, sign-in, approvals and webhook handling
 - `crates/github-simulator`: the GitHub simulator for development and tests
@@ -379,11 +406,11 @@ The frontend is TypeScript and React. The backend is Rust.
 ## Development
 
 Install the Node.js and Rust versions from `.node-version` and `rust-toolchain.toml`. Then install the
-packages, start PostgreSQL for the tests and run all checks:
+packages, start PostgreSQL and Redis for the tests and run all checks:
 
 ```sh
 npm ci
-docker compose up --detach test-database
+docker compose up --detach test-database test-redis
 npm run check
 ```
 

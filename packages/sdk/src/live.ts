@@ -8,6 +8,8 @@ import { affects, refresh } from "./keys.ts";
 const GATHER = 500;
 /** The pause for each request that was sent. It keeps a busy repo from using up the person's hourly limit. */
 const PAUSE = 3_000;
+/** The same for the live data of jobs, which hardly uses that limit. */
+const LIVE_PAUSE = 500;
 /** How long to wait for the answers. */
 const PATIENCE = 30_000;
 /** The backend sends something every 15 seconds. After this long without anything, the connection is dead. */
@@ -37,7 +39,7 @@ function limitedFor(queries: QueryClient): number {
 }
 
 /** Loads again what the signals are about, but not for each signal on its own. */
-function gather(queries: QueryClient) {
+function gather(queries: QueryClient, wait: number, pause: number) {
   const waiting = new Map<string, ChangeSignal>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stopped = false;
@@ -55,7 +57,7 @@ function gather(queries: QueryClient) {
     const tooLong = new AbortController();
     await Promise.race([refresh(queries, changes), sleep(PATIENCE, tooLong.signal)]);
     tooLong.abort();
-    if (!stopped) timer = setTimeout(rest, PAUSE * requests);
+    if (!stopped) timer = setTimeout(rest, pause * requests);
   };
   const rest = () => {
     timer = undefined;
@@ -65,7 +67,7 @@ function gather(queries: QueryClient) {
   return {
     add(change: ChangeSignal) {
       waiting.set(JSON.stringify(change), change);
-      if (timer === undefined) schedule(GATHER);
+      if (timer === undefined) schedule(wait);
     },
     stop() {
       stopped = true;
@@ -115,8 +117,14 @@ interface Options {
 }
 
 async function stayConnected({ api, queries, onError }: Options, stopped: AbortSignal) {
-  const changes = gather(queries);
-  stopped.addEventListener("abort", changes.stop);
+  const changes = gather(queries, GATHER, PAUSE);
+  // On its own, so that it neither waits for slow lists nor holds them up. The backend already gathers it.
+  const liveData = gather(queries, 0, LIVE_PAUSE);
+  const onChange = (change: ChangeSignal) => (change.type === "live_data" ? liveData : changes).add(change);
+  stopped.addEventListener("abort", () => {
+    changes.stop();
+    liveData.stop();
+  });
   let failures = 0;
   while (!stopped.aborted) {
     const started = Date.now();
@@ -135,7 +143,7 @@ async function stayConnected({ api, queries, onError }: Options, stopped: AbortS
       // Nobody told us what changed before. Requests that are on their way are new enough.
       if (limitedFor(queries) > 0) changes.add(everything);
       else void queries.invalidateQueries({ predicate: affects([everything]) }, { cancelRefetch: false });
-      if (stream) await read(stream, onAlive, changes.add);
+      if (stream) await read(stream, onAlive, onChange);
     } catch (error) {
       if (!stopped.aborted) onError(error);
     } finally {

@@ -1,7 +1,7 @@
 # Lets the development stack use the real GitHub. The README says how.
 #
-# GitHub sends webhooks only to a public address, and deploy jobs ask there for their approval. So a tunnel
-# from Cloudflare leads to `webhooks`, which passes on nothing but these two. The address is another one after each start of the tunnel. The backend
+# GitHub sends webhooks only to a public address, and jobs ask there for their approval and send live
+# data. So a tunnel from Cloudflare leads to `webhooks`, which passes on nothing but these. The address is another one after each start of the tunnel. The backend
 # finds it out when it starts, and tells GitHub.
 
 services:
@@ -47,7 +47,7 @@ configs:
       :8080 {
         @public {
           method POST
-          path /webhooks/github /deploy-check
+          path /webhooks/github /deploy-check /live-data /live-data/pass
         }
         handle @public {
           reverse_proxy backend:4000
@@ -65,7 +65,7 @@ configs:
         if [[ $$(ask /ready 2>&1) == "HTTP/1.0 200"* && $$(ask /quicktunnel) =~ \"hostname\":\"([a-z0-9.-]+)\" ]]; then
           export WEBHOOK_URL="https://$${BASH_REMATCH[1]}/webhooks/github"
           echo "GitHub can send webhooks to $$WEBHOOK_URL"
-          echo "Deploy jobs can check their approval at https://$${BASH_REMATCH[1]}"
+          echo "Jobs can check their approval and publish live data at https://$${BASH_REMATCH[1]}"
           exec "$$@"
         fi
         sleep 1

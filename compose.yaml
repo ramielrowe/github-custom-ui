@@ -68,7 +68,7 @@ services:
     command: cargo run --locked -p github-simulator
     environment:
       INTERNAL_URL: http://github:4010
-      # Deploy jobs ask here whether they were approved.
+      # Jobs ask here for their approval, and send live data here.
       BACKEND_URL: http://backend:4000
       # The backend's database remembers its app, so the simulated GitHub has to as well. Both are on one
       # volume, so that they are deleted together.
@@ -77,7 +77,7 @@ services:
       <<: *cargo
     ports: ["127.0.0.1:4010:4010"]
 
-  # Only for the tests, which run on PostgreSQL and SQLite. The app here uses SQLite.
+  # Only for the tests. The app here uses SQLite and no Redis.
   test-database:
     image: postgres:18
     profiles: [tests]
@@ -89,6 +89,12 @@ services:
       test: pg_isready -U postgres
       interval: 2s
       retries: 30
+
+  test-redis:
+    image: redis:8-alpine
+    profiles: [tests]
+    command: redis-server --save ""
+    ports: ["127.0.0.1:6379:6379"]
 
 volumes:
   cargo:

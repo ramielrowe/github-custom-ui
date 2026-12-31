@@ -39,6 +39,7 @@ pub fn settings(github: GitHubUrls, disabled_actions: Vec<ActionName>) -> Settin
         team: None,
         encryption_key: [1; 32],
         github,
+        redis: None,
         frontend: None,
         disabled_actions,
     }

@@ -12,6 +12,7 @@ export const keys = {
   run: (repo: RepoRef, runId: number) => ["run", fullName(repo), runId],
   log: (repo: RepoRef, jobId: number) => ["log", fullName(repo), jobId],
   artifact: (repo: RepoRef, artifactId: number | undefined) => ["artifact", fullName(repo), artifactId],
+  liveData: (repo: RepoRef, runId: number) => ["live-data", fullName(repo), runId],
   workflows: (repo: RepoRef) => ["workflows", fullName(repo)],
   environments: (repo: RepoRef) => ["environments", fullName(repo)],
   deployments: (repo: RepoRef) => ["deployments", fullName(repo)],
@@ -34,6 +35,8 @@ function affected(change: ChangeSignal): QueryKey[] {
         keys.run(change.repo, change.runId),
         keys.log(change.repo, change.jobId),
       ];
+    case "live_data":
+      return [keys.liveData(change.repo, change.runId)];
     case "deployment":
       return [keys.deployments(change.repo), keys.environments(change.repo)];
     case "approval":

@@ -19,6 +19,7 @@ import {
   Table,
   useDeployments,
   useFilters,
+  useLiveData,
   useRepos,
   useRerun,
   useRunData,
@@ -124,6 +125,23 @@ function toResults(data: unknown): Results {
   return { passed, failed };
 }
 
+/** Shows the tests while they run, before there is an artifact. Each job counts its own. */
+function RunningTests({ run }: { run: Run }) {
+  const live = useLiveData(run, { name: "tests", parse: toResults });
+  if (!live.data?.length) return null;
+  const sum = (count: (results: Results) => number) =>
+    live.data?.reduce((total, { value }) => total + count(value), 0);
+  return (
+    <section>
+      <h2>Test results</h2>
+      <p>
+        {run.state !== "completed" && "So far: "}
+        {sum(({ passed }) => passed)} passed, {sum(({ failed }) => failed)} failed
+      </p>
+    </section>
+  );
+}
+
 /** Shows what the workflow uploaded as an artifact, on the standard page of a run. */
 function TestResults({ run }: { run: Run }) {
   const results = useRunData(run.repo, run.id, {
@@ -132,7 +150,8 @@ function TestResults({ run }: { run: Run }) {
     parse: toResults,
   });
   // Most runs have no test results.
-  if (results.data === null || results.isLoading) return null;
+  if (results.data === null) return <RunningTests run={run} />;
+  if (results.isLoading) return null;
   return (
     <section>
       <h2>Test results</h2>

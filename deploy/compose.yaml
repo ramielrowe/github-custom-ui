@@ -20,6 +20,7 @@ services:
       GITHUB_TEAM: ${GITHUB_TEAM:-}
       WEBHOOK_URL: ${WEBHOOK_URL:-}
       DISABLED_ACTIONS: ${DISABLED_ACTIONS:-}
+      REDIS_URL: ${REDIS_URL:-}
     volumes: ["data:/data"]
     init: true
     restart: unless-stopped

@@ -1,3 +1,4 @@
-# The `test-database` from `compose.yaml`, for running the backend and its tests outside a container.
+# The services `test-database` and `test-redis` from `compose.yaml`, for running the backend and its tests outside a container.
 [env]
 DATABASE_URL = { value = "postgres://postgres:dev@127.0.0.1/postgres", force = false }
+TEST_REDIS_URL = { value = "redis://127.0.0.1:6379", force = false }
