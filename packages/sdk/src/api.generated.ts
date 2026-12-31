@@ -643,6 +643,11 @@ export interface components {
             environmentUrl: components["schemas"]["Link"] | null;
             /** Format: int64 */
             id: number;
+            /**
+             * @description What the workflow that made the deployment wrote about it, in any form. Null when it wrote
+             *     nothing. Only people and workflows that can write deployments can set it.
+             */
+            payload: unknown;
             ref: string;
             repo: components["schemas"]["RepoRef"];
             /**
@@ -652,6 +657,11 @@ export interface components {
             runId: number | null;
             sha: components["schemas"]["Sha"];
             state: components["schemas"]["DeploymentState"];
+            /**
+             * @description What the deployment does, such as `deploy:frontend`. GitHub's own deployments of jobs have
+             *     `deploy`.
+             */
+            task: string;
             /** Format: date-time */
             updatedAt: string;
         };

@@ -303,6 +303,8 @@ pub struct Deployment {
     pub environment: String,
     pub branch: String,
     pub sha: String,
+    pub task: String,
+    pub payload: Value,
     pub creator: User,
     pub created_at: DateTime<Utc>,
     /// Oldest first.

@@ -1,17 +1,69 @@
 /**
  * Builds the frontend with the plugins of another repo, which is in this folder. Only for the builder image.
+ * With `--check-types`, it checks the types of the plugins that are in the repo, and builds nothing.
  * Plugins are the repo's own package, its workspaces, or packages that it installs.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { parseArgs } from "node:util";
 import { parseConfig } from "./custom-ui.ts";
 
-const [repo = "/ui", output = "/srv/frontend"] = process.argv.slice(2).map((path) => resolve(path));
+const { values, positionals } = parseArgs({
+  allowPositionals: true,
+  options: { "check-types": { type: "boolean", default: false } },
+});
+const [repo = "/ui", output = "/srv/frontend"] = positionals.map((path) => resolve(path));
 const app = resolve(import.meta.dirname, "../..");
 
 const run = (folder: string, command: string, ...options: string[]) =>
   execFileSync(command, options, { cwd: folder, stdio: "inherit" });
+
+/** Checks what the plugins import, starting with the file that each one exports. */
+function checkTypes(plugins: readonly string[]) {
+  // Installed packages are not the repo's to fix.
+  const own = plugins.filter(
+    (name) =>
+      !realpathSync(join(app, "node_modules", name))
+        .split(/[\\/]/)
+        .includes("node_modules"),
+  );
+  const folder = mkdtempSync(join(app, "check-types-"));
+  try {
+    const config = {
+      extends: join(app, "tsconfig.base.json"),
+      compilerOptions: {
+        jsx: "react-jsx",
+        types: ["vite/client"],
+        // The repo does not have these. It has to use the copies that the build uses.
+        paths: {
+          "@github-custom-ui/sdk": [join(app, "packages/sdk/src/index.ts")],
+          "@github-custom-ui/sdk/preview": [join(app, "packages/sdk/src/preview.ts")],
+          react: [join(app, "node_modules/@types/react")],
+          "react/*": [join(app, "node_modules/@types/react/*")],
+        },
+      },
+      files: ["plugins.ts"],
+    };
+    writeFileSync(join(folder, "tsconfig.json"), JSON.stringify(config));
+    writeFileSync(
+      join(folder, "plugins.ts"),
+      own.map((name) => `import ${JSON.stringify(name)};\n`).join("") || "export {};\n",
+    );
+    run(app, "npx", "tsc", "-p", folder);
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+}
 
 function build() {
   const config = resolve(repo, process.env.CUSTOM_UI_CONFIG ?? "custom-ui.json");
@@ -38,6 +90,7 @@ function build() {
     }
   }
 
+  if (values["check-types"]) return checkTypes(plugins);
   process.env.CUSTOM_UI_CONFIG = config;
   run(join(app, "packages/shell"), "npx", "vite", "build", "--outDir", output, "--emptyOutDir");
 }

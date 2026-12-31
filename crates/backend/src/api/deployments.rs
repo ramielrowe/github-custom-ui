@@ -18,6 +18,7 @@ use axum::Json;
 use chrono::{DateTime, Utc};
 use futures_util::future::try_join_all;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use utoipa::{IntoParams, ToSchema};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ToSchema)]
@@ -42,6 +43,12 @@ pub struct Deployment {
     pub r#ref: String,
     pub sha: Sha,
     pub description: Option<String>,
+    /// What the deployment does, such as `deploy:frontend`. GitHub's own deployments of jobs have
+    /// `deploy`.
+    pub task: String,
+    /// What the workflow that made the deployment wrote about it, in any form. Null when it wrote
+    /// nothing. Only people and workflows that can write deployments can set it.
+    pub payload: Value,
     pub state: DeploymentState,
     pub created_by: Option<Person>,
     pub created_at: DateTime<Utc>,
@@ -82,6 +89,10 @@ struct GitHubDeployment {
     r#ref: String,
     sha: Sha,
     description: Option<String>,
+    #[serde(default)]
+    task: String,
+    #[serde(default)]
+    payload: Value,
     creator: Option<Account>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
@@ -126,6 +137,19 @@ impl Status {
     }
 }
 
+/// GitHub gives an empty object or text when there is nothing, and passes on text that holds JSON.
+fn read_payload(payload: Value) -> Value {
+    let payload = match payload {
+        Value::String(text) => serde_json::from_str(&text).unwrap_or(Value::String(text)),
+        other => other,
+    };
+    match &payload {
+        Value::String(text) if text.is_empty() => Value::Null,
+        Value::Object(fields) if fields.is_empty() => Value::Null,
+        _ => payload,
+    }
+}
+
 impl GitHubDeployment {
     /// Asks for the newest statuses, because the deployment itself does not say how it went.
     async fn complete(self, api: &RepoApi) -> ApiResult<Deployment> {
@@ -141,6 +165,8 @@ impl GitHubDeployment {
             r#ref: self.r#ref,
             sha: self.sha,
             description: self.description.filter(|text| !text.is_empty()),
+            task: self.task,
+            payload: read_payload(self.payload),
             state: status.map_or(DeploymentState::Pending, |status| {
                 DeploymentState::from_github(&status.state)
             }),
@@ -262,6 +288,16 @@ pub async fn list_deployments(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_payload_can_be_text_or_nothing() {
+        assert_eq!(read_payload(json!({ "service": "api" })), json!({ "service": "api" }));
+        assert_eq!(read_payload(json!(r#"{"service":"api"}"#)), json!({ "service": "api" }));
+        assert_eq!(read_payload(json!("by hand")), json!("by hand"));
+        for nothing in [json!({}), json!(""), json!("{}"), json!(null)] {
+            assert_eq!(read_payload(nothing), Value::Null);
+        }
+    }
 
     #[test]
     fn the_run_comes_from_the_link_of_the_status() {

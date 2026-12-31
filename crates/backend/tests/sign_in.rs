@@ -370,7 +370,7 @@ async fn from_nothing_to_signed_in(database: Database) {
     assert_eq!(
         manifest["default_permissions"],
         json!({ "actions": "write", "contents": "read", "deployments": "read", "members": "read",
-            "metadata": "read" })
+            "metadata": "read", "pull_requests": "read" })
     );
 
     // Another browser cannot finish it, and a second tab does not get in the way.

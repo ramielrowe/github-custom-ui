@@ -67,6 +67,17 @@ impl Simulator {
         });
     }
 
+    /// Gives the deployments of a run another task and payload, as if its jobs had made them through the API.
+    pub fn describe_deployment(&self, repo: &str, run: u64, task: &str, payload: Value) {
+        self.with(|state| {
+            let deployments = &mut state.repo_mut(repo).deployments;
+            for deployment in deployments.iter_mut().filter(|each| each.run_id == run) {
+                deployment.task = task.to_owned();
+                deployment.payload = payload.clone();
+            }
+        });
+    }
+
     /// Uploads files as one artifact, like `actions/upload-artifact` does.
     pub fn add_artifact(&self, run: u64, name: &str, files: &[(&str, &str)]) -> u64 {
         let mut archive = ZipArchiveWriter::new(Vec::new());
@@ -427,6 +438,8 @@ impl State {
             environment,
             branch: run.branch.clone(),
             sha: run.sha.clone(),
+            task: "deploy".into(),
+            payload: json!({}),
             creator: run.latest().triggered_by.clone(),
             created_at: self.now(),
             statuses: Vec::new(),
