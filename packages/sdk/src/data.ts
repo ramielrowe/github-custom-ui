@@ -32,6 +32,7 @@ type Filters<Name extends keyof operations> = Optional<
 
 export type RepoFilters = Filters<"list_repos">;
 export type RunFilters = Filters<"list_runs">;
+export type ArtifactFilters = Filters<"list_artifacts">;
 export type DeploymentFilters = Filters<"list_deployments">;
 
 /** An environment. How its deployments get approved is in the preview part of the SDK. */
@@ -124,13 +125,21 @@ export function useJobLog(repo: RepoRef, jobId: number): Loaded<JobLog> {
   });
 }
 
-export function useArtifacts(repo: RepoRef, runId: number): LoadedList<Artifact> {
+/**
+ * The artifacts of a run. They belong to the whole run, not to one attempt. When all jobs run again, GitHub
+ * deletes the earlier ones.
+ */
+export function useArtifacts(
+  repo: RepoRef,
+  runId: number,
+  filters: ArtifactFilters = {},
+): LoadedList<Artifact> {
   return useLoadedList({
-    key: [...keys.run(repo, runId), "artifacts"],
+    key: [...keys.run(repo, runId), "artifacts", filters],
     load: (api, signal, next) =>
       unwrap(
         api.GET("/repos/{owner}/{name}/runs/{runId}/artifacts", {
-          params: { path: { ...at(repo), runId }, query: next },
+          params: { path: { ...at(repo), runId }, query: { ...given(filters), ...next } },
           signal,
         }),
       ),

@@ -8,7 +8,7 @@ import {
 import type { ActionName } from "./api.generated.ts";
 import type { ApiClient } from "./client.ts";
 import { DataContext, SessionContext, useRequired } from "./context.ts";
-import type { ApiError } from "./errors.ts";
+import { ApiError } from "./errors.ts";
 import { PLUGIN } from "./keys.ts";
 
 // These types and options are the SDK's own, so that a new version of TanStack Query does not break plugins.
@@ -52,24 +52,40 @@ interface Request<T> {
   load: (api: ApiClient, signal: AbortSignal) => Promise<T>;
   /** For answers that can never change. */
   isFinal?: (data: T) => boolean;
+  /** False while something that `load` needs is still missing. */
+  when?: boolean;
 }
+
+/** Something that never changes fails in the same way each time. */
+const isFinalError = (error: unknown) =>
+  error instanceof ApiError && ["invalid_request", "not_found", "too_large"].includes(error.code);
 
 /** Repeated calls would otherwise cancel each other, and a slow answer would never arrive. */
 const JOIN = { cancelRefetch: false };
 
-export function useLoaded<T>({ key, load, isFinal }: Request<T>): Loaded<T> {
+export function useLoaded<T, Failure extends Error = ApiError>({
+  key,
+  load,
+  isFinal,
+  when = true,
+}: Request<T>): Loaded<T, Failure> {
   const { api, queries } = useRequired(DataContext);
-  const { data, error, isPending, refetch } = useQuery<T, ApiError>(
+  const { data, error, isPending, refetch } = useQuery<T, Failure>(
     {
       queryKey: key,
       queryFn: ({ signal }) => load(api, signal),
+      enabled: when,
       ...(isFinal && {
         staleTime: ({ state }) => (state.data !== undefined && isFinal(state.data) ? "static" : 30_000),
+        refetchOnWindowFocus: ({ state }) => !isFinalError(state.error),
       }),
     },
     queries,
   );
-  return { data, error, isLoading: isPending, refetch: () => void refetch(JOIN) };
+  const again = () => {
+    if (when) void refetch(JOIN);
+  };
+  return { data, error, isLoading: isPending && when, refetch: again };
 }
 
 interface Part<T> {
@@ -165,7 +181,7 @@ export type KeyPart =
 export type DataKey = readonly [plugin: string, ...parts: KeyPart[]];
 
 /** Plugins and their libraries can throw anything, but pages show the message of an `Error`. */
-function realError(error: unknown): Error {
+export function realError(error: unknown): Error {
   if (error instanceof Error) return error;
   const message = typeof error === "string" ? error : (error as { message?: unknown } | null)?.message;
   return new Error(typeof message === "string" ? message : "Something went wrong", { cause: error });

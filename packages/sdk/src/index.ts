@@ -2,6 +2,8 @@
 export type {
   Access,
   Artifact,
+  ArtifactFile,
+  ArtifactFiles,
   Conclusion,
   Deployment,
   DeploymentState,
@@ -22,6 +24,7 @@ export type {
   WorkflowForm,
   WorkflowInput,
 } from "./api.generated.ts";
+export * from "./artifacts.ts";
 export { useSession } from "./context.ts";
 export * from "./data.ts";
 export { ApiError } from "./errors.ts";
