@@ -1,24 +1,33 @@
 import {
   type Artifact,
+  CommitLink,
+  Confirm,
   defineFilters,
+  Items,
   type Job,
+  Load,
   type PageProps,
+  PersonName,
+  Problem,
   params as param,
+  RepoPage,
   type Run,
   RunStatus,
+  Select,
   Slot,
+  TimeAgo,
   useArtifacts,
   useCancelRun,
   useFilters,
   useJobs,
+  useRepeat,
   useRerun,
   useRun,
 } from "@github-custom-ui/sdk";
 import { type ReactNode, useState } from "react";
-import { useAll, useCanWrite, useRepeat } from "./hooks.ts";
+import { useAll, useCanWrite } from "./hooks.ts";
 import { JobDetails } from "./job.tsx";
-import { Ago, By, Commit, Confirm, Items, Load, Problem } from "./parts.tsx";
-import { RepoPage } from "./repo.tsx";
+import { Actions, Fact, Facts, Heading } from "./parts.tsx";
 import { RunTime } from "./runs.tsx";
 
 const filters = defineFilters({ attempt: param.number(), job: param.number() });
@@ -87,16 +96,16 @@ function RunView({ run, latest, refetch }: RunViewProps) {
     );
   return (
     <>
-      <div className="std-heading">
+      <Heading>
         <h1>{run.title}</h1>
         <RunStatus state={run.state} conclusion={run.conclusion} />
-      </div>
-      <Facts run={run} />
-      <div className="std-actions">
+      </Heading>
+      <RunFacts run={run} />
+      <Actions>
         {latest && latest.attempt > 1 && (
           <label>
             Attempt{" "}
-            <select
+            <Select
               value={run.attempt}
               onChange={({ target }) => {
                 const attempt = Number(target.value);
@@ -107,7 +116,7 @@ function RunView({ run, latest, refetch }: RunViewProps) {
                 // biome-ignore lint/suspicious/noArrayIndexKey: the index is the attempt
                 <option key={index}>{index + 1}</option>
               ))}
-            </select>
+            </Select>
           </label>
         )}
         {jobs.data?.some(hasFailed) &&
@@ -117,7 +126,7 @@ function RunView({ run, latest, refetch }: RunViewProps) {
         {isStarting && <span role="status">The next attempt is starting…</span>}
         <Slot name="run.actions" props={{ run }} />
         <a href={run.url}>View on GitHub</a>
-      </div>
+      </Actions>
       <Problem error={error} />
       <Problem error={rerun.error} />
       <Items
@@ -147,24 +156,24 @@ function RunView({ run, latest, refetch }: RunViewProps) {
   );
 }
 
-function Facts({ run }: { run: Run }) {
+function RunFacts({ run }: { run: Run }) {
   const again = run.attempt > 1;
   return (
-    <p className="std-facts">
-      <span>
+    <Facts>
+      <Fact>
         {run.workflowName} #{run.number}
-      </span>
-      <span>
-        {run.branch} <Commit repo={run.repo} sha={run.sha} />
-      </span>
-      <span>Event: {run.event}</span>
-      <span>
+      </Fact>
+      <Fact>
+        {run.branch} <CommitLink repo={run.repo} sha={run.sha} />
+      </Fact>
+      <Fact>Event: {run.event}</Fact>
+      <Fact>
         {again ? `Attempt ${run.attempt} by ` : "Started by "}
-        <By person={again ? run.attemptStartedBy : run.startedBy} />{" "}
-        <Ago at={run.startedAt ?? run.createdAt} />
-      </span>
+        <PersonName person={again ? run.attemptStartedBy : run.startedBy} />{" "}
+        <TimeAgo at={run.startedAt ?? run.createdAt} />
+      </Fact>
       <RunTime run={run} />
-    </p>
+    </Facts>
   );
 }
 
@@ -216,13 +225,18 @@ function Jobs({ jobs, isComplete, selected, onSelect, children }: JobsProps) {
   if (isComplete && settled !== first?.id) setSettled(first?.id);
   const job = byId(selected) ?? (selected === undefined || isComplete ? first : undefined);
   return (
-    <div className="std-jobs">
+    <div className="mt-6 grid grid-cols-[minmax(0,1fr)] gap-6 md:grid-cols-[16rem_minmax(0,1fr)]">
       <nav aria-label="Jobs">
-        <h2>Jobs</h2>
+        <h2 className="mt-0 mb-2 text-base">Jobs</h2>
         <ul>
           {jobs.map(({ id, name, state, conclusion }) => (
             <li key={id}>
-              <button type="button" aria-current={id === job?.id} onClick={() => onSelect(id)}>
+              <button
+                type="button"
+                aria-current={id === job?.id}
+                onClick={() => onSelect(id)}
+                className="flex w-full cursor-pointer justify-between gap-2 wrap-anywhere rounded-control px-3 py-2 text-start hover:bg-raised aria-[current=true]:bg-raised aria-[current=true]:font-semibold"
+              >
                 <span>{name}</span>
                 <RunStatus state={state} conclusion={conclusion} />
               </button>
@@ -248,7 +262,7 @@ function Artifacts({ run }: { run: Run }) {
       <h2>Artifacts</h2>
       <Items from={artifacts} empty="This run has no artifacts.">
         {(items) => (
-          <ul>
+          <ul className="list-disc ps-6">
             {items.map((artifact) => (
               <li key={artifact.id}>
                 <ArtifactLink artifact={artifact} />
@@ -262,10 +276,10 @@ function Artifacts({ run }: { run: Run }) {
 }
 
 function ArtifactLink({ artifact: { name, url, expired, sizeBytes } }: { artifact: Artifact }) {
-  if (expired) return <span className="std-muted">{name} (expired)</span>;
+  if (expired) return <span className="text-muted">{name} (expired)</span>;
   return (
     <>
-      <a href={url}>{name}</a> <span className="std-muted">{fileSize(sizeBytes)}</span>
+      <a href={url}>{name}</a> <span className="text-muted">{fileSize(sizeBytes)}</span>
     </>
   );
 }

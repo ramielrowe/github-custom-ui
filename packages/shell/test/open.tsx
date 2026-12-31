@@ -45,7 +45,7 @@ export const failure = (code: string, status: number) =>
 export type Backend = Record<string, (request: Request) => Response | Promise<Response>>;
 
 /** Opens the app at an address. The backend answers by method and path, and records what it was asked. */
-export function open(address: string, plugins: Plugin[], answers: Backend = {}) {
+export function open(address: string, plugins: Plugin[], answers: Backend = {}, title?: string) {
   window.history.replaceState(null, "", address);
   const backend: Backend = {
     "GET /session": () => Response.json(signedIn),
@@ -63,7 +63,7 @@ export function open(address: string, plugins: Plugin[], answers: Backend = {}) 
   });
   const left: string[] = [];
   const leaveFor = (address: string) => left.push(address);
-  render(<App api={api} registry={createRegistry(plugins)} leaveFor={leaveFor} />);
+  render(<App api={api} registry={createRegistry(plugins, title)} leaveFor={leaveFor} />);
   const asked = (name: string) =>
     requests.filter(
       ({ method, url }) => `${method} ${new URL(url).pathname.replace("/api/v1", "")}` === name,

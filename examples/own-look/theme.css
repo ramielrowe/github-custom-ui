@@ -1,0 +1,33 @@
+/* Changes the colors, the fonts and the corners of everything, and adds a color of its own. */
+@theme {
+  --color-background: #101418;
+  --color-foreground: #e6e1d6;
+  --color-muted: #97a0a8;
+  --color-raised: #1a2026;
+  --color-border: #313a43;
+  --color-accent: #ffb454;
+  --color-success: #7fd88f;
+  --color-danger: #ff7a6b;
+  --color-attention: #ffd866;
+  --color-primary: #ffb454;
+  --color-primary-hover: #ffc77d;
+  --color-on-primary: #101418;
+  --color-sidebar: #0a0d10;
+
+  --font-sans: ui-monospace, "Cascadia Code", "DejaVu Sans Mono", monospace;
+  --radius-control: 0;
+  --radius-box: 0;
+  --container-page: 90rem;
+}
+
+@layer base {
+  /* Always dark, whatever the person's system prefers. */
+  :root {
+    color-scheme: dark;
+  }
+
+  h1 {
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+  }
+}

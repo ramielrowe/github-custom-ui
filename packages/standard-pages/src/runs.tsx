@@ -1,19 +1,32 @@
 import {
+  Button,
+  Cell,
+  CommitLink,
+  Duration,
   defineFilters,
+  Field,
+  Items,
   Link,
   type PageProps,
+  PersonName,
+  Problem,
   params as param,
+  RepoPage,
+  Row,
   type Run,
   type RunFilters,
   RunStatus,
+  Select,
+  Table,
+  TextFilter,
+  TimeAgo,
   useFilters,
   useRuns,
   useSession,
   useWorkflows,
 } from "@github-custom-ui/sdk";
 import { useAll } from "./hooks.ts";
-import { Ago, By, Commit, Items, Problem, Table, TextFilter, Took } from "./parts.tsx";
-import { RepoPage } from "./repo.tsx";
+import { Filters } from "./parts.tsx";
 
 const STATUSES = {
   queued: "Queued",
@@ -47,10 +60,9 @@ export function Runs({ params: repo }: PageProps<"/repos/$owner/$name/runs">) {
   return (
     <RepoPage repo={repo}>
       <h1>Runs</h1>
-      <div className="std-filters">
-        <label className="std-field">
-          Workflow
-          <select
+      <Filters>
+        <Field label="Workflow">
+          <Select
             value={workflow ?? ""}
             onChange={({ target }) => change({ workflow: target.value ? Number(target.value) : undefined })}
           >
@@ -63,11 +75,10 @@ export function Runs({ params: repo }: PageProps<"/repos/$owner/$name/runs">) {
             {workflow !== undefined && !workflows.data?.some(({ id }) => id === workflow) && (
               <option value={workflow}>{workflow}</option>
             )}
-          </select>
-        </label>
-        <label className="std-field">
-          Status
-          <select
+          </Select>
+        </Field>
+        <Field label="Status">
+          <Select
             value={status ?? ""}
             onChange={({ target }) => change({ status: statuses.find((each) => each === target.value) })}
           >
@@ -77,8 +88,8 @@ export function Runs({ params: repo }: PageProps<"/repos/$owner/$name/runs">) {
                 {STATUSES[each]}
               </option>
             ))}
-          </select>
-        </label>
+          </Select>
+        </Field>
         <TextFilter
           label="Branch"
           value={branch}
@@ -92,16 +103,15 @@ export function Runs({ params: repo }: PageProps<"/repos/$owner/$name/runs">) {
           suggestions={[person.login, ...known.flatMap((run) => run.startedBy?.login ?? [])]}
         />
         {filtered && (
-          <button
-            type="button"
+          <Button
             onClick={() =>
               change({ workflow: undefined, status: undefined, branch: undefined, by: undefined })
             }
           >
             Clear filters
-          </button>
+          </Button>
         )}
-      </div>
+      </Filters>
       <Problem error={workflows.error} />
       <Items from={runs} empty={filtered ? "No runs fit these filters." : "This repo has no runs yet."}>
         {(items) => <RunTable runs={items} />}
@@ -114,37 +124,37 @@ export function RunTable({ runs }: { runs: Run[] }) {
   return (
     <Table columns={["Status", "Run", "Branch", "Started by", "Started", "Time"]}>
       {runs.map((run) => (
-        <tr key={run.id}>
-          <td>
+        <Row key={run.id}>
+          <Cell>
             <RunStatus state={run.state} conclusion={run.conclusion} />
-          </td>
-          <td className="std-wide">
+          </Cell>
+          <Cell wide>
             <Link
               to="/repos/$owner/$name/runs/$runId"
               params={{ ...run.repo, runId: String(run.id) }}
-              className="std-title"
+              className="font-semibold no-underline hover:underline"
             >
               {run.title}
             </Link>
-            <div className="std-muted">
+            <div className="text-muted">
               {run.workflowName} #{run.number}
               {run.attempt > 1 && `, attempt ${run.attempt}`}
             </div>
-          </td>
-          <td>
+          </Cell>
+          <Cell>
             <div>{run.branch}</div>
-            <Commit repo={run.repo} sha={run.sha} />
-          </td>
-          <td>
-            <By person={run.startedBy} />
-          </td>
-          <td>
-            <Ago at={run.createdAt} />
-          </td>
-          <td>
+            <CommitLink repo={run.repo} sha={run.sha} />
+          </Cell>
+          <Cell>
+            <PersonName person={run.startedBy} />
+          </Cell>
+          <Cell>
+            <TimeAgo at={run.createdAt} />
+          </Cell>
+          <Cell>
             <RunTime run={run} />
-          </td>
-        </tr>
+          </Cell>
+        </Row>
       ))}
     </Table>
   );
@@ -153,5 +163,5 @@ export function RunTable({ runs }: { runs: Run[] }) {
 /** How long the attempt took so far. Nothing for a run that has not begun. */
 export function RunTime({ run }: { run: Run }) {
   if (!run.startedAt || !["running", "completed"].includes(run.state)) return null;
-  return <Took from={run.startedAt} to={run.completedAt} />;
+  return <Duration from={run.startedAt} to={run.completedAt} />;
 }

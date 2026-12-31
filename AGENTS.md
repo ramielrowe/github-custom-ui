@@ -22,7 +22,20 @@ of date.
   GitHub shows a moment later.
 - A change that stops, repeats or switches off something asks first, with `Confirm`. Its button is there only when the person has
   write access and the operator has not switched the action off.
-- The CSS classes of the standard pages start with `std-`, so that they don't meet those of plugins.
+- Pages are made of the shared components in `packages/sdk/src/ui`, and of Tailwind classes for layout. No CSS
+  files. A plugin can replace each shared component under its `ui.` name, and then has to change it everywhere. So
+  never write a plain `<button>`, field or table that looks like the shared one. A part that can contain others of
+  its kind needs `nests`.
+- Take colors, fonts and corners only from the names in `packages/sdk/theme.css`, never from Tailwind's palette, or
+  a plugin's theme does not reach them.
+- `customUi` in `packages/shell/custom-ui.ts` adds each plugin's folder and its `theme.css` to `shell.css`. Tailwind
+  looks for class names nowhere else. It keeps what it started with, so the development server restarts when the
+  config changes or a plugin gets a `theme.css`.
+- `main.tsx` imports `shell.css` before the plugins, because the first file sets the order of the CSS layers.
+- `Alert` and `Loading` also show before anyone is signed in.
+- Base UI does the behavior of `Dialog` and `Menu`. Keep its types out of the SDK. Mark components that use it as
+  `/* @__PURE__ */`, so that apps without them don't load it. Some of its other parts add `<style>` elements,
+  which the content security policy blocks.
 - The tests in `packages/shell/test` use `open` from `open.tsx`, which shows the app with a pretend backend.
 - Keep types of TanStack Query and Router out of what the SDK exports. Its version 1 will be frozen, and
   their next major version must not break plugins. Approvals go in `src/preview.ts`, which can still change.

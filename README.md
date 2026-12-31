@@ -328,10 +328,16 @@ docker compose -f compose.yaml -f compose.github.yaml down
 ## Plugins
 
 A plugin is a package of React components that is built into the frontend. It can add pages, fill slots in the
-standard pages, or replace parts of the UI. `custom-ui.json` lists the plugins to include.
+standard pages, or replace parts of the UI. `custom-ui.json` lists the plugins to include, and its optional `title`
+sets the name of the app.
 
-[Write a plugin](docs/plugins.md) covers the SDK, and [`examples/release-board`](examples/release-board) is a
-working sample.
+The SDK includes the components of the standard pages, so a plugin matches the rest of the app by default. For
+everything else, plugins can use Tailwind CSS. One plugin can also give the whole app its own look, from the
+colors to the layout.
+
+[Write a plugin](docs/plugins.md) covers the SDK. There are two working samples:
+[`examples/release-board`](examples/release-board) adds pages, and [`examples/own-look`](examples/own-look) changes
+the look of everything.
 
 ## Repository layout
 
@@ -340,9 +346,9 @@ The frontend is TypeScript and React. The backend is Rust.
 - `deploy`: the Compose files for a deployment, with SQLite or PostgreSQL
 - `packages/shell`: the frontend application that loads the plugins
 - `packages/standard-pages`: the built-in pages, which are a plugin too
-- `packages/sdk`: the plugin SDK
+- `packages/sdk`: the plugin SDK, with the shared components and the theme
 - `actions/check-approval`: the step that verifies an approval in a deploy job
-- `examples/release-board`: a sample plugin
+- `examples`: the sample plugins
 - `crates/backend`: the API, sign-in, approvals and webhook handling
 - `crates/github-simulator`: the GitHub simulator for development and tests
 

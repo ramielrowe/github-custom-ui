@@ -1,4 +1,12 @@
-import { Link, replaceable, Slot, useNavigation, useSession } from "@github-custom-ui/sdk";
+import {
+  Button,
+  Link,
+  replaceable,
+  Slot,
+  useAppTitle,
+  useNavigation,
+  useSession,
+} from "@github-custom-ui/sdk";
 import { useState } from "react";
 
 function Person() {
@@ -6,23 +14,29 @@ function Person() {
   const [failed, setFailed] = useState(false);
   return (
     <>
-      <img src={person.avatarUrl} alt="" width="24" height="24" />
+      <img src={person.avatarUrl} alt="" width="24" height="24" className="rounded-full" />
       <span>{person.login}</span>
-      <button type="button" onClick={() => signOut().catch(() => setFailed(true))}>
-        Sign out
-      </button>
-      {failed && <span role="alert">Signing out failed.</span>}
+      <Button onClick={() => signOut().catch(() => setFailed(true))}>Sign out</Button>
+      {failed && (
+        <span role="alert" className="text-danger">
+          Signing out failed.
+        </span>
+      )}
     </>
   );
 }
 
 export const Layout = replaceable("layout", ({ children }) => (
   <>
-    <header className="header">
-      <strong>GitHub Custom UI</strong>
-      <nav>
+    <header className="flex flex-wrap items-center gap-3 border-b px-6 py-3">
+      <strong>{useAppTitle()}</strong>
+      <nav className="flex flex-1 flex-wrap gap-4">
         {useNavigation().map(({ path, title }) => (
-          <Link key={path} to={path}>
+          <Link
+            key={path}
+            to={path}
+            className="text-inherit no-underline underline-offset-[0.4em] aria-[current=page]:font-semibold aria-[current=page]:underline"
+          >
             {title}
           </Link>
         ))}
@@ -30,6 +44,6 @@ export const Layout = replaceable("layout", ({ children }) => (
       <Slot name="header.end" props={{}} />
       <Person />
     </header>
-    <main>{children}</main>
+    <main className="mx-auto max-w-page p-6">{children}</main>
   </>
 ));

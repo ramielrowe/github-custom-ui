@@ -1,15 +1,23 @@
 import {
+  Cell,
+  CommitLink,
   type Deployment,
   DeploymentStatus,
   defineFilters,
+  Items,
   Link,
   type PageProps,
+  PersonName,
   params as param,
+  RepoPage,
+  Row,
+  Table,
+  TextFilter,
+  TimeAgo,
   useDeployments,
   useFilters,
 } from "@github-custom-ui/sdk";
-import { Ago, By, Commit, Items, Table, TextFilter } from "./parts.tsx";
-import { RepoPage } from "./repo.tsx";
+import { Filters, LINKS } from "./parts.tsx";
 
 const filters = defineFilters({ environment: param.text() });
 
@@ -19,14 +27,14 @@ export function Deployments({ params: repo }: PageProps<"/repos/$owner/$name/dep
   return (
     <RepoPage repo={repo}>
       <h1>Deployments</h1>
-      <div className="std-filters">
+      <Filters>
         <TextFilter
           label="Environment"
           value={environment}
           onChange={(environment) => change({ environment })}
           suggestions={deployments.data?.map((deployment) => deployment.environment) ?? []}
         />
-      </div>
+      </Filters>
       <Items
         from={deployments}
         empty={environment ? `Nothing was deployed to “${environment}” yet.` : "Nothing was deployed yet."}
@@ -34,29 +42,29 @@ export function Deployments({ params: repo }: PageProps<"/repos/$owner/$name/dep
         {(items) => (
           <Table columns={["Status", "Environment", "Version", "Deployed by", "Deployed", "Links"]}>
             {items.map((deployment) => (
-              <tr key={deployment.id}>
-                <td>
+              <Row key={deployment.id}>
+                <Cell>
                   <DeploymentStatus state={deployment.state} />
-                </td>
-                <td>{deployment.environment}</td>
-                <td className="std-wide">
+                </Cell>
+                <Cell>{deployment.environment}</Cell>
+                <Cell wide>
                   <div>
-                    {deployment.ref} <Commit repo={deployment.repo} sha={deployment.sha} />
+                    {deployment.ref} <CommitLink repo={deployment.repo} sha={deployment.sha} />
                   </div>
-                  {deployment.description && <div className="std-muted">{deployment.description}</div>}
-                </td>
-                <td>
-                  <By person={deployment.createdBy} />
-                </td>
-                <td>
-                  <Ago at={deployment.createdAt} />
-                </td>
-                <td>
-                  <span className="std-links">
+                  {deployment.description && <div className="text-muted">{deployment.description}</div>}
+                </Cell>
+                <Cell>
+                  <PersonName person={deployment.createdBy} />
+                </Cell>
+                <Cell>
+                  <TimeAgo at={deployment.createdAt} />
+                </Cell>
+                <Cell>
+                  <span className={LINKS}>
                     <DeploymentLinks deployment={deployment} />
                   </span>
-                </td>
-              </tr>
+                </Cell>
+              </Row>
             ))}
           </Table>
         )}

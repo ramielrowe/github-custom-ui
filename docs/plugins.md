@@ -36,6 +36,7 @@ page of a run, and `repo.tabs` adds a link beside the tabs of a repo. The names 
 the props that they pass, are in [`plugin.ts`](../packages/sdk/src/plugin.ts).
 
 `<RunStatus>` and `<DeploymentStatus>` show a state in the same way as the standard pages.
+[Look like the rest of the app](#look-like-the-rest-of-the-app) lists the other shared components.
 
 List `react` and `@github-custom-ui/sdk` as peer dependencies of the package, so that the frontend has one
 copy of each.
@@ -53,7 +54,7 @@ can be shown to the person. Lists come in parts: call `runs.loadMore()` while `r
 
 The hooks also load again by themselves when something changes on GitHub, so a page needs no timer for that.
 There are two exceptions. GitHub does not report the steps of a running job, and data from `useGitHub` needs a
-call of `refetch`.
+call of `refetch`. For both, `useRepeat` calls `refetch` regularly while the person can see the page.
 
 Switch off the button for more while `isLoadingMore` is true, because a second click can get lost.
 
@@ -202,11 +203,106 @@ version you asked for. The page never has two copies. List it as a peer dependen
 your code when the app moves to a new major version. For TanStack Query you also need a `QueryClient` and a
 provider of your own, created inside a component.
 
-## Styles
+## Look like the rest of the app
 
-Import normal CSS files. They win over the standard styles, and can use or change the colors in
-[`shell.css`](../packages/shell/src/shell.css), such as `var(--accent)`. Libraries that add `<style>`
-elements while the page runs do not work, because the content security policy blocks them.
+The standard pages are made of shared components, and your plugin can use the same ones:
+
+```tsx
+<RepoPage repo={repo}>
+  <h1>Releases</h1>
+  <Items from={useReleases(repo)} empty="There are no releases yet.">
+    {(releases) => (
+      <Table columns={["Version", "Status"]}>
+        {releases.map(({ version, isLive }) => (
+          <Row key={version}>
+            <Cell>{version}</Cell>
+            <Cell>
+              <Status tone={isLive ? "success" : "neutral"}>{isLive ? "Live" : "Old"}</Status>
+            </Cell>
+          </Row>
+        ))}
+      </Table>
+    )}
+  </Items>
+</RepoPage>;
+```
+
+- **Actions:** `Button`, `Confirm`, `Menu`
+- **Forms:** `Field`, `Input`, `Select`, `Textarea`, `Checkbox`, `TextFilter`
+- **Content:** `Table`, `Row`, `Cell`, `Card`, `Tabs`, `Tab`, `Dialog`
+- **Loading and errors:** `Load`, `Items`, `Loading`, `Problem`, `Alert`
+- **Facts:** `Status`, `PersonName`, `CommitLink`, `TimeAgo`, `Duration`
+- **Pages about a repo:** `RepoPage` adds the tabs of the repo. To put your page beside them, fill the slot
+  `repo.tabs` with a `Tab`.
+
+Use `Confirm` for a button that stops, repeats or switches off something.
+
+### Tailwind
+
+For layout and for your own components, use the classes of [Tailwind CSS 4](https://tailwindcss.com). There is
+nothing to install or set up. The build finds the classes in the folder of your package. It only finds complete
+names, so don't put a name together from pieces.
+
+The colors have names, such as `bg-raised`, `text-muted` and `border-accent`. They follow the theme of the app,
+and the light or dark mode of the person. [`theme.css`](../packages/sdk/theme.css) lists them, with the fonts and
+corners. Tailwind's own colors work too.
+
+`Button`, `Card`, `Row`, `Cell` and the components for forms, apart from `TextFilter`, take a `className` for their
+place on the page, such as `mt-4`. Around the others, put an element of your own. Don't use classes to change how
+shared components look, because one class does not reliably win over another. To change them, replace them as
+described below.
+
+Tailwind removes the browser's own styles, so a plain `<button>` or `<ul>` looks like text. Headings and links
+have a standard style.
+
+### Normal CSS
+
+You can also import CSS files. They win over everything else, and every color of the theme is a variable, such as
+`var(--color-accent)`. They apply to the whole app, so start your class names with your plugin's id, and don't
+write rules for plain elements such as `table`.
+
+Libraries that add `<style>` elements while the page runs do not work, because the content security policy
+blocks them.
+
+## Give the whole app your own look
+
+One plugin can change how everything looks, including the standard pages and the pages of other plugins.
+[The sample](../examples/own-look/src/index.tsx) does this. There are four steps, and you can stop after any of
+them:
+
+1. **Change the theme.** Put a `theme.css` beside the `package.json` of your plugin. It can change every color,
+   font and corner, and add names of your own:
+
+   ```css
+   @theme {
+     --color-accent: #b4005a;
+     --radius-control: 0;
+     --color-brand: #3a0ca3; /* gives you bg-brand and text-brand */
+   }
+   ```
+
+   For a dark mode, use `light-dark(#b4005a, #ff7ab8)`. For only one of the two, set `color-scheme` on `:root`,
+   like the sample does. If several plugins change the same name, the last one in `custom-ui.json` wins.
+
+2. **Replace shared components.** `replace: { "ui.button": MyButton }` changes the button on every page. Each
+   shared component in the lists above has such a name, apart from `TextFilter`, `Load`, `Items`, `Problem`,
+   `CommitLink`, `TimeAgo` and `Duration`. Pass on all props that you don't use yourself, including `ref`.
+   Otherwise, labels, menus and the keyboard stop working. A table inside another table keeps the standard look.
+
+3. **Replace the layout.** `layout` is everything around a page: the header, the navigation and the button to sign
+   out. `useNavigation`, `useSession` and `useAppTitle` give you what belongs there. Show
+   `<Slot name="header.end" props={{}} />` too, so that other plugins can still add to it. `repo-page` is the frame
+   of the pages about a repo.
+
+4. **Replace pages.** Each standard page has a name, such as `page.home`. `page.not-found` is for addresses that
+   lead nowhere. If you want none of the standard pages, leave `@github-custom-ui/standard-pages` out of
+   `custom-ui.json` and define your own.
+
+The operator sets the name of the app with `title` in `custom-ui.json`. For an icon, show
+`<link rel="icon" href={icon} />` in your layout.
+
+Three things stay as they are. The sign-in page and the setup pages come from the backend, because nobody may see
+anything of a plugin before they sign in. The message about plugins that do not fit together is fixed too.
 
 ## Build it in
 
@@ -219,7 +315,8 @@ The operator lists plugins in `custom-ui.json`, in the order in which they fill 
 }
 ```
 
-`connect` lists other services that plugins call. The browser blocks requests to any other address.
+`connect` lists other services that plugins call. The browser blocks requests to any other address. An optional
+`title` changes the name of the app in the header and in the browser tab.
 
 The operator then builds the image as described in [Deploy](../README.md#deploy).
 
@@ -228,6 +325,8 @@ To try the sample plugin, run:
 ```sh
 CUSTOM_UI_CONFIG=examples/release-board/custom-ui.json docker compose up --watch
 ```
+
+[`examples/own-look`](../examples/own-look) has a `custom-ui.json` too.
 
 The tests in `packages/shell/test` show how to test a plugin with a pretend backend.
 

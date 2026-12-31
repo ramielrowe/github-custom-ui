@@ -1,15 +1,20 @@
 import {
+  Card,
+  CommitLink,
   DeploymentStatus,
   type Environment,
+  Items,
   Link,
   type PageProps,
+  PersonName,
+  RepoPage,
   Slot,
+  TimeAgo,
   useEnvironments,
 } from "@github-custom-ui/sdk";
 import { ApprovalSection } from "./approvals.tsx";
 import { DeploymentLinks } from "./deployments.tsx";
-import { Ago, By, Commit, Items } from "./parts.tsx";
-import { RepoPage } from "./repo.tsx";
+import { Heading, LINKS } from "./parts.tsx";
 
 export function Environments({ params: repo }: PageProps<"/repos/$owner/$name/environments">) {
   return (
@@ -17,7 +22,7 @@ export function Environments({ params: repo }: PageProps<"/repos/$owner/$name/en
       <h1>Environments</h1>
       <Items from={useEnvironments(repo)} empty="This repo has no environments yet.">
         {(environments) => (
-          <div className="std-cards">
+          <div className="mb-4 grid grid-cols-[repeat(auto-fill,minmax(min(20rem,100%),1fr))] gap-4">
             {environments.map((environment) => (
               <EnvironmentCard key={environment.name} environment={environment} />
             ))}
@@ -31,24 +36,24 @@ export function Environments({ params: repo }: PageProps<"/repos/$owner/$name/en
 function EnvironmentCard({ environment }: { environment: Environment }) {
   const { name, repo, latestDeployment: latest } = environment;
   return (
-    <section className="std-card">
-      <div className="std-heading">
+    <Card>
+      <Heading>
         <h2>{name}</h2>
         {latest && <DeploymentStatus state={latest.state} />}
-      </div>
+      </Heading>
       {latest ? (
         <>
-          <p>
-            {latest.ref} <Commit repo={repo} sha={latest.sha} />
+          <p className="my-4">
+            {latest.ref} <CommitLink repo={repo} sha={latest.sha} />
           </p>
-          <p className="std-links">
-            <By person={latest.createdBy} /> <Ago at={latest.createdAt} />
+          <p className={`my-4 ${LINKS}`}>
+            <PersonName person={latest.createdBy} /> <TimeAgo at={latest.createdAt} />
           </p>
         </>
       ) : (
-        <p className="std-muted">Nothing was deployed here yet.</p>
+        <p className="my-4 text-muted">Nothing was deployed here yet.</p>
       )}
-      <p className="std-links">
+      <p className={`my-4 ${LINKS}`}>
         {latest && <DeploymentLinks deployment={latest} />}
         <Link to="/repos/$owner/$name/deployments" params={repo} search={{ environment: name }}>
           History
@@ -57,6 +62,6 @@ function EnvironmentCard({ environment }: { environment: Environment }) {
       </p>
       <ApprovalSection environment={environment} />
       <Slot name="environment.main" props={{ environment }} />
-    </section>
+    </Card>
   );
 }

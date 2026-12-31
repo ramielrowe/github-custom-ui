@@ -9,6 +9,8 @@ export interface Contribution {
 
 /** What all plugins add together. */
 export interface Registry {
+  /** The name of the app. */
+  title: string;
   pages: readonly (Page & { plugin: string })[];
   slots: ReadonlyMap<string, readonly Contribution[]>;
   replacements: ReadonlyMap<string, Contribution>;
@@ -19,7 +21,7 @@ const RESERVED = ["api", "assets", "auth", "health", "webhooks"];
 const PATH = /^\/$|^(\/(\$[A-Za-z]\w*|[a-z0-9][a-z0-9._-]*))+$/;
 
 /** Combines the plugins. Throws when they do not fit together, because no order would be right. */
-export function createRegistry(plugins: readonly Plugin[]): Registry {
+export function createRegistry(plugins: readonly Plugin[], title = "GitHub Custom UI"): Registry {
   const pages: (Page & { plugin: string })[] = [];
   const slots = new Map<string, Contribution[]>();
   const replacements = new Map<string, Contribution>();
@@ -62,5 +64,5 @@ export function createRegistry(plugins: readonly Plugin[]): Registry {
       replacements.set(name, { plugin: id, component: component as ComponentType<object> });
     }
   }
-  return { pages, slots, replacements };
+  return { title, pages, slots, replacements };
 }

@@ -1,10 +1,29 @@
 import {
+  Alert,
+  Button,
+  Cell,
+  Checkbox,
+  CommitLink,
+  Confirm,
   defineFilters,
   type Environment,
+  Field,
+  Input,
+  Items,
   Link,
+  Load,
   type PageProps,
+  PersonName,
+  Problem,
   params as param,
   type RepoRef,
+  Row,
+  Select,
+  Status,
+  Table,
+  Textarea,
+  TextFilter,
+  TimeAgo,
   useFilters,
   useGitHub,
   useNavigate,
@@ -24,7 +43,7 @@ import {
   useRequestApproval,
 } from "@github-custom-ui/sdk/preview";
 import { type FormEvent, useState } from "react";
-import { Ago, By, Commit, Confirm, Items, Load, Problem, Table, TextFilter } from "./parts.tsx";
+import { Actions, Comment, Fact, Facts, FIELDS, Filters, Heading, LINKS } from "./parts.tsx";
 
 const STATES: Record<ApprovalState, string> = {
   requested: "Waiting",
@@ -37,21 +56,25 @@ const STATES: Record<ApprovalState, string> = {
 
 const OUTCOMES = { success: "Deployed", failure: "Failed", cancelled: "Cancelled" };
 
-/** The color that the shell gives to each state. */
-const COLORS: Record<ApprovalState, string> = {
-  requested: "waiting",
-  approved: "running",
-  deploying: "running",
-  done: "unknown",
-  rejected: "failure",
-  cancelled: "cancelled",
-};
+const TONES = {
+  requested: "attention",
+  approved: "attention",
+  deploying: "attention",
+  done: "neutral",
+  rejected: "danger",
+  cancelled: "neutral",
+  success: "success",
+  failure: "danger",
+} as const;
 
 function ApprovalStatus({ approval: { state, outcome } }: { approval: Approval }) {
   return (
-    <span className="status" data-status={outcome ?? COLORS[state]}>
+    <Status
+      tone={TONES[outcome ?? state]}
+      active={!outcome && (state === "approved" || state === "deploying")}
+    >
       {outcome ? OUTCOMES[outcome] : STATES[state]}
-    </span>
+    </Status>
   );
 }
 
@@ -80,10 +103,9 @@ export function Approvals() {
   return (
     <>
       <h1>Approvals</h1>
-      <div className="std-filters">
-        <label className="std-field">
-          Status
-          <select
+      <Filters>
+        <Field label="Status">
+          <Select
             value={state ?? ""}
             onChange={({ target }) => change({ state: states.find((each) => each === target.value) })}
           >
@@ -93,8 +115,8 @@ export function Approvals() {
                 {STATES[each]}
               </option>
             ))}
-          </select>
-        </label>
+          </Select>
+        </Field>
         <TextFilter
           label="Repo"
           value={repo}
@@ -107,19 +129,17 @@ export function Approvals() {
           onChange={(environment) => change({ environment })}
           suggestions={known.map(({ environment }) => environment)}
         />
-        <label className="std-checkbox">
-          <input type="checkbox" checked={mine} onChange={({ target }) => change({ mine: target.checked })} />
+        <Checkbox checked={mine} onChange={({ target }) => change({ mine: target.checked })}>
           Only what I can approve
-        </label>
+        </Checkbox>
         {filtered && (
-          <button
-            type="button"
+          <Button
             onClick={() => change({ state: undefined, repo: undefined, environment: undefined, mine: false })}
           >
             Clear filters
-          </button>
+          </Button>
         )}
-      </div>
+      </Filters>
       <Items
         from={approvals}
         empty={
@@ -131,30 +151,30 @@ export function Approvals() {
         {(items) => (
           <Table columns={["Status", "Deployment", "Commit", "Requested by", "Requested"]}>
             {items.map((approval) => (
-              <tr key={approval.id}>
-                <td>
+              <Row key={approval.id}>
+                <Cell>
                   <ApprovalStatus approval={approval} />
-                </td>
-                <td className="std-wide">
+                </Cell>
+                <Cell wide>
                   <Link
                     to="/approvals/$approvalId"
                     params={{ approvalId: approval.id }}
-                    className="std-title"
+                    className="font-semibold no-underline hover:underline"
                   >
                     {approval.repo.name} to {approval.environment}
                   </Link>
-                  {approval.comment && <div className="std-muted">{approval.comment}</div>}
-                </td>
-                <td>
-                  <Commit repo={approval.repo} sha={approval.sha} />
-                </td>
-                <td>
-                  <By person={approval.requestedBy} />
-                </td>
-                <td>
-                  <Ago at={approval.requestedAt} />
-                </td>
-              </tr>
+                  {approval.comment && <div className="text-muted">{approval.comment}</div>}
+                </Cell>
+                <Cell>
+                  <CommitLink repo={approval.repo} sha={approval.sha} />
+                </Cell>
+                <Cell>
+                  <PersonName person={approval.requestedBy} />
+                </Cell>
+                <Cell>
+                  <TimeAgo at={approval.requestedAt} />
+                </Cell>
+              </Row>
             ))}
           </Table>
         )}
@@ -166,7 +186,7 @@ export function Approvals() {
 export function ApprovalDetails({ params: { approvalId } }: PageProps<"/approvals/$approvalId">) {
   return (
     <>
-      <p className="std-repo-name">
+      <p className="mb-2">
         <Link to="/approvals">Approvals</Link>
       </p>
       <Load from={useApproval(approvalId)}>{(approval) => <Details approval={approval} />}</Load>
@@ -178,41 +198,42 @@ function Details({ approval }: { approval: Approval }) {
   const { repo, run } = approval;
   return (
     <>
-      <div className="std-heading">
+      <Heading>
         <h1>
           {repo.name} to {approval.environment}
         </h1>
         <ApprovalStatus approval={approval} />
-      </div>
-      <p className="std-facts">
-        <span>
+      </Heading>
+      <Facts>
+        <Fact>
           <Link to="/repos/$owner/$name/environments" params={repo}>
             {repo.owner}/{repo.name}
           </Link>
-        </span>
-        <span>
-          Commit <Commit repo={repo} sha={approval.sha} />
-        </span>
-        <span>
-          Requested by <By person={approval.requestedBy} /> <Ago at={approval.requestedAt} />
-        </span>
+        </Fact>
+        <Fact>
+          Commit <CommitLink repo={repo} sha={approval.sha} />
+        </Fact>
+        <Fact>
+          Requested by <PersonName person={approval.requestedBy} /> <TimeAgo at={approval.requestedAt} />
+        </Fact>
         {run && (
           <Link to="/repos/$owner/$name/runs/$runId" params={{ ...repo, runId: String(run.id) }}>
             Run
           </Link>
         )}
-      </p>
-      {approval.comment && <p className="std-comment">{approval.comment}</p>}
-      {approval.warning && <p role="alert">{approval.warning}.</p>}
+      </Facts>
+      {approval.comment && <Comment>{approval.comment}</Comment>}
+      {approval.warning && <Alert>{approval.warning}.</Alert>}
       {approval.state === "requested" && <Changes approval={approval} />}
       {approval.decisions.map(({ verdict, by, at, comment }) => (
         <section key={at}>
-          <p className="std-facts">
-            <span>
-              {verdict === "approved" ? "Approved" : "Rejected"} by <By person={by} /> <Ago at={at} />
-            </span>
-          </p>
-          {comment && <p className="std-comment">{comment}</p>}
+          <Facts>
+            <Fact>
+              {verdict === "approved" ? "Approved" : "Rejected"} by <PersonName person={by} />{" "}
+              <TimeAgo at={at} />
+            </Fact>
+          </Facts>
+          {comment && <Comment>{comment}</Comment>}
         </section>
       ))}
       <Answer approval={approval} />
@@ -222,8 +243,10 @@ function Details({ approval }: { approval: Approval }) {
 
 /** Says how the commit relates to the last one that was approved and deployed. */
 function Changes({ approval: { repo, deployedSha, sha } }: { approval: Approval }) {
-  if (!deployedSha) return <p className="std-muted">Nothing was deployed there with an approval yet.</p>;
-  if (deployedSha === sha) return <p>This commit was the last one deployed there with an approval.</p>;
+  if (!deployedSha)
+    return <p className="my-4 text-muted">Nothing was deployed there with an approval yet.</p>;
+  if (deployedSha === sha)
+    return <p className="my-4">This commit was the last one deployed there with an approval.</p>;
   return <Comparison repo={repo} deployed={deployedSha} requested={sha} />;
 }
 
@@ -234,28 +257,30 @@ function Comparison({ repo, deployed, requested }: { repo: RepoRef; deployed: st
   const comparison = useGitHub(
     `/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}/compare/${range}?per_page=1&page=2`,
   );
-  if (isLoading || comparison.isLoading) return <p className="std-muted">Comparing with what is deployed…</p>;
+  if (isLoading || comparison.isLoading)
+    return <p className="my-4 text-muted">Comparing with what is deployed…</p>;
   const link = (range: string, text: string) => data && <a href={`${data.url}/compare/${range}`}>{text}</a>;
   const since = link(range, "What is new since the last approved deployment");
   const status = (comparison.data?.data as { status?: string } | undefined)?.status;
-  if (status === "ahead") return <p>{since ?? "This builds on the last approved deployment."}</p>;
+  if (status === "ahead")
+    return <p className="my-4">{since ?? "This builds on the last approved deployment."}</p>;
   // GitHub shows nothing for the new commit then, so the link goes the other way.
   const undone = link(`${requested}...${deployed}`, "What this takes back");
   if (status === "behind") {
     return (
-      <p>
+      <p className="my-4">
         <strong>This goes back to an earlier commit.</strong> {undone}
       </p>
     );
   }
   return (
     <>
-      <p>
+      <p className="my-4">
         {status === "diverged"
           ? "This commit and the last approved deployment are on different lines of history."
           : "GitHub did not compare this commit with the last approved deployment, so please check it yourself."}
       </p>
-      <p className="std-links">
+      <p className={`my-4 ${LINKS}`}>
         {since} {undone}
       </p>
     </>
@@ -273,21 +298,22 @@ function Answer({ approval }: { approval: Approval }) {
   const decision = { approval, comment: comment.trim() || undefined };
   return (
     <>
-      {state === "requested" && !canApprove.allowed && <p className="std-muted">{canApprove.reason}.</p>}
+      {state === "requested" && !canApprove.allowed && (
+        <p className="my-4 text-muted">{canApprove.reason}.</p>
+      )}
       {(canApprove.allowed || canReject.allowed) && (
-        <div className="std-start">
-          <label className="std-field">
-            Comment (optional)
-            <textarea
+        <div className={FIELDS}>
+          <Field label="Comment (optional)">
+            <Textarea
               rows={3}
               maxLength={2000}
               value={comment}
               onChange={({ target }) => setComment(target.value)}
             />
-          </label>
+          </Field>
         </div>
       )}
-      <div className="std-actions">
+      <Actions>
         {canApprove.allowed && (
           <Confirm
             action="Approve"
@@ -313,7 +339,7 @@ function Answer({ approval }: { approval: Approval }) {
           />
         )}
         {isBusy && <span role="status">One moment…</span>}
-      </div>
+      </Actions>
       <Problem error={approve.error} />
       <Problem error={reject.error} />
       <Problem error={cancel.error} />
@@ -328,8 +354,8 @@ export function ApprovalSection({ environment }: { environment: Environment }) {
   const { repo, name } = environment;
   const { approverTeams, canRequest, warnings } = policy;
   return (
-    <div className="std-approval">
-      <p>
+    <div className="mt-4 border-t pt-4">
+      <p className="mb-3">
         {approverTeams.length > 0
           ? `Deployments need an approval from ${approverTeams.join(" or ")}. `
           : "Deployments need an approval. "}
@@ -338,7 +364,7 @@ export function ApprovalSection({ environment }: { environment: Environment }) {
         </Link>
       </p>
       {warnings.length > 0 && (
-        <ul className="std-warnings" aria-label="Warnings">
+        <ul className="mb-3 wrap-anywhere text-attention" aria-label="Warnings">
           {warnings.map((warning) => (
             <li key={warning}>Warning: {warning}.</li>
           ))}
@@ -346,11 +372,11 @@ export function ApprovalSection({ environment }: { environment: Environment }) {
       )}
       {canRequest.allowed ? (
         <details>
-          <summary>Ask for a deployment</summary>
+          <summary className="cursor-pointer">Ask for a deployment</summary>
           <RequestForm repo={repo} environment={name} policy={policy} />
         </details>
       ) : (
-        <p className="std-muted">{canRequest.reason}.</p>
+        <p className="text-muted">{canRequest.reason}.</p>
       )}
     </div>
   );
@@ -374,27 +400,25 @@ function RequestForm({ repo, environment, policy }: RequestFormProps) {
     if (asked.ok) navigate({ to: "/approvals/$approvalId", params: { approvalId: asked.data.id } });
   };
   return (
-    <form className="std-start" onSubmit={submit}>
+    <form className={FIELDS} onSubmit={submit}>
       {policy.canChooseCommit && (
-        <label className="std-field">
-          Commit (optional)
-          <input
+        <Field label="Commit (optional)">
+          <Input
             type="text"
             name="sha"
             pattern="\s*[0-9a-f]{40}\s*"
             title="The full SHA of the commit, with 40 characters"
             placeholder={`The newest one on ${data?.defaultBranch ?? "the default branch"}`}
           />
-        </label>
+        </Field>
       )}
-      <label className="std-field">
-        Comment (optional)
-        <textarea name="comment" rows={2} maxLength={2000} />
-      </label>
+      <Field label="Comment (optional)">
+        <Textarea name="comment" rows={2} maxLength={2000} />
+      </Field>
       <div>
-        <button type="submit" className="primary" disabled={request.isRunning}>
+        <Button type="submit" variant="primary" disabled={request.isRunning}>
           Ask for approval
-        </button>
+        </Button>
       </div>
       <Problem error={request.error} />
     </form>

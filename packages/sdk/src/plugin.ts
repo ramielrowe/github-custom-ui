@@ -1,6 +1,16 @@
 import type { ComponentType, ReactNode } from "react";
 import type { Conclusion, DeploymentState, RepoRef, Run, RunState } from "./api.generated.ts";
 import type { Environment } from "./data.ts";
+import type { AlertProps } from "./extend.tsx";
+import type { StatusProps } from "./status.tsx";
+import type { CardProps, CellProps, RowProps, TableProps } from "./ui/boxes.tsx";
+import type { ButtonProps } from "./ui/button.tsx";
+import type { ConfirmProps } from "./ui/confirm.tsx";
+import type { PersonNameProps } from "./ui/facts.tsx";
+import type { CheckboxProps, FieldProps, InputProps, SelectProps, TextareaProps } from "./ui/fields.tsx";
+import type { DialogProps, MenuProps } from "./ui/popups.tsx";
+import type { RepoPageProps } from "./ui/repo-page.tsx";
+import type { TabProps, TabsProps } from "./ui/tabs.tsx";
 
 /**
  * The places in standard pages that plugins can add to, with the props that each one passes.
@@ -11,7 +21,7 @@ export interface Slots {
   "home.main": object;
   /** In the header, before the signed-in person. */
   "header.end": object;
-  /** After the tabs that every page of a repo has, for example for a link to a page of the plugin. */
+  /** After the tabs that every page of a repo has. Fill it with a `Tab` that leads to a page of the plugin. */
   "repo.tabs": { repo: RepoRef };
   /** Beside the buttons on the page of a run. `run` is the attempt that the page shows. */
   "run.actions": { run: Run };
@@ -37,6 +47,34 @@ export interface Replaceables {
   /** The state of a run, a job or a step. */
   "run-status": { state: RunState; conclusion: Conclusion | null };
   "deployment-status": { state: DeploymentState };
+  /** The frame of every page about one repo, inside the layout. It holds the tabs and the slot `repo.tabs`. */
+  "repo-page": RepoPageProps;
+  /** What an address without a page shows. */
+  "page.not-found": object;
+
+  // The shared components. All pages are made of them, so replacing them changes the look everywhere. A
+  // replacement has to pass on all props that it does not use itself, because labels, focus and menus need them.
+  "ui.button": ButtonProps;
+  "ui.input": InputProps;
+  "ui.select": SelectProps;
+  "ui.textarea": TextareaProps;
+  "ui.checkbox": CheckboxProps;
+  "ui.field": FieldProps;
+  "ui.card": CardProps;
+  "ui.table": TableProps;
+  "ui.row": RowProps;
+  "ui.cell": CellProps;
+  "ui.tabs": TabsProps;
+  "ui.tab": TabProps;
+  "ui.status": StatusProps;
+  "ui.person-name": PersonNameProps;
+  "ui.confirm": ConfirmProps;
+  "ui.dialog": DialogProps;
+  "ui.menu": MenuProps;
+  /** Also shows errors before anyone is signed in, so it cannot use `useSession`. */
+  "ui.alert": AlertProps;
+  /** Also shows before anyone is signed in, so it cannot use `useSession`. */
+  "ui.loading": object;
 }
 
 type ParamName<Segment extends string> = Segment extends `$${infer Name}` ? Name : never;

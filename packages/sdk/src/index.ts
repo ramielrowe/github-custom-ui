@@ -28,12 +28,13 @@ export * from "./artifacts.ts";
 export { useSession } from "./context.ts";
 export * from "./data.ts";
 export { ApiError } from "./errors.ts";
-export { replaceable, Slot } from "./extend.tsx";
+export { Alert, Loading, replaceable, Slot } from "./extend.tsx";
 export { defineFilters, type Filters, type Param, params } from "./filters.ts";
 export {
   Link,
   type SearchParams,
   type Target,
+  useAppTitle,
   useFilters,
   useNavigate,
   useNavigation,
@@ -62,4 +63,14 @@ export {
   useChange,
   useLoad,
 } from "./requests.ts";
-export { DeploymentStatus, RunStatus } from "./status.tsx";
+export { DeploymentStatus, RunStatus, Status } from "./status.tsx";
+export { Card, Cell, Row, Table } from "./ui/boxes.tsx";
+export { Button } from "./ui/button.tsx";
+export { Confirm } from "./ui/confirm.tsx";
+export { CommitLink, Duration, PersonName, TimeAgo } from "./ui/facts.tsx";
+export { Checkbox, Field, Input, Select, Textarea, TextFilter } from "./ui/fields.tsx";
+export { Items, Load, Problem } from "./ui/loading.tsx";
+export { Dialog, Menu, type MenuItem } from "./ui/popups.tsx";
+export { useRepeat } from "./ui/repeat.ts";
+export { RepoPage } from "./ui/repo-page.tsx";
+export { Tab, Tabs } from "./ui/tabs.tsx";

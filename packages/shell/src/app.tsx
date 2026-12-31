@@ -1,18 +1,22 @@
+import { Alert, Loading, replaceable, useAppTitle } from "@github-custom-ui/sdk";
 import type { ApiClient, Registry } from "@github-custom-ui/sdk/shell";
 import { PluginBoundary, SdkProvider } from "@github-custom-ui/sdk/shell";
 import { createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from "@tanstack/react-router";
-import { type ComponentType, useEffect, useState } from "react";
+import { type ComponentType, type ReactNode, useEffect, useState } from "react";
 import { Layout } from "./layout.tsx";
 
 type Page = Registry["pages"][number];
+
+const NotFound = replaceable("page.not-found", () => <p>There is no such page.</p>);
 
 type PageViewProps = { page: Page; params: Record<string, string>; search: object };
 
 function PageView({ page, params, search }: PageViewProps) {
   const Component = page.component as ComponentType<{ params: Record<string, string> }>;
+  const appTitle = useAppTitle();
   return (
     <PluginBoundary plugin={page.plugin} retryOn={{ address: JSON.stringify([params, search]) }}>
-      <title>{`${page.title} · GitHub Custom UI`}</title>
+      <title>{`${page.title} · ${appTitle}`}</title>
       <Component params={params} />
     </PluginBoundary>
   );
@@ -25,7 +29,7 @@ function createAppRouter(pages: readonly Page[]) {
         <Outlet />
       </Layout>
     ),
-    notFoundComponent: () => <p>There is no such page.</p>,
+    notFoundComponent: () => <NotFound />,
   });
   const routes = pages.map((page) => {
     const route = createRoute({
@@ -58,8 +62,13 @@ function SignedOut({ leaveFor }: { leaveFor: (address: string) => void }) {
     const returnTo = pathname.replace(/^\/+/, "/") + search;
     leaveFor(`/auth/signed-out?${new URLSearchParams({ returnTo })}`);
   }, [leaveFor]);
-  return <p>You are signed out.</p>;
+  return <Outside>You are signed out.</Outside>;
 }
+
+/** What shows while the layout cannot, because nobody is known to be signed in. */
+const Outside = ({ children }: { children: ReactNode }) => (
+  <div className="mx-auto max-w-page p-6">{children}</div>
+);
 
 interface AppProps {
   api: ApiClient;
@@ -74,8 +83,16 @@ export function App({ api, registry, leaveFor }: AppProps) {
     <SdkProvider
       api={api}
       registry={registry}
-      loading={<p>Loading…</p>}
-      failed={(error) => <p role="alert">{error.message}</p>}
+      loading={
+        <Outside>
+          <Loading />
+        </Outside>
+      }
+      failed={(error) => (
+        <Outside>
+          <Alert>{error.message}</Alert>
+        </Outside>
+      )}
       signedOut={<SignedOut leaveFor={leaveFor} />}
     >
       <RouterProvider router={router} />

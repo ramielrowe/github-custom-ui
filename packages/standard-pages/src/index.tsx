@@ -7,7 +7,6 @@ import { RunDetails } from "./run.tsx";
 import { Runs } from "./runs.tsx";
 import { WorkflowDetails } from "./workflow.tsx";
 import { Workflows } from "./workflows.tsx";
-import "./standard-pages.css";
 
 /** The standard pages. They use only the SDK, like any team's plugin. */
 export default definePlugin({
