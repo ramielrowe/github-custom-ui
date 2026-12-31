@@ -18,14 +18,14 @@ The short version:
 
 ## Choose where data lives
 
-| Data                                  | Where                                                         | How long it lasts                                   |
-| ------------------------------------- | ------------------------------------------------------------- | --------------------------------------------------- |
-| What is live, and since when          | [Deployments](plugins.md#say-what-is-deployed) with a payload | Until someone deletes it                            |
-| What one run did or found out         | [Artifact](plugins.md#show-data-from-a-workflow)              | 90 days by default, and never longer than its run   |
-| How far a job is                      | [Live data](live-data.md)                                     | A day at most                                       |
-| What to do                            | Inputs of the workflow                                        | Not readable afterwards, so write them down         |
-| Which services and environments exist | A file in the repo, which the workflows and the plugin import | As long as the repo                                 |
-| Trends, statistics and audits         | [Your own service](plugins.md#use-data-from-your-own-service) | Your choice                                         |
+| Data                                  | Where                                                         | How long it lasts                                  |
+| ------------------------------------- | ------------------------------------------------------------- | -------------------------------------------------- |
+| What is live, and since when          | [Deployments](plugins.md#say-what-is-deployed) with a payload | Until someone deletes it                           |
+| What one run did or found out         | [Artifact](plugins.md#show-data-from-a-workflow)              | 90 days by default, and never longer than its run  |
+| How far a job is                      | [Live data](live-data.md)                                     | Until a day after the last update, or less         |
+| What someone asked for                | Inputs of the workflow                                        | The API does not return them, so save them as well |
+| Which services and environments exist | A file in the repo, which the workflows and the plugin import | As long as the repo                                |
+| Trends, statistics and audits         | [Your own service](plugins.md#use-data-from-your-own-service) | Your choice                                        |
 
 **Runs expire too.** Since October 2026, GitHub deletes workflow runs after
 [the same period as artifacts and logs](https://docs.github.com/en/organizations/managing-organization-settings/configuring-the-retention-period-for-github-actions-artifacts-and-logs-in-your-organization).
@@ -49,7 +49,7 @@ A plugin runs in a browser, and people can start the workflow without it. So the
 To avoid two sets of rules, put them into one module without dependencies on Node or the browser. In the shop,
 [`decide`](https://github.com/ramielrowe-test-org/custom-ui-test/blob/main/shared/deployments.ts) gets the state and a request, and
 answers with a plan or a reason. The form calls it to show what would happen. The workflow calls it again with fresh data, and only
-that answer counts. When the plugin is older than the workflow, the worst result is a refusal with a clear reason.
+that answer counts. An older plugin can show a wrong preview, but it cannot get around the rules.
 
 The workflow then writes its decision down as an artifact, also when it refuses. So the page of a deployment does not have to work out
 again what happened, with rules that may have changed since.
@@ -58,7 +58,7 @@ again what happened, with rules that may have changed since.
 
 It is tempting to change a workflow and its plugin in one pull request, and to think of it as one step. It is not:
 
-- **Workflows change with the merge.** The next run uses the new version.
+- **Workflows change with the merge.** Runs that start later use the new version. Those that already wait or run keep the old one.
 - **The plugin changes when someone updates the app.** That can be days later. A tab that is already open keeps the old code
   until someone reloads it.
 - **Old runs keep their old scripts.** Someone can
@@ -71,15 +71,15 @@ So each reader meets older data, and also newer data. The second case is easy to
 
 These are the connections between a workflow and a plugin. GitHub checks only the first one:
 
-| Connection                       | When it breaks                                                              |
-| -------------------------------- | --------------------------------------------------------------------------- |
-| Inputs of the workflow           | GitHub refuses to start the run                                             |
-| Payload of a deployment          | The page can show an older version as live                                  |
-| Files in an artifact             | The page shows an error, if `parse` checks the data                         |
-| Names of artifacts and live data | The data seems to be missing                                                |
-| Names of jobs and steps          | The page finds no progress or no reason for a failure                       |
-| `run-name`, if the plugin reads it | Runs disappear from lists                                                 |
-| File name of the workflow        | GitHub treats it as a new workflow, and the old runs stay with the old one  |
+| Connection                         | When it breaks                                                             |
+| ---------------------------------- | -------------------------------------------------------------------------- |
+| Inputs of the workflow             | GitHub refuses to start the run                                            |
+| Payload of a deployment            | The page can show an older version as live                                 |
+| Files in an artifact               | The page shows an error, if `parse` checks the data                        |
+| Names of artifacts and live data   | The data seems to be missing                                               |
+| Names of jobs and steps            | The page finds no progress or no reason for a failure                      |
+| `run-name`, if the plugin reads it | Runs disappear from lists                                                  |
+| File name of the workflow          | GitHub treats it as a new workflow, and the old runs stay with the old one |
 
 Most of these fail silently. Put the names into one shared file, and compare it with the YAML in
 [a test](https://github.com/ramielrowe-test-org/custom-ui-test/blob/main/shared/workflows.test.ts). The parts that people read, such as
@@ -89,11 +89,12 @@ titles of steps, are the ones that get reworded without a second thought.
 
 Most changes need no plan. These are safe at any time:
 
-- **Add a field.** Readers have to ignore fields that they don't know, and need a default for data from before.
+- **Add a field**, if a reader that ignores it is still right. Readers have to skip fields that they don't know, and need a default for
+  data from before.
 - **Stop using a field**, as long as you still write it.
 
 Everything else is a breaking change for someone: to remove or rename a field, or to give it another meaning. So is a new value where
-readers expect one of a fixed list. If the meaning changes, such as from seconds to milliseconds, choose a new name. Nobody can see from
+readers expect one of a fixed list. A new field can be one too. With a new `region`, code that ignores it would take two regions for one. If the meaning changes, such as from seconds to milliseconds, choose a new name. Nobody can see from
 the number alone that it changed.
 
 ### Take a breaking change in steps
@@ -102,21 +103,24 @@ Suppose that `sha` and `message` should become `commit: { sha, message }`:
 
 1. **Write both.** Read `commit` first, and fall back to the old fields. Also let the reader accept the next format number, although
    nothing writes it yet. Then update the app, and wait until the last run from before is 30 days old.
-2. **Write only `commit`**, and raise the format number. Now wait until no data in the old format matters any more.
-3. **Remove the fallback.**
+2. **Write only `commit`**, and raise the format number. Then wait until every service was deployed again to every environment, and until
+   the last artifact with the old format has expired.
+3. **Remove the fallback.** A page that shows the history of deployments needs it for good, because deployments don't expire.
 
-Don't forget the next number in step 1. Without it, the reader from step 1 understands the new data, but refuses it because of the number.
+Two details of step 1 are easy to miss:
+
+- **The next number.** Without it, the reader from step 1 understands the new data, but refuses it because of the number.
+- **Copies.** A test report can contain the release that was tested. If your code reads a release and saves the result in the report, it saves
+  only the newest shape, and older readers fail. So everything that writes a release has to go through one function that writes both.
 
 Until step 2, you can revert everything, and it does no harm to wait there for a long time. After step 2, you can only go back as far
 as step 1. Code from before that cannot read the new data.
 
-For step 3, artifacts take care of themselves, because they expire. Deployments don't. But only the newest successful deployment of
-each service says what is live. So once every service was deployed again to every environment, the old format is only history.
-
 **Inputs go the other way round**, because there the workflow is the reader. First add the input to the workflow, with a default. Then
-send it from the plugin. To remove one, stop sending it first. GitHub refuses a run with an unknown input or without a required one, so a
+send it from the plugin. To remove one, stop sending it first, update the app, and give open tabs time to reload. GitHub refuses a run with an unknown input or without a required one, so a
 new `required: true` locks out every app that is not updated yet. If you can't control the order, `useWorkflowForm` lists the inputs that
-the workflow has on a branch.
+the workflow has on a branch. Never change what an input or its default means, because an older app would start something else than it
+says. Add a new input instead.
 
 ### Add a number to each format
 
@@ -143,7 +147,7 @@ export function readRelease(data: unknown): Release {
 - **Give the rest of your code only the newest shape.** Older formats then exist in one function, and not in every component.
 - **Use one number for one artifact**, in its summary. Files with details come from the same upload.
 - **Keep the number with nested data.** A test report that contains a deployment's payload has two formats, and they change at
-  different times.
+  different times. Old formats can also hide there, after every service was deployed again.
 - **Fix a few fields for good**, outside of the numbering. You need to know which service a payload is about even if you can't read the
   rest.
 
@@ -178,13 +182,19 @@ version, with no sign that something is wrong. If the workflow uses the same fun
 Separate the two questions. First ask "is this ours?", with a field that never changes. Then read it, and let an error be an error:
 
 ```ts
-const latest = deployments.find(({ state, payload }) => state === "success" && serviceOf(payload) === service);
+const latest = deployments.find(
+  ({ state, payload }) => state === "success" && serviceOf(payload) === service,
+);
 const live = latest && readRelease(latest.payload); // throws when it is too new
 ```
 
-In the plugin, say what helps: "Reload the page. If that does not help, update the app." In the workflow, stop. This can block deployments
-until someone fixes it, so describe the way out for your team. In the shop, someone with write access can set the status of
-that deployment to `inactive`.
+`useDeployments` loads the list in parts. So call `loadMore` while `hasMore` is true, before you say that something was never deployed. In the
+shop, [`useEnvironment`](https://github.com/ramielrowe-test-org/custom-ui-test/blob/main/plugin/src/data.ts) does all of this.
+
+In the plugin, say what helps: "Reload the page. If that does not help, update the app." In the workflow, stop. This blocks deployments
+until someone fixes it, so describe the way out for your team. The good one is to bring back a version that can read the data. If that is
+impossible, someone with write access can set that deployment to `inactive`, and has to deploy the service again at once. Until
+then, nobody can tell what is live.
 
 Live data is the exception. It is gone soon, and it only shows progress. If you can't read it, show the state of the job instead.
 
@@ -194,6 +204,7 @@ Save a few real payloads and artifacts in the repo, and let a test read all of t
 [`shared/samples`](https://github.com/ramielrowe-test-org/custom-ui-test/tree/main/shared/samples). Two rules make this work:
 
 - **Never edit a sample.** If a change breaks the test, it also breaks data that exists. Add a new sample for each new format.
+  Delete one only when you remove the support for its format, in step 3.
 - **Check the meaning too**, and not only that nothing throws. A default can hide a field that moved.
 
 Add one test with a number that is too high. It is the only one that shows what an old app does with new data.
@@ -205,8 +216,7 @@ old plugin read what the new version writes, and the other way round.
 
 **More services.** Create one deployment for each service, with a `task` such as `deploy:api`. Services can then move and fail
 independently. In the workflow, ask GitHub for one `task` at a time once there are many. `useDeployments` has no such filter yet. It goes
-through the deployments of an environment from the newest on, so a service that is rarely deployed is far down the list. If you
-always deploy everything together, one deployment with all versions is simpler and faster to read.
+through the deployments of an environment from the newest on, so a service that is rarely deployed is far down the list.
 
 **More environments.** Read the list from the shared file, and put the name into the path of the page, such as
 `/environments/$name`. The shop has only two, with a page for each, and would have to change this first. Names of environments often
@@ -214,19 +224,22 @@ contain a hyphen, so check that everything that reads names can handle `eu-stagi
 
 **More repos.** Let one repo own the format. Put the code that writes it into an action or a reusable workflow, so that the
 other repos can't drift apart. They will use different versions of it, so all versions that are in use have to stay readable. That is
-the same rule as before, only for longer. Put the repo's name into paths and keys from the start, because that is hard to add later.
+the same rule as before, only for longer. Let the repos pin a commit, because a run that starts again
+[can otherwise get a newer reusable workflow](https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations)
+than the first time. Put the repo's name into paths and keys from the start.
 
 **More teams.** Give each team its own plugin, and combine them in `custom-ui.json`. Teams should share data formats, and not
 components from each other's plugins. Only one plugin can replace a part such as `layout`, so agree on who owns it.
 
 **More people.** Everyone uses their own
-[hourly limit of GitHub](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api), normally 5,000 requests.
+[hourly limit of GitHub](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api), normally 5,000 requests. It is
+15,000 if an organization on GitHub Enterprise Cloud owns the app.
 Answers that did not change are free, but the first visit is not. A page of 20 deployments costs more than 20 requests, and each
 file from an artifact costs a few. So an overview with a report for each of 50 runs is slow and expensive. Show the state of the runs, and load a
 report when someone opens it. When an overview needs numbers from many runs, it is time for a service of your own.
 
 **Links.** People save the addresses of your pages and paste them into tickets. When a page moves, keep the old path and let it
-open the new one with `useNavigate`. Filters in an address fall back to their default when they make no sense, so a renamed filter is
+open the new one with `useNavigate` and `replace: true`. Filters in an address fall back to their default when they make no sense, so a renamed filter is
 ignored without an error. Be careful with that in forms that start something.
 
 **The app itself.** Build your image from a fixed `sha-` tag of the [builder](plugins.md#build-an-image-from-your-own-repo), and
@@ -249,14 +262,14 @@ The shop had no format numbers at first, and its reader skipped what it could no
 [above](#take-a-breaking-change-in-steps), and let each version of the reader look for the live version of a service. An older deployment was
 there too:
 
-| Reader                       | Before the change | Step 1 data | Step 2 data           |
-| ---------------------------- | ----------------- | ----------- | --------------------- |
-| First version, without check | Right             | Right       | **An older version**  |
-| With a check of the number   | Right             | Right       | Error                 |
-| Step 1 and step 2            | Right             | Right       | Right                 |
-| Step 3                       | Error             | Right       | Right                 |
+| Reader                       | Before the change | Step 1 data | Step 2 data          |
+| ---------------------------- | ----------------- | ----------- | -------------------- |
+| First version, without check | Right             | Right       | **An older version** |
+| With a check of the number   | Right             | Right       | Error                |
+| Step 1 and step 2            | Right             | Right       | Right                |
+| Step 3                       | Error             | Right       | Right                |
 
-The bold one was worse than a wrong page. The scripts of the first version also check that nobody has deployed since their
+The bold result does more harm than a wrong page. The scripts of the first version also check that nobody has deployed since their
 plan. They skipped the newer deployment there too, and deployed over it. With real servers, last week's job would have replaced
 the work of another pull request.
 
