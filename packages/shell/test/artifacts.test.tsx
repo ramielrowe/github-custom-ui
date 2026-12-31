@@ -243,8 +243,14 @@ test("the sample plugin shows test results on the page of a run", async () => {
     "GET /repos/acme/web": () => Response.json(web),
     "GET /repos/acme/web/runs/7": () => Response.json(run),
     "GET /repos/acme/web/runs/7/jobs": () => page(),
-    [LIST]: () => page({ ...artifact, name: "test-results" }),
+    // The plugin asks for one name, and the page for all.
+    [LIST]: ({ url }) => {
+      const results = { ...artifact, name: "test-results" };
+      const all = [{ ...artifact, id: 10, name: "coverage" }, results];
+      return page(...(new URL(url).searchParams.has("name") ? [results] : all));
+    },
     [FILE]: () => new Response('{"passed":41,"failed":2}'),
   });
   expect(await screen.findByText("41 passed, 2 failed")).toBeTruthy();
+  expect(await screen.findByRole("link", { name: "coverage" })).toBeTruthy();
 });
