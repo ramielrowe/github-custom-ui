@@ -82,6 +82,15 @@ impl Backend {
     }
 }
 
+/// Whether the text has a person's token of the simulated GitHub in it, or the first part of one. The digits
+/// count too, because a random cookie can contain `ghu_`.
+pub fn has_token(text: &str) -> bool {
+    ["ghu_", "ghr_"].iter().any(|kind| {
+        let mut parts = text.split(kind).skip(1);
+        parts.any(|rest| rest.bytes().take_while(u8::is_ascii_hexdigit).count() >= 16)
+    })
+}
+
 pub fn app_of(state: &AppState) -> Router {
     app(state.clone())
 }
@@ -105,7 +114,7 @@ impl Person {
         let response = self.app.clone().oneshot(request.unwrap()).await.unwrap();
         let status = response.status();
         let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        assert!(!String::from_utf8_lossy(&body).contains("ghu_"), "a browser got a token");
+        assert!(!has_token(&String::from_utf8_lossy(&body)), "a browser got a token");
         (status, serde_json::from_slice(&body).unwrap_or_default())
     }
 
