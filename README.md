@@ -2,13 +2,14 @@
 
 GitHub Custom UI is a self-hosted, customizable frontend for GitHub Actions, deployments and environments.
 It runs as your own GitHub App and serves one organization. People sign in with GitHub and act as themselves,
-so their existing repo permissions apply. Teams can extend or replace any page with React plugins.
+so their existing repo permissions apply. With React plugins, teams can add their own pages, and extend or
+replace the built-in ones.
 
 The project is still young. Today it can:
 
 - list workflow runs, with their jobs, steps and logs
-- dispatch, re-run and cancel workflows
-- show the current deployment of each environment, and its history
+- dispatch, re-run and cancel workflow runs, and enable or disable workflows
+- show the latest deployment of each environment, and the deployment history
 - load plugins with your own pages and components
 
 Logs are available once a job has finished. Until then, the page links to the live log on GitHub.
@@ -26,7 +27,7 @@ The first start takes a few minutes, because it compiles the backend. When it is
 setup link. Open it to register and install the app, then sign in as Alice, Bob or Carol. The simulator asks
 for no password.
 
-Frontend changes reload in the browser. Changes to the Rust code restart the affected services.
+Frontend changes reload in the browser. Changes to the Rust code restart the backend and the simulator.
 
 ## Run it against GitHub
 
@@ -68,9 +69,10 @@ If the tunnel is not up within a minute, the backend logs a warning and starts w
 depends on the setup:
 
 - **Before the setup:** restart the stack and wait for the tunnel. An app that is registered without a webhook
-  URL never receives webhooks.
-- **After the setup:** everything still works, but open pages don't update until you reload them. Restart the
-  stack to try again.
+  URL never receives webhooks. If your network blocks the tunnel, you can still do the setup and work without
+  live updates.
+- **After the setup:** everything still works, but open pages no longer update live. Reload them to see
+  changes, or restart the stack to try the tunnel again.
 
 A tunnel can also drop later. If open pages stop updating, restart the stack.
 
@@ -89,13 +91,13 @@ development.
 | `DATABASE_URL` | yes | The PostgreSQL connection URL. |
 | `GITHUB_TEAM` | no | The slug of a team. Only its members can sign in, including members of its child teams. |
 | `WEBHOOK_URL` | no | Where GitHub delivers webhooks. With an HTTPS `PUBLIC_URL`, it defaults to `/webhooks/github` on that origin. |
-| `FRONTEND_DIR` | no | The built frontend, which `npm run build` writes to `packages/shell/dist`. Without it, the backend serves no frontend. |
+| `FRONTEND_DIR` | no | The built frontend, which `npm run build` writes to `packages/shell/dist`. Without it, the backend serves no frontend. The Compose stack leaves it out, because Vite serves the frontend there. |
 | `DISABLED_ACTIONS` | no | A comma-separated list of actions to turn off for everyone: `run.cancel`, `run.rerun`, `workflow.dispatch`, `workflow.enable` and `workflow.disable`. |
 | `PORT` | no | The port to listen on. The default is 4000. |
 
-If you change `PUBLIC_URL` after the setup, update it in the GitHub App's settings too. The backend updates a
-changed `WEBHOOK_URL` on GitHub by itself. If there was no webhook URL during the setup, you have to
-[register the app again](#register-the-app-again).
+If you change `PUBLIC_URL` after the setup, also update the homepage, callback and setup URLs in the GitHub
+App's settings. The backend updates a changed `WEBHOOK_URL` on GitHub by itself. If there was no webhook URL
+during the setup, you have to [register the app again](#register-the-app-again).
 
 ## Operations
 
@@ -115,7 +117,7 @@ everything else still works, and a reload shows the current state.
 ### Audit log
 
 Every change that someone makes through the app is recorded in the `audit_log` table, with the person, the
-action, the time and the outcome. For workflow dispatches, it records the names of the inputs but not their
+repo, the action, the time and the outcome. For workflow dispatches, it records the names of the inputs but not their
 values, because those could contain secrets.
 
 ### Register the app again
@@ -123,7 +125,8 @@ values, because those could contain secrets.
 You need this if you lose the encryption key, or if the app was registered without a webhook URL.
 
 1. Delete the app on GitHub.
-2. If you lost the key, set a new `ENCRYPTION_KEY`.
+2. If you lost the key, set a new `ENCRYPTION_KEY`. If the webhook URL was missing, set `WEBHOOK_URL`. In the
+   Compose stack, the tunnel sets it for you.
 3. Run the backend once with the `forget-app` command. This also signs everyone out. With the Compose stack,
    the command is:
 
@@ -131,7 +134,8 @@ You need this if you lose the encryption key, or if the app was registered witho
    docker compose -f compose.yaml -f compose.github.yaml run --rm backend cargo run -p backend forget-app
    ```
 
-4. Start the backend and open the new setup link from the log.
+4. Start the backend, or restart it if it is still running. In the Compose stack, check the log for a tunnel
+   warning first. Then open the new setup link.
 
 The command in step 3 also starts the tunnel and the database. If you don't want to start the stack again,
 stop them with:
@@ -145,7 +149,8 @@ docker compose -f compose.yaml -f compose.github.yaml down
 A plugin is a package of React components that is built into the frontend. It can add pages, fill slots in the
 standard pages, or replace parts of the UI. `custom-ui.json` lists the plugins to include.
 
-[Write a plugin](docs/plugins.md) covers the SDK, and `examples/release-board` is a working sample.
+[Write a plugin](docs/plugins.md) covers the SDK, and [`examples/release-board`](examples/release-board) is a working
+sample.
 
 ## Repository layout
 
