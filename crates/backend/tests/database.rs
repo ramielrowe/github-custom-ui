@@ -193,6 +193,8 @@ async fn a_backup_can_be_made_while_the_backend_runs() {
     let source = folder.path().join("test.db");
     let other = tempfile::tempdir().unwrap();
     let backup = other.path().join("test.db");
+    // Like after a backup that was interrupted.
+    std::fs::write(other.path().join("test.db.partial"), "half").unwrap();
     back_up(&source, &backup).await.unwrap();
     assert_eq!(backup.metadata().unwrap().permissions().mode() & 0o777, 0o600);
 

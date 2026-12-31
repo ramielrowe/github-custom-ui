@@ -9,7 +9,7 @@ use sqlx::{
 };
 use std::{
     collections::HashMap,
-    fs::{File, OpenOptions, TryLockError, canonicalize, remove_file},
+    fs::{File, OpenOptions, TryLockError, canonicalize, hard_link, remove_file},
     os::unix::fs::OpenOptionsExt,
     path::Path,
     sync::{Arc, Mutex, PoisonError},
@@ -91,21 +91,30 @@ impl Sqlite {
 pub async fn back_up(path: &Path, to: &Path) -> anyhow::Result<()> {
     let options = SqliteConnectOptions::new().filename(path).busy_timeout(Duration::from_secs(5));
     let mut database = options.connect().await.context("the database file cannot be opened")?;
+    anyhow::ensure!(!to.try_exists()?, "the backup file already exists");
+    // It gets its real name only when it is complete, because half a backup can look like an empty database.
+    let mut partial = to.as_os_str().to_owned();
+    partial.push(".partial");
+    let partial = Path::new(&partial);
+    if partial.try_exists()? {
+        remove_file(partial).context("an earlier, unfinished backup cannot be deleted")?;
+    }
     // SQLite writes into an empty file too, and this one is readable for nobody else.
-    let file = OpenOptions::new().create_new(true).write(true).mode(0o600).open(to);
-    let file = file.context("the backup file already exists or cannot be created")?;
+    let file = OpenOptions::new().create_new(true).write(true).mode(0o600).open(partial);
+    let file = file.context("the backup file cannot be created")?;
     let copy = async {
-        let to = canonicalize(to)?;
-        let to = to.to_str().context("the name of the backup file is not UTF-8")?;
-        sqlx::query("vacuum into $1").bind(to).execute(&mut database).await?;
+        let full = canonicalize(partial)?;
+        let name = full.to_str().context("the name of the backup file is not UTF-8")?;
+        sqlx::query("vacuum into $1").bind(name).execute(&mut database).await?;
         file.sync_all()?;
+        // Unlike a rename, this never replaces a file.
+        hard_link(&full, to)?;
+        File::open(full.parent().context("the backup file has no folder")?)?.sync_all()?;
         anyhow::Ok(())
     };
-    if let Err(error) = copy.await {
-        // Half a backup could be taken for a good one.
-        let _ = remove_file(to);
-        return Err(error.context("the backup failed"));
-    }
+    let copied = copy.await;
+    let _ = remove_file(partial);
+    copied.context("the backup failed")?;
     database.close().await?;
     Ok(())
 }

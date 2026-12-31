@@ -1,7 +1,8 @@
 # Runs the app as one container that keeps its data in a SQLite file. The README says how.
 # Unlike the `compose.yaml` in the root of the repo, this is for production.
 
-name: github-custom-ui
+# Not the name of the folder, which the development stack uses.
+name: custom-ui
 
 services:
   app:

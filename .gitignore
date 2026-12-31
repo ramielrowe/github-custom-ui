@@ -3,3 +3,6 @@ dist/
 target/
 .env
 *.pem
+*.db
+*.db-*
+*.db.*

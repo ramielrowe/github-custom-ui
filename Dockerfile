@@ -18,7 +18,7 @@ COPY Cargo.toml Cargo.lock ./
 COPY crates crates
 # `target` is not a cache mount on purpose. Cargo compares times of files, and with a cache that several
 # checkouts share, it could take the binary of another one.
-RUN --mount=type=cache,id=github-custom-ui-cargo,target=/usr/local/cargo/registry \
+RUN --mount=type=cache,id=github-custom-ui-cargo,target=/usr/local/cargo/registry,sharing=locked \
     cargo build --release --locked -p backend
 RUN mkdir /data
 

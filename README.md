@@ -106,10 +106,16 @@ docker compose up --build --detach
 docker compose logs app
 ```
 
-The log contains the setup link, which registers the GitHub App. Set up HTTPS and make sure that GitHub can reach
-the webhook URL before you open it.
+The log contains the setup link, which registers the GitHub App. Before you open the link, set up HTTPS and make
+sure that GitHub can reach the webhook URL.
 
-To update, pull the changes and run the `up` command again.
+To update, make a [backup](#database) first, because an older version cannot open an updated database. Then pull
+the changes and run:
+
+```sh
+docker compose build --pull
+docker compose up --detach
+```
 
 ### Reverse proxy
 
@@ -118,15 +124,19 @@ for `PUBLIC_URL`. Use HTTP/2, because every visible tab keeps one connection ope
 should not buffer or time out these responses. They carry a keep-alive every 15 seconds.
 
 GitHub and your runners only need `/webhooks/github` and `/deploy-check`. If the app is on a private network,
-expose these two paths on another hostname, and set `WEBHOOK_URL` to it.
+expose these two paths on another hostname. Then set `WEBHOOK_URL` to the full URL, such as
+`https://hooks.example.com/webhooks/github`. Deploy jobs use `https://hooks.example.com` for the approval step.
 
-To try the image on your own machine without a proxy, set `PUBLIC_URL=http://localhost:4000`. GitHub cannot send
-webhooks then, so there are no live updates.
+To try the image on your own machine without a proxy, set `PUBLIC_URL=http://localhost:4000`. GitHub cannot reach
+it then, so there are no live updates, and approvals do not work. Before you move to a public address,
+[register the app again](#register-the-app-again).
 
 ### Add your plugins
 
-Keep your plugins in your fork, for example in `packages/acme-releases`. Run `npm install` once to add the new
-package to `package-lock.json`, and list it in `custom-ui.json`. The next build includes it.
+[Write a plugin](docs/plugins.md) explains how to build one. Keep your plugins in your fork, for example in
+`packages/acme-releases`. Run `npm install` once to add the new package to `package-lock.json`, and list it in
+`custom-ui.json`. If a plugin calls another service, add the address to `connect` in the same file. The next build
+includes the plugin.
 
 To leave `custom-ui.json` as it is, use a file of your own. Set `CUSTOM_UI_CONFIG` in `deploy/.env` to its path,
 relative to the root of the repo.
@@ -143,6 +153,8 @@ The image also runs on Kubernetes and other container platforms, with the settin
 - Allow 30 seconds for a graceful stop.
 - With PostgreSQL, set `DATABASE_URL` and leave out the volume.
 
+`deploy/compose.yaml` passes on only the variables that it lists. To change others, edit the file.
+
 ## Configuration
 
 The backend is configured through environment variables. The Compose files set the required ones for
@@ -155,8 +167,8 @@ development.
 | `ENCRYPTION_KEY`   | yes      | 32 random bytes in base64. It encrypts the stored credentials, so keep it apart from the database.                                                                                                                                  |
 | `DATABASE_URL`     | yes      | The database: a PostgreSQL URL, or a file such as `sqlite:///data/custom-ui.db`. See [Database](#database).                                                                                                                         |
 | `GITHUB_TEAM`      | no       | The slug of a team. Only its members can sign in, including members of its child teams.                                                                                                                                             |
-| `WEBHOOK_URL`      | no       | Where GitHub delivers webhooks. With an HTTPS `PUBLIC_URL`, it defaults to `/webhooks/github` on that origin.                                                                                                                       |
-| `FRONTEND_DIR`     | no       | The built frontend, which `npm run build` writes to `packages/shell/dist`. Without it, the backend serves no frontend. The Compose stack leaves it out, because Vite serves the frontend there.                                     |
+| `WEBHOOK_URL`      | no       | The full URL where GitHub delivers webhooks. With an HTTPS `PUBLIC_URL`, it defaults to `/webhooks/github` on that origin.                                                                                                          |
+| `FRONTEND_DIR`     | no       | The built frontend, which `npm run build` writes to `packages/shell/dist`. The image sets it. Without it, the backend serves no frontend. The Compose stack leaves it out, because Vite serves the frontend there.                  |
 | `DISABLED_ACTIONS` | no       | A comma-separated list of actions to turn off for everyone: `run.cancel`, `run.rerun`, `workflow.dispatch`, `workflow.enable`, `workflow.disable`, `approval.request`, `approval.approve`, `approval.reject` and `approval.cancel`. |
 | `PORT`             | no       | The port to listen on. The default is 4000.                                                                                                                                                                                         |
 
@@ -194,18 +206,21 @@ miss recent changes. With the setup in `deploy`, run:
 ```sh
 docker compose exec app backend backup /data/backup.db
 docker compose cp app:/data/backup.db .
+docker run --rm --volume custom-ui_data:/data debian:trixie-slim rm /data/backup.db
 ```
 
-The command never replaces a file, so use a new name each time.
+The last command deletes the copy on the volume. The image has no shell, so it takes another container. Store the
+backup away from the repo and from the encryption key.
 
 To restore a backup, stop the backend, delete `custom-ui.db-wal` and `custom-ui.db-shm`, and replace
-`custom-ui.db` with the backup. The file has to belong to the user that runs the backend. The image has no shell,
-so with the setup in `deploy`, use another container for this:
+`custom-ui.db` with the backup. The file has to belong to the user that runs the backend. With the setup
+in `deploy`, run:
 
 ```sh
 docker compose stop
-docker run --rm --volume github-custom-ui_data:/data --volume "$PWD:/backup:ro" debian:trixie-slim sh -c \
-  'cd /data && rm -f custom-ui.db-wal custom-ui.db-shm && install -o 65532 -g 65532 -m 600 /backup/backup.db custom-ui.db'
+docker run --rm --volume custom-ui_data:/data --volume "$PWD:/backup:ro" debian:trixie-slim sh -c \
+  'cd /data && install -o 65532 -g 65532 -m 600 /backup/backup.db new.db &&
+   rm -f custom-ui.db-wal custom-ui.db-shm && mv new.db custom-ui.db'
 docker compose start
 ```
 
@@ -257,11 +272,12 @@ You need this if you lose the encryption key, or if the app was registered witho
    docker compose run --rm app forget-app
    ```
 
-4. Start the backend, or restart it if it is still running. In the Compose stack, check the log for a tunnel
-   warning first. Then open the new setup link.
+4. Start the backend, or restart it if it is still running. With the setup in `deploy`, use
+   `docker compose up --detach`, because `start` and `restart` ignore changes in `.env`. In the Compose stack,
+   check the log for a tunnel warning first. Then open the new setup link.
 
-The command in step 3 also starts the tunnel and the database. If you don't want to start the stack again,
-stop them with:
+In the Compose stack, the command in step 3 also starts the tunnel and the database. If you don't want to start the
+stack again, stop them with:
 
 ```sh
 docker compose -f compose.yaml -f compose.github.yaml down
