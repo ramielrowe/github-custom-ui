@@ -69,7 +69,9 @@ pub enum Address {
 
 impl Address {
     pub fn parse(text: &str) -> Option<Self> {
-        match text.split_once("://")? {
+        let text = text.trim();
+        let (scheme, path) = text.split_once("://")?;
+        match (&*scheme.to_ascii_lowercase(), path) {
             ("postgres" | "postgresql", _) => {
                 text.parse().ok().map(|options| Self::Postgres(Box::new(options)))
             }
@@ -115,5 +117,27 @@ impl Database {
 
     pub async fn check(&self) -> Result<()> {
         execute!(self, "select 1").map(drop)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn addresses_are_understood() {
+        for text in ["postgres://a:b@c/d", "PostgreSQL://c/d", " postgres://c/d\n"] {
+            assert!(matches!(Address::parse(text), Some(Address::Postgres(_))), "{text}");
+        }
+        let path = |text| match Address::parse(text) {
+            Some(Address::Sqlite(path)) => Some(path),
+            _ => None,
+        };
+        assert_eq!(path("sqlite:///data/a.db\n"), Some("/data/a.db".into()));
+        assert_eq!(path("sqlite://a.db"), Some("a.db".into()));
+        for text in ["sqlite://", "sqlite::memory:", "sqlite://:memory:", "sqlite://a?mode=ro"] {
+            assert!(path(text).is_none(), "{text}");
+        }
+        assert!(Address::parse("mysql://a/b").is_none());
     }
 }

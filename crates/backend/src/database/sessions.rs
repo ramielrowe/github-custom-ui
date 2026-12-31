@@ -55,8 +55,9 @@ pub async fn create(database: &Database, new: &New) -> Result<()> {
 
 /// Remembers a check of someone's access. `checked_at` stays the same if there is none.
 ///
-/// With PostgreSQL, this does nothing while the session is locked. A refresh can hold the lock for as long as GitHub takes.
-/// Waiting for it would use up the database connections, so then a later request checks again.
+/// With PostgreSQL, this does nothing while the session is locked. A refresh can hold the lock for as long
+/// as GitHub takes. Waiting for it would use up the database connections, so then a later request checks
+/// again.
 pub async fn set_checked(
     database: &Database,
     id: &[u8],

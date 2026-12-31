@@ -157,6 +157,7 @@ All SQL is in `crates/backend/src/database`. Other modules call its functions an
   `sessions::lock` with PostgreSQL.
 - Compare names of environments by `environment_key`, and never with the database's `lower`.
 - Migrations are in `crates/backend/migrations`, and run when the backend starts. A change needs one in each
-  folder, with the same number. A test compares the tables. Never change one that is on `main`.
+  folder, with the same number. A test compares columns and names of indexes, but not checks or conditions.
+  Never change one that is on `main`.
 - Tests that need a database are functions that take a `Database` and are listed in `on_both!`. That makes a
   test with each kind. For PostgreSQL only, use `#[sqlx::test(migrator = "backend::database::POSTGRES_MIGRATIONS")]`.

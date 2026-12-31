@@ -1166,8 +1166,8 @@ async fn nobody_gets_the_frontend_when_sessions_cannot_be_checked(database: Data
 }
 
 async fn a_new_frontend_can_be_published_by_switching_a_link(database: Database) {
-    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("frontend-link");
-    let _ = fs::remove_dir_all(&folder);
+    let folder = tempfile::tempdir().unwrap();
+    let folder = folder.path();
     let link = folder.join("current");
     let publish = |version: &str| {
         fs::create_dir_all(folder.join(version)).unwrap();

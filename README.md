@@ -118,15 +118,19 @@ The frontend bundle contains your plugins, so the backend serves it only to peop
 
 The backend supports PostgreSQL and SQLite. It creates the tables and updates them when it starts.
 
-SQLite is the simpler choice. It needs no database server, and everything is in one file. It has a few limits:
+SQLite is the simpler choice, because it needs no database server. It has a few limits:
 
 - Only one copy of the backend can run. A second one waits up to 30 seconds for the first to stop, and then
   exits. On your host, choose a deployment strategy that stops the old copy first. Each update has a short
   downtime.
-- The file has to be on a local disk or a block volume that survives restarts, and its folder has to exist.
-  Network filesystems such as NFS do not work.
-- To back it up while the backend runs, use `sqlite3 custom-ui.db "VACUUM INTO 'backup.db'"`. A plain copy of
-  the file can miss recent changes.
+- The file has to be in a folder that exists, on a local disk or a block volume that survives restarts. Mount the
+  whole folder, because SQLite keeps more files beside the database. Network filesystems such as NFS do not
+  work.
+- Do not write to the database with other tools while the backend runs.
+
+To back up SQLite while the backend runs, use `sqlite3 custom-ui.db "VACUUM INTO 'backup.db'"`. A plain copy of
+the file can miss recent changes. To restore a backup, stop the backend, delete `custom-ui.db-wal` and
+`custom-ui.db-shm`, and replace `custom-ui.db` with the backup.
 
 The path in the URL needs three slashes to be absolute, and URL options are not supported. With PostgreSQL, you
 can run several copies and update them without downtime.
