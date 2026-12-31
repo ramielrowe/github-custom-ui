@@ -83,17 +83,17 @@ If your app was registered before this project had the tunnel, [register it agai
 The backend is configured through environment variables. The Compose files set the required ones for
 development.
 
-| Variable | Required | Description |
-| --- | --- | --- |
-| `PUBLIC_URL` | yes | The origin that browsers use, such as `https://ci.example.com`. It must use HTTPS, except on localhost. |
-| `GITHUB_ORG` | yes | The GitHub organization to serve. |
-| `ENCRYPTION_KEY` | yes | 32 random bytes in base64. It encrypts the stored credentials, so keep it apart from the database. |
-| `DATABASE_URL` | yes | The PostgreSQL connection URL. |
-| `GITHUB_TEAM` | no | The slug of a team. Only its members can sign in, including members of its child teams. |
-| `WEBHOOK_URL` | no | Where GitHub delivers webhooks. With an HTTPS `PUBLIC_URL`, it defaults to `/webhooks/github` on that origin. |
-| `FRONTEND_DIR` | no | The built frontend, which `npm run build` writes to `packages/shell/dist`. Without it, the backend serves no frontend. The Compose stack leaves it out, because Vite serves the frontend there. |
-| `DISABLED_ACTIONS` | no | A comma-separated list of actions to turn off for everyone: `run.cancel`, `run.rerun`, `workflow.dispatch`, `workflow.enable` and `workflow.disable`. |
-| `PORT` | no | The port to listen on. The default is 4000. |
+| Variable           | Required | Description                                                                                                                                                                                     |
+| ------------------ | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PUBLIC_URL`       | yes      | The origin that browsers use, such as `https://ci.example.com`. It must use HTTPS, except on localhost.                                                                                         |
+| `GITHUB_ORG`       | yes      | The GitHub organization to serve.                                                                                                                                                               |
+| `ENCRYPTION_KEY`   | yes      | 32 random bytes in base64. It encrypts the stored credentials, so keep it apart from the database.                                                                                              |
+| `DATABASE_URL`     | yes      | The PostgreSQL connection URL.                                                                                                                                                                  |
+| `GITHUB_TEAM`      | no       | The slug of a team. Only its members can sign in, including members of its child teams.                                                                                                         |
+| `WEBHOOK_URL`      | no       | Where GitHub delivers webhooks. With an HTTPS `PUBLIC_URL`, it defaults to `/webhooks/github` on that origin.                                                                                   |
+| `FRONTEND_DIR`     | no       | The built frontend, which `npm run build` writes to `packages/shell/dist`. Without it, the backend serves no frontend. The Compose stack leaves it out, because Vite serves the frontend there. |
+| `DISABLED_ACTIONS` | no       | A comma-separated list of actions to turn off for everyone: `run.cancel`, `run.rerun`, `workflow.dispatch`, `workflow.enable` and `workflow.disable`.                                           |
+| `PORT`             | no       | The port to listen on. The default is 4000.                                                                                                                                                     |
 
 If you change `PUBLIC_URL` after the setup, also update the homepage, callback and setup URLs in the GitHub
 App's settings. The backend updates a changed `WEBHOOK_URL` on GitHub by itself. If there was no webhook URL
@@ -117,8 +117,8 @@ everything else still works, and a reload shows the current state.
 ### Audit log
 
 Every change that someone makes through the app is recorded in the `audit_log` table, with the person, the
-repo, the action, the time and the outcome. For workflow dispatches, it records the names of the inputs but not their
-values, because those could contain secrets.
+repo, the action, the time and the outcome. For workflow dispatches, it records the names of the inputs but
+not their values, because those could contain secrets.
 
 ### Register the app again
 
@@ -149,8 +149,8 @@ docker compose -f compose.yaml -f compose.github.yaml down
 A plugin is a package of React components that is built into the frontend. It can add pages, fill slots in the
 standard pages, or replace parts of the UI. `custom-ui.json` lists the plugins to include.
 
-[Write a plugin](docs/plugins.md) covers the SDK, and [`examples/release-board`](examples/release-board) is a working
-sample.
+[Write a plugin](docs/plugins.md) covers the SDK, and [`examples/release-board`](examples/release-board) is a
+working sample.
 
 ## Repository layout
 
