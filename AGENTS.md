@@ -20,6 +20,11 @@ someone who sub-vocalizes as they read.
 - This repo is public. Show only data from the simulator or from public repos, and no photos of people. The avatars in `shop-*` are
   replaced with a letter for that.
 
+## Guides
+
+`docs/evolving-plugins.md` links to files of `ramielrowe-test-org/custom-ui-test` and says how that repo does things. After a change to its
+formats or to `shared`, check the guide too. Its numbers about time and limits come from GitHub's pages, so check them there.
+
 ## API
 
 The API is defined once, in Rust, in `crates/backend/src/api`. `npm run generate` writes `openapi.json` and

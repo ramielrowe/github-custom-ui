@@ -9,6 +9,9 @@ slots, replaces a page, runs an action and shows data from a workflow. This is o
 For a larger example, look at the [example shop](https://github.com/ramielrowe-test-org/custom-ui-test). It has a plugin of its own
 in a separate repo, and some of the screenshots below come from it.
 
+Before you build more than a first page, read [Let a plugin evolve](evolving-plugins.md). It helps you choose where data lives, and
+change workflows and plugins safely later.
+
 A plugin can live in a repo of your own, and [the builder image](#build-an-image-from-your-own-repo) puts it into
 the app. The SDK is not on npm yet. So your editor knows its types only when you work inside this repo, with the
 plugin in `examples` or `packages`.
@@ -148,6 +151,9 @@ Keep these limits in mind:
 Artifacts hold whatever ran in the workflow. In a public repo, that can be code from a stranger's pull request.
 So check the data, and don't let it decide about something important, such as a deployment.
 
+The workflow and the plugin rarely change at the same moment. [Change a format](evolving-plugins.md#change-a-format) explains how to
+keep them working together.
+
 ## Say what is deployed
 
 GitHub creates a deployment for each job with an `environment`. It records only the commit of the run, which can
@@ -180,7 +186,9 @@ Then add statuses to the deployment. Set `log_url` to the address of the run, so
 other services as replaced.
 
 `useDeployments` gives you `task` and `payload`. Check the payload like any other data. Deployments have no expiry date,
-unlike artifacts, and only people and workflows with write access can create them.
+unlike artifacts, and only people and workflows with write access can create them. So your plugin will meet payloads
+from long ago. [Never skip those that it cannot read](evolving-plugins.md#never-skip-what-you-cannot-read), or an older version
+looks live.
 
 The example shop deploys three services this way. Its page for staging gets the version of each service, and the pull
 request that it comes from, out of the payload:
