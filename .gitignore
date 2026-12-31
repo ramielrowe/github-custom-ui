@@ -4,5 +4,8 @@ target/
 .env
 *.pem
 *.db
-*.db-*
-*.db.*
+*.db-wal
+*.db-shm
+*.db-journal
+*.db.lock
+*.db.partial

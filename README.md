@@ -204,9 +204,9 @@ The `backup` command copies a SQLite database to a new file while the backend ru
 miss recent changes. With the setup in `deploy`, run:
 
 ```sh
-docker compose exec app backend backup /data/backup.db
-docker compose cp app:/data/backup.db .
-docker run --rm --volume custom-ui_data:/data debian:trixie-slim rm /data/backup.db
+docker compose exec app backend backup /data/backup.db &&
+  docker compose cp app:/data/backup.db . &&
+  docker run --rm --volume custom-ui_data:/data debian:trixie-slim rm /data/backup.db
 ```
 
 The last command deletes the copy on the volume. The image has no shell, so it takes another container. Store the
@@ -214,7 +214,7 @@ backup away from the repo and from the encryption key.
 
 To restore a backup, stop the backend, delete `custom-ui.db-wal` and `custom-ui.db-shm`, and replace
 `custom-ui.db` with the backup. The file has to belong to the user that runs the backend. With the setup
-in `deploy`, run:
+in `deploy`, run the commands below. On a new host, start the app once before that, so that the volume exists.
 
 ```sh
 docker compose stop
