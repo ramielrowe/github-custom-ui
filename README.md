@@ -404,6 +404,7 @@ details:
 
 ![A test report with 20 passed and 2 failed tests. One failed test is open, and shows the expected value, the actual value and the requests](docs/images/shop-test-results.png)
 
+[`PLUGINS.md`](PLUGINS.md) is the entry point for plugin authors, and a good first page to give to a coding agent.
 [Write a plugin](docs/plugins.md) covers the SDK. [Let a plugin evolve](docs/evolving-plugins.md) is about the design: where to
 keep data, and how to change workflows and plugins without breaking each other. There are two working samples:
 [`examples/release-board`](examples/release-board) adds pages, and [`examples/own-look`](examples/own-look) changes

@@ -22,6 +22,10 @@ someone who sub-vocalizes as they read.
 
 ## Guides
 
+To write a plugin, start with [`PLUGINS.md`](PLUGINS.md). It is mainly for agents, who often read it from another repo. So its links are
+complete addresses, and it points to the guides rather than repeating them. After you move a file or rename a heading that it links to, or change
+what the SDK exports or how plugins are built, check it too.
+
 `docs/evolving-plugins.md` links to files of `ramielrowe-test-org/custom-ui-test` and says how that repo does things. After a change to its
 formats or to `shared`, check the guide too. Its numbers about time and limits come from GitHub's pages, so check them there.
 
