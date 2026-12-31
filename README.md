@@ -5,10 +5,7 @@ It runs as your own GitHub App and serves one organization. People sign in with 
 so their existing repo permissions apply. With React plugins, teams can add their own pages, and extend or
 replace the built-in ones.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/shop-overview-dark.png">
-  <img src="docs/images/shop-overview.png" alt="Overview page of a team's own plugin. It shows the versions in staging and production, the latest deployments and the latest test runs.">
-</picture>
+![Overview page of a team's own plugin. It shows the versions in staging and production, the latest deployments and the latest test runs.](docs/images/shop-overview.png)
 
 This overview page is a plugin. It comes from our [example shop](https://github.com/ramielrowe-test-org/custom-ui-test), and [Plugins](#plugins)
 shows more of it.
@@ -402,13 +399,14 @@ staging. Before anything starts, it shows what will change:
 
 ![A form that deploys to staging, with a choice of pull requests and services, and a list of the versions that will change](docs/images/shop-deploy.png)
 
-The next screenshot shows the standard list of runs with the sample plugin `own-look`, which restyles the whole app:
+Plugins can also show what a workflow produced. This report lists the shop's tests, and a failed test opens to show its
+details:
 
-![The standard list of runs in a dark theme with a monospace font, square corners and a sidebar](docs/images/own-look.png)
+![A test report with 20 passed and 2 failed tests. One failed test is open, and shows the expected value, the actual value and the requests](docs/images/shop-test-results.png)
 
 [Write a plugin](docs/plugins.md) covers the SDK. There are two working samples:
 [`examples/release-board`](examples/release-board) adds pages, and [`examples/own-look`](examples/own-look) changes
-the look of everything. The [example shop](https://github.com/ramielrowe-test-org/custom-ui-test) is a complete plugin in a
+the look of everything. The guide has [a screenshot of that look](docs/plugins.md#give-the-whole-app-your-own-look). The [example shop](https://github.com/ramielrowe-test-org/custom-ui-test) is a complete plugin in a
 repo of its own, with the workflows behind it.
 
 ## Repository layout
