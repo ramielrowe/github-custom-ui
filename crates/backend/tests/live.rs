@@ -187,7 +187,7 @@ fn repo(name: &str) -> Value {
     json!({ "owner": "acme", "name": name })
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn people_hear_only_about_repos_that_they_can_see(database: PgPool) {
     let setup = setup(&database).await;
     setup.listen().await;
@@ -227,7 +227,7 @@ async fn people_hear_only_about_repos_that_they_can_see(database: PgPool) {
     assert!(bob.is_silent().await);
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn the_run_of_an_approval_changes_the_approval_too(database: PgPool) {
     let setup = setup(&database).await;
     setup.listen().await;
@@ -240,9 +240,10 @@ async fn the_run_of_an_approval_changes_the_approval_too(database: PgPool) {
     let web = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let web: Value = serde_json::from_slice(&web).unwrap();
     let id: i64 = sqlx::query_scalar(
-        "insert into approvals (repo_id, repo_owner, repo_name, environment, sha, state, run_id,
-            requested_by_id, requested_by_login, requested_by_avatar, decided_by_id, decided_at)
-         values ($1, 'acme', 'web', 'production', 'x', 'approved', $2, 1, 'a', 'a', 2, now())
+        "insert into approvals (repo_id, repo_owner, repo_name, environment, environment_key,
+            sha, state, run_id, requested_by_id, requested_by_login, requested_by_avatar,
+            decided_by_id, decided_at)
+         values ($1, 'acme', 'web', 'production', 'production', 'x', 'approved', $2, 1, 'a', 'a', 2, now())
          returning id",
     )
     .bind(web["id"].as_i64())
@@ -259,7 +260,7 @@ async fn the_run_of_an_approval_changes_the_approval_too(database: PgPool) {
 
 const TEN_MINUTES: u64 = 10 * 60;
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn everyone_hears_when_the_app_gets_other_repos(database: PgPool) {
     let setup = setup(&database).await;
     setup.github.install(setup.app.id, "alice", Some(&["api"]));
@@ -278,7 +279,7 @@ async fn everyone_hears_when_the_app_gets_other_repos(database: PgPool) {
     assert_eq!(alice.next().await.unwrap()["repo"], repo("web"));
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn many_changes_of_access_do_not_use_up_the_hourly_limit(database: PgPool) {
     let setup = setup(&database).await;
     setup.listen().await;
@@ -297,7 +298,7 @@ async fn many_changes_of_access_do_not_use_up_the_hourly_limit(database: PgPool)
     assert_eq!(alice.next().await.unwrap()["repo"], repo("web"));
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn nothing_is_passed_on_while_github_does_not_say_who_can_see_it(database: PgPool) {
     let setup = setup(&database).await;
     setup.listen().await;
@@ -314,7 +315,7 @@ async fn nothing_is_passed_on_while_github_does_not_say_who_can_see_it(database:
     assert!(alice.is_silent().await);
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn a_stream_ends_with_the_session_and_with_the_backend(database: PgPool) {
     let setup = setup(&database).await;
     assert_eq!(get_signals(&setup.copies[1], "").await.status(), StatusCode::UNAUTHORIZED);
@@ -335,7 +336,7 @@ async fn a_stream_ends_with_the_session_and_with_the_backend(database: PgPool) {
     assert_eq!(setup.follow(&bob).await.next().await, None);
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn a_lost_database_connection_leads_to_a_refresh(database: PgPool) {
     let setup = setup(&database).await;
     setup.listen().await;
@@ -353,7 +354,7 @@ async fn a_lost_database_connection_leads_to_a_refresh(database: PgPool) {
     assert_eq!(alice.next().await.unwrap()["type"], "run");
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn webhooks_need_a_good_signature(database: PgPool) {
     let setup = setup(&database).await;
     setup.listen().await;
@@ -394,12 +395,12 @@ async fn webhooks_need_a_good_signature(database: PgPool) {
     assert_eq!(send(Some(sign(secret, body)), body.to_owned()).await, StatusCode::OK);
     assert_eq!(alice.next().await, Some(json!({ "type": "access" })));
 
-    GitHubApp::forget(&database).await.unwrap();
+    GitHubApp::forget(&setup.copies[0].database).await.unwrap();
     let status = send(Some(sign(secret, body)), body.to_owned()).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn an_unfinished_webhook_is_given_up(database: PgPool) {
     let setup = setup(&database).await;
     let request = Request::post("/webhooks/github")
@@ -413,7 +414,7 @@ async fn an_unfinished_webhook_is_given_up(database: PgPool) {
     assert_eq!(answer.status(), StatusCode::REQUEST_TIMEOUT);
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn failed_webhooks_are_sent_again(database: PgPool) {
     let setup = setup(&database).await;
     let [state, other] = &setup.copies;
@@ -453,7 +454,7 @@ async fn failed_webhooks_are_sent_again(database: PgPool) {
     assert_eq!(sent() - before, too_old + 2 * failed);
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn a_webhook_that_never_arrives_is_given_up(database: PgPool) {
     let setup = setup(&database).await;
     setup.broken.store(true, Ordering::Relaxed);
@@ -475,7 +476,7 @@ async fn a_webhook_that_never_arrives_is_given_up(database: PgPool) {
     assert_eq!(attempts, [2, 4, 7, 10]);
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn a_replay_goes_on_where_github_stopped_answering(database: PgPool) {
     let setup = setup(&database).await;
     let nowhere = Url::parse("http://127.0.0.1:1").unwrap();
@@ -492,7 +493,7 @@ async fn a_replay_goes_on_where_github_stopped_answering(database: PgPool) {
     assert!(checked_at().await > before);
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn github_learns_a_new_address_for_webhooks(database: PgPool) {
     let setup = setup(&database).await;
     let hook = || {

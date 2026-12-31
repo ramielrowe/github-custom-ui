@@ -5,24 +5,24 @@
 
 use crate::{
     api::{repos::visible_repos, signals::ChangeSignal},
+    database::{
+        self, Database,
+        changes::{self, Event},
+    },
     error::{ApiResult, ErrorCode},
     sessions::SignedIn,
 };
 use chrono::Utc;
 use futures_util::{Stream, stream};
 use serde::{Deserialize, Serialize};
-use sqlx::{PgPool, postgres::PgListener};
 use std::{collections::HashSet, convert::Infallible, time::Duration};
 use tokio::{
     sync::{
         broadcast::{self, error::RecvError},
         watch,
     },
-    time::{Instant, Interval, MissedTickBehavior, interval_at, sleep, timeout},
+    time::{Instant, Interval, MissedTickBehavior, interval_at, sleep},
 };
-
-/// The name of the channel in the database.
-const CHANNEL: &str = "changes";
 
 /// How many changes can wait for a slow connection. After that, its page loads everything again.
 const MOST_WAITING: usize = 1024;
@@ -41,9 +41,6 @@ const RETRY_REPOS_AFTER: Duration = Duration::from_secs(60);
 /// the hourly limit of everyone with an open page.
 const LOAD_REPOS_EVERY: Duration = Duration::from_secs(30);
 
-/// Each copy sends an empty message this often. If none arrives, the connection is dead.
-const PING_EVERY: Duration = Duration::from_secs(20);
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Change {
     /// Only people who can see this repo hear about the change. None is for everyone.
@@ -58,13 +55,8 @@ impl Change {
 }
 
 /// Tells every copy of the backend about a change.
-pub async fn publish(database: &PgPool, change: &Change) -> Result<(), sqlx::Error> {
-    notify(database, &serde_json::to_string(change).expect("plain data")).await
-}
-
-async fn notify(database: &PgPool, message: &str) -> Result<(), sqlx::Error> {
-    let query = sqlx::query("select pg_notify($1, $2)").bind(CHANNEL).bind(message);
-    query.execute(database).await.map(|_| ())
+pub async fn publish(database: &Database, change: &Change) -> database::Result<()> {
+    changes::publish(database, &serde_json::to_string(change).expect("plain data")).await
 }
 
 /// The connected pages of this copy of the backend.
@@ -92,7 +84,7 @@ impl Live {
     }
 
     /// Passes on what the database announces, for as long as the backend runs.
-    pub async fn listen(self, database: PgPool) {
+    pub async fn listen(self, database: Database) {
         loop {
             let Err(error) = self.receive(&database).await;
             tracing::warn!(%error, "live updates are interrupted, because of the database");
@@ -100,40 +92,16 @@ impl Live {
         }
     }
 
-    async fn receive(&self, database: &PgPool) -> Result<Infallible, sqlx::Error> {
-        let mut listener = PgListener::connect_with(database).await?;
-        listener.listen(CHANNEL).await?;
-        // Something may have changed while nobody listened.
-        self.send(Change::for_everyone(ChangeSignal::Refresh));
-
-        let listen = async {
-            loop {
-                let message = timeout(3 * PING_EVERY, listener.try_recv()).await;
-                match message.map_err(|_| sqlx::Error::PoolTimedOut)?? {
-                    // It lost the connection and has a new one.
-                    None => self.send(Change::for_everyone(ChangeSignal::Refresh)),
-                    Some(message) if message.payload().is_empty() => {}
-                    Some(message) => match serde_json::from_str(message.payload()) {
-                        Ok(change) => self.send(change),
-                        // A newer version of the backend can know more kinds.
-                        Err(error) => tracing::warn!(%error, "a change was not understood"),
-                    },
-                }
-            }
+    async fn receive(&self, database: &Database) -> database::Result<Infallible> {
+        let tell = |event| match event {
+            Event::Missed => self.send(Change::for_everyone(ChangeSignal::Refresh)),
+            Event::Message(message) => match serde_json::from_str(&message) {
+                Ok(change) => self.send(change),
+                // A newer version of the backend can know more kinds.
+                Err(error) => tracing::warn!(%error, "a change was not understood"),
+            },
         };
-        let ping = async {
-            loop {
-                sleep(PING_EVERY).await;
-                // If the database is really gone, the listener notices.
-                if let Err(error) = notify(database, "").await {
-                    tracing::warn!(%error, "could not check the connection for live updates");
-                }
-            }
-        };
-        tokio::select! {
-            result = listen => result,
-            () = ping => unreachable!("it never ends"),
-        }
+        changes::listen(database, tell).await
     }
 
     /// The changes that this person may know about. It ends when they are not signed in any more, or

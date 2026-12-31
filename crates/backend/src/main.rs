@@ -1,9 +1,7 @@
 use anyhow::Context;
 use backend::{
-    AppState, MIGRATIONS, api, app, config::Config, github_app::GitHubApp, webhooks::replay,
+    AppState, api, app, config::Config, database::Database, github_app::GitHubApp, webhooks::replay,
 };
-use sqlx::postgres::PgPoolOptions;
-use std::time::Duration;
 use tokio::{net::TcpListener, signal};
 use tracing::info;
 
@@ -18,12 +16,7 @@ async fn main() -> anyhow::Result<()> {
 
     tracing_subscriber::fmt::init();
     let config = Config::from_env(|name| std::env::var(name).ok())?;
-    let database = PgPoolOptions::new()
-        .acquire_timeout(Duration::from_secs(5))
-        .connect_with(config.database)
-        .await
-        .context("the database cannot be reached")?;
-    MIGRATIONS.run(&database).await.context("the database cannot be brought up to date")?;
+    let database = Database::open(config.database).await?;
 
     match command.as_deref() {
         None => {}

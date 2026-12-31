@@ -1,18 +1,18 @@
 use crate::{
     api::{common::Name, session::ActionName},
+    database::Address,
     frontend::Frontend,
     github::GitHubUrls,
 };
 use anyhow::{Context, anyhow, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use sqlx::postgres::PgConnectOptions;
 use std::path::Path;
 use url::Url;
 
 /// Has no `Debug`, because that would print secrets.
 pub struct Config {
     pub port: u16,
-    pub database: PgConnectOptions,
+    pub database: Address,
     pub settings: Settings,
 }
 
@@ -45,10 +45,8 @@ impl Config {
                 Some(port) => port.parse().ok().context("PORT is not a port number")?,
                 None => 4000,
             },
-            database: get("DATABASE_URL")
-                .context("DATABASE_URL is not set")?
-                .parse()
-                .map_err(|_| anyhow!("DATABASE_URL is not a PostgreSQL address"))?,
+            database: Address::parse(&get("DATABASE_URL").context("DATABASE_URL is not set")?)
+                .context("DATABASE_URL is not a PostgreSQL address")?,
             settings: Settings::from_env(get)?,
         })
     }

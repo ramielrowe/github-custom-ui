@@ -66,8 +66,8 @@ impl From<ApiError> for Problem {
     }
 }
 
-impl From<sqlx::Error> for Problem {
-    fn from(error: sqlx::Error) -> Self {
+impl From<crate::database::Error> for Problem {
+    fn from(error: crate::database::Error) -> Self {
         ApiError::from(error).into()
     }
 }

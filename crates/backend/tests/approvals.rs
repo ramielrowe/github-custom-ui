@@ -106,7 +106,7 @@ async fn refusal(state: &AppState, token: &str) -> String {
     message
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn an_approved_deployment_runs_once_with_the_approved_commit(database: PgPool) {
     let backend = backend(&database, vec![]).await;
     let github = &backend.github;
@@ -166,7 +166,7 @@ async fn an_approved_deployment_runs_once_with_the_approved_commit(database: PgP
     assert_eq!(refusal(&backend.state, &first).await, "This approval was already used");
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn a_run_that_nobody_approved_is_refused(database: PgPool) {
     let backend = backend(&database, vec![]).await;
     let github = &backend.github;
@@ -177,7 +177,7 @@ async fn a_run_that_nobody_approved_is_refused(database: PgPool) {
     assert_eq!(message, "No approval exists for this run");
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn only_the_right_token_uses_an_approval(database: PgPool) {
     let backend = backend(&database, vec![]).await;
     let github = &backend.github;
@@ -243,7 +243,7 @@ async fn only_the_right_token_uses_an_approval(database: PgPool) {
     assert!(check(&backend.state, &token).await.is_ok());
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn a_job_that_is_early_or_meets_trouble_can_ask_again(database: PgPool) {
     let backend = backend(&database, vec![]).await;
     let github = &backend.github;
@@ -282,7 +282,7 @@ async fn a_job_that_is_early_or_meets_trouble_can_ask_again(database: PgPool) {
     assert_eq!(check(&state, &token).await.unwrap_err().0, 502);
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn only_other_members_of_the_team_can_approve(database: PgPool) {
     let backend = backend(&database, vec![]).await;
     let github = &backend.github;
@@ -336,7 +336,7 @@ async fn only_other_members_of_the_team_can_approve(database: PgPool) {
     assert_eq!(approve(&bob, &own).await["state"], "approved");
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn the_rules_on_the_default_branch_count_at_the_time_of_the_approval(database: PgPool) {
     let backend = backend(&database, vec![]).await;
     let github = &backend.github;
@@ -369,7 +369,7 @@ async fn the_rules_on_the_default_branch_count_at_the_time_of_the_approval(datab
     assert_eq!(code, "conflict");
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn a_request_names_a_commit_of_the_default_branch(database: PgPool) {
     let backend = backend(&database, vec![]).await;
     let github = &backend.github;
@@ -399,7 +399,7 @@ async fn a_request_names_a_commit_of_the_default_branch(database: PgPool) {
     alice.post(approvals, body("production", &new).unwrap()).await;
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn requests_can_be_rejected_and_withdrawn(database: PgPool) {
     let backend = backend(&database, vec![]).await;
     let (alice, bob) = (backend.sign_in("alice").await, backend.sign_in("bob").await);
@@ -446,7 +446,7 @@ async fn requests_can_be_rejected_and_withdrawn(database: PgPool) {
     assert!(records.iter().all(|record| !record.3.to_string().contains("Friday")));
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn lists_have_parts_and_filters(database: PgPool) {
     let backend = backend(&database, vec![]).await;
     let github = &backend.github;
@@ -477,9 +477,9 @@ async fn lists_have_parts_and_filters(database: PgPool) {
 
     // Repos without approvals are not asked for, but with many the list has to be right too.
     for number in 0..11_i64 {
-        let query = "insert into approvals (repo_id, repo_owner, repo_name, environment, sha,
-                requested_by_id, requested_by_login, requested_by_avatar)
-             values ($1, 'acme', 'hidden', 'production', 'x', 1, 'a', 'a')";
+        let query = "insert into approvals (repo_id, repo_owner, repo_name, environment,
+                environment_key, sha, requested_by_id, requested_by_login, requested_by_avatar)
+             values ($1, 'acme', 'hidden', 'production', 'production', 'x', 1, 'a', 'a')";
         sqlx::query(query).bind(900_000 + number).execute(&database).await.unwrap();
     }
     assert_eq!(alice.all("/approvals", "id").await, newest_first);
@@ -542,7 +542,7 @@ async fn with_trouble(backend: &Backend, place: &'static str, status: u16) -> Ap
     AppState::new(backend.state.database.clone(), settings(urls, vec![]))
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn a_deployment_that_does_not_start_gives_nobody_an_approval(database: PgPool) {
     let backend = backend(&database, vec![]).await;
     let (alice, bob) = (backend.sign_in("alice").await, backend.sign_in("bob").await);
@@ -571,7 +571,7 @@ async fn a_deployment_that_does_not_start_gives_nobody_an_approval(database: PgP
     assert_eq!(refusal(&backend.state, &token).await, "No approval exists for this run");
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn the_end_of_a_run_is_the_end_of_its_deployment(database: PgPool) {
     let backend = backend(&database, vec![]).await;
     let github = &backend.github;
@@ -601,7 +601,7 @@ async fn the_end_of_a_run_is_the_end_of_its_deployment(database: PgPool) {
     refusal(&backend.state, &token).await;
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn environments_say_how_they_are_protected(database: PgPool) {
     let backend = backend(&database, vec![]).await;
     let github = &backend.github;
@@ -707,7 +707,7 @@ async fn environments_say_how_they_are_protected(database: PgPool) {
     }
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn operators_can_switch_off_approvals(database: PgPool) {
     let actions = [
         ActionName::ApprovalRequest,
@@ -763,7 +763,7 @@ fn rand_name() -> String {
     format!("{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed))
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn the_step_for_deploy_jobs_stops_what_was_not_approved(database: PgPool) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let here = format!("http://{}", listener.local_addr().unwrap());

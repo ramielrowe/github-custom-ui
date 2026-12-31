@@ -5,7 +5,7 @@
 //! stops in the middle of this.
 
 use crate::{
-    AppState,
+    AppState, database,
     github::{Auth, GitHubError, next_page},
     github_app::GitHubApp,
 };
@@ -14,7 +14,6 @@ use chrono::{DateTime, TimeDelta, Utc};
 use reqwest::Method;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::PgPool;
 use std::{collections::HashMap, time::Duration};
 
 const CHECK_EVERY: TimeDelta = TimeDelta::minutes(5);
@@ -85,7 +84,7 @@ struct Delivery {
 pub async fn replay_failed(state: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
     let Some((app, token)) = app_with_webhooks(state).await? else { return Ok(()) };
     let until = now - SETTLED_AFTER;
-    let Some(since) = claim(&state.database, &app, until).await? else { return Ok(()) };
+    let Some(since) = claim(state, &app, until).await? else { return Ok(()) };
     let since = since.max(until - OLDEST);
 
     let (done_until, result) = match failures(state, &token, until - OLDEST * 2).await {
@@ -94,32 +93,18 @@ pub async fn replay_failed(state: &AppState, now: DateTime<Utc>) -> anyhow::Resu
     };
     if result.is_err() {
         // The next check goes on from here.
-        sqlx::query("update github_app set webhooks_checked_at = $2 where id = $1")
-            .bind(app.id)
-            .bind(done_until)
-            .execute(&state.database)
-            .await?;
+        database::app::set_webhooks_checked(&state.database, app.id, done_until).await?;
     }
     Ok(result?)
 }
 
 /// Lets only one copy of the backend do the work. Gives the time up to which it was done before.
 async fn claim(
-    database: &PgPool,
+    state: &AppState,
     app: &GitHubApp,
     until: DateTime<Utc>,
-) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
-    sqlx::query_scalar(
-        "with before as (select id, webhooks_checked_at from github_app where id = $1 for update)
-         update github_app set webhooks_checked_at = $2 from before
-         where github_app.id = before.id and before.webhooks_checked_at <= $3
-         returning before.webhooks_checked_at",
-    )
-    .bind(app.id)
-    .bind(until)
-    .bind(until - CHECK_EVERY)
-    .fetch_optional(database)
-    .await
+) -> database::Result<Option<DateTime<Utc>>> {
+    database::app::claim_webhooks(&state.database, app.id, until, until - CHECK_EVERY).await
 }
 
 /// The failed attempts since then, oldest first.

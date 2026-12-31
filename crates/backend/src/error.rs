@@ -99,8 +99,8 @@ impl IntoResponse for ApiError {
     }
 }
 
-impl From<sqlx::Error> for ApiError {
-    fn from(error: sqlx::Error) -> Self {
+impl From<crate::database::Error> for ApiError {
+    fn from(error: crate::database::Error) -> Self {
         Self::internal(error)
     }
 }
