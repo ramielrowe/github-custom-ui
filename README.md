@@ -85,11 +85,11 @@ If your app was registered before this project had the tunnel, [register it agai
 
 ## Deploy
 
-The `Dockerfile` builds one image with the backend, the frontend and your plugins. No image is published yet, so
-you build it from a clone or a fork of this repo.
+Each change on `main` is published as an image, `ghcr.io/ramielrowe/github-custom-ui`. It contains the backend and
+the frontend with the standard pages. To include plugins, [add them](#add-your-plugins) in an image of your own.
 
 [`deploy/compose.yaml`](deploy/compose.yaml) runs the app as a single container. It keeps its data in a SQLite
-file on a volume, so it needs no database server. Put these settings in `deploy/.env`:
+file on a volume, so it needs no database server. Clone this repo, and put these settings in `deploy/.env`:
 
 ```sh
 PUBLIC_URL=https://ci.example.com
@@ -97,25 +97,29 @@ GITHUB_ORG=your-organization
 ENCRYPTION_KEY=your-key
 ```
 
-Generate the key with `openssl rand -base64 32`, and keep a copy in a safe place. Then build and start the
-container:
+Generate the key with `openssl rand -base64 32`, and keep a copy in a safe place. Then start the container:
 
 ```sh
 cd deploy
-docker compose up --build --detach
+docker compose up --detach
 docker compose logs app
 ```
 
 The log contains the setup link, which registers the GitHub App. Before you open the link, set up HTTPS and make
 sure that GitHub can reach the webhook URL.
 
-To update, make a [backup](#database) first, because an older version cannot open an updated database. Then pull
-the changes and run:
+To update, make a [backup](#database) first, because an older version cannot open an updated database. Then run
+`git pull` for changes in `deploy`, and get the new image:
 
 ```sh
-docker compose build --pull
+docker compose pull
 docker compose up --detach
 ```
+
+The tag `main` always follows the newest version. For a fixed one, set `IMAGE` in `deploy/.env` to
+`ghcr.io/ramielrowe/github-custom-ui:` and one of the `sha-` tags from the
+[list of images](https://github.com/ramielrowe/github-custom-ui/pkgs/container/github-custom-ui).
+The images are for `linux/amd64`. On other platforms, [build the image yourself](#build-from-a-fork).
 
 ### Use PostgreSQL
 
@@ -160,13 +164,33 @@ it then, so there are no live updates, and approvals do not work. Before you mov
 
 ### Add your plugins
 
-[Write a plugin](docs/plugins.md) explains how to build one. Keep your plugins in your fork, for example in
-`packages/acme-releases`. Run `npm install` once to add the new package to `package-lock.json`, and list it in
-`custom-ui.json`. If a plugin calls another service, add the address to `connect` in the same file. The next build
-includes the plugin.
+[Write a plugin](docs/plugins.md) explains how to build one. You can keep your plugins in a repo of your own, and
+[build an image](docs/plugins.md#build-an-image-from-your-own-repo) on top of ours. That needs no fork.
+Set `IMAGE` in `deploy/.env` to the name of your image.
+
+### Build from a fork
+
+If you prefer a fork, put your plugins in `packages`, for example in `packages/acme-releases`. Run
+`npm install` once to add the new package to `package-lock.json`, and list it in `custom-ui.json`. If a plugin calls
+another service, add the address to `connect` in the same file.
+
+Then let Compose build the image from your files. Add this line to `deploy/.env`:
+
+```sh
+COMPOSE_FILE=compose.yaml:compose.build.yaml
+```
+
+With PostgreSQL, add its file at the end of the same line.
+
+Build and start the image after each change, also when you merge a new version from this repo:
+
+```sh
+docker compose build --pull
+docker compose up --detach
+```
 
 To leave `custom-ui.json` as it is, use a file of your own. Set `CUSTOM_UI_CONFIG` in `deploy/.env` to its path,
-relative to the root of the repo.
+relative to the root of the repo. The file has to be in `packages` or `examples`.
 
 ### Other platforms
 
