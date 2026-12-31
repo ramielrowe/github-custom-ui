@@ -44,7 +44,7 @@ pub const PERSON_HEADER: &str = "x-custom-ui-person";
     info(
         title = "GitHub Custom UI API",
         version = "1.0.0",
-        license(name = "None"),
+        license(name = "Apache 2.0", identifier = "Apache-2.0"),
         description = "Requests that are not GET need the header `x-custom-ui`, with any value. \
                        Apart from signing out, they also need `x-custom-ui-person`, with the ID of \
                        the person that the page shows. If someone else is signed in, the request \
