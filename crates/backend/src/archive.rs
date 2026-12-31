@@ -11,6 +11,9 @@ use std::io::Read;
 /// come after that.
 const LONGEST_END: u64 = 66 * 1024;
 
+/// How long the names in a list can be together, in bytes. One name can have 64 KB.
+const LONGEST_NAMES: usize = 2 * 1024 * 1024;
+
 #[derive(Debug, PartialEq)]
 pub struct File {
     pub path: String,
@@ -57,12 +60,15 @@ fn open<R: ReaderAt>(reader: R, size: u64) -> Result<ZipArchive<R>, Problem> {
     locator.locate_in_reader(reader, &mut buffer, size).map_err(|(_, error)| error.into())
 }
 
-/// Lists the first `most` files, and says whether there are more. Leaves out names that are not text.
+/// Lists the first `most` files, or fewer if their names are very long, and says whether there are
+/// more. Leaves out names that are not text.
 pub fn list(reader: impl ReaderAt, size: u64, most: usize) -> Result<(Vec<File>, bool), Problem> {
     let mut files = Vec::new();
+    let mut names = 0;
     let more = find(&open(reader, size)?, |entry| {
         let path = str::from_utf8(entry.file_path().as_ref()).ok()?.to_owned();
-        if files.len() == most {
+        names += path.len();
+        if files.len() == most || names > LONGEST_NAMES {
             return Some(());
         }
         files.push(File { path, size: entry.uncompressed_size_hint() });
@@ -184,6 +190,15 @@ mod tests {
         assert_eq!(read_from(&archive, "details/65999.json", 100).unwrap(), b"details/65999.json");
         let (files, more) = list(&archive[..], archive.len() as u64, 20_000).unwrap();
         assert_eq!((files.len(), more), (20_000, true));
+    }
+
+    #[test]
+    fn very_long_names_do_not_make_a_huge_list() {
+        let paths: Vec<_> = (0..100).map(|_| "\u{1}".repeat(65_000)).collect();
+        let files: Vec<_> = paths.iter().map(|path| (&**path, &b""[..])).collect();
+        let archive = pack(&files, CompressionMethod::STORE, false);
+        let (files, more) = list(&archive[..], archive.len() as u64, 20_000).unwrap();
+        assert_eq!((files.len(), more), (32, true));
     }
 
     #[test]

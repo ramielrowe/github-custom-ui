@@ -211,7 +211,7 @@ async fn open<T: Send + 'static>(
         let content = Content { name, file };
         let result = work(&content);
         // When a download fails, the archive only seems to be damaged.
-        content.file.failure().map_or(result.map_err(ApiError::from), |error| Err(error.into()))
+        content.file.failure().map_or(result.map_err(ApiError::from), Err)
     };
     tokio::task::spawn_blocking(work).await.map_err(ApiError::internal)?
 }
@@ -231,7 +231,7 @@ pub async fn list_artifact_files(
 }
 
 /// Read one text file from an artifact, of at most 10 MB. The content behind an artifact's ID never
-/// changes.
+/// changes. The answer is the text itself, so callers of openapi-fetch need `parseAs: "text"`.
 #[utoipa::path(
     get,
     path = "/repos/{owner}/{name}/artifacts/{artifactId}/file",

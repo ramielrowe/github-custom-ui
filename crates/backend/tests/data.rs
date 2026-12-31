@@ -421,6 +421,12 @@ async fn only_the_needed_part_of_an_artifact_is_downloaded(database: PgPool) {
     let sent = github.artifact_bytes_sent("web", id);
     assert!(sent < 1_000_000, "{sent} bytes of 30 MB were downloaded");
 
+    // A failed download is not the artifact's fault.
+    let broken = github.add_artifact(run, "broken", &files);
+    github.break_artifact("web", broken);
+    let broken = format!("/repos/acme/web/artifacts/{broken}/file?path=small.json");
+    assert_eq!(alice.refused("GET", &broken, None).await, "github_unavailable");
+
     // GitHub deletes the artifacts of a run when the whole run starts again.
     github.finish(run);
     alice.post(&format!("/repos/acme/web/runs/{run}/rerun"), json!({ "jobs": "all" })).await;

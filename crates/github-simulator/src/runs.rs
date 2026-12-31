@@ -91,6 +91,14 @@ impl Simulator {
         self.with(|state| state.add_artifact(run, file, content.to_vec(), false))
     }
 
+    /// From now on, every part of an artifact but the first fails to download.
+    pub fn break_artifact(&self, repo: &str, artifact: u64) {
+        self.with(|state| {
+            let mut artifacts = state.repo_mut(repo).artifacts.iter_mut();
+            artifacts.find(|each| each.id == artifact).expect("the artifact exists").breaks = true;
+        });
+    }
+
     /// How many bytes of an artifact have been downloaded.
     pub fn artifact_bytes_sent(&self, repo: &str, artifact: u64) -> usize {
         self.with(|state| {
@@ -226,8 +234,6 @@ impl State {
         if picked.is_empty() {
             return Err("This workflow run has no failed jobs");
         }
-        let repo = run.repo.clone();
-        let all = picked.len() == run.latest().jobs.len();
         let path = run.workflow.path.clone();
         let commit = self.repo(&run.repo).commits[&run.sha].clone();
         let old = run.latest().jobs.clone();
@@ -245,10 +251,6 @@ impl State {
                 }
             })
             .collect();
-        if all {
-            // Seen on the real GitHub. What happens after a new attempt of only some jobs was not tried.
-            self.repo_mut(&repo).artifacts.retain(|artifact| artifact.run_id != id);
-        }
         self.start_attempt(id, by, jobs);
         Ok(())
     }
@@ -261,6 +263,7 @@ impl State {
             name: name.to_owned(),
             content: content.into(),
             zipped,
+            breaks: false,
             sent: 0,
             created_at: self.now(),
         };

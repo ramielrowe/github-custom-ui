@@ -462,7 +462,7 @@
     },
     "/repos/{owner}/{name}/artifacts/{artifactId}/file": {
       "get": {
-        "summary": "Read one text file from an artifact, of at most 10 MB. The content behind an artifact's ID never\nchanges.",
+        "summary": "Read one text file from an artifact, of at most 10 MB. The content behind an artifact's ID never\nchanges. The answer is the text itself, so callers of openapi-fetch need `parseAs: \"text\"`.",
         "operationId": "read_artifact_file",
         "parameters": [
           {

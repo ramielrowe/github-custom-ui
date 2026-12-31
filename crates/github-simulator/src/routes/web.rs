@@ -302,7 +302,6 @@ struct DownloadQuery {
     expires: i64,
 }
 
-/// A job's log, for a minute after the API gave out the address.
 /// GitHub keeps artifacts in a storage service, which can send parts of them. All of this was seen on
 /// the real one, also that it ignores a range that counts from the end.
 async fn artifact_file(
@@ -337,6 +336,9 @@ async fn artifact_file(
             let message = "The range specified is invalid for the current size of the resource.";
             return Err(Failure::new(StatusCode::RANGE_NOT_SATISFIABLE, message));
         }
+        if artifact.breaks && start > 0 {
+            return Err(Failure::new(StatusCode::SERVICE_UNAVAILABLE, "The server is busy."));
+        }
         artifact.sent += end - start;
         let range = format!("bytes {start}-{}/{size}", end - 1);
         let headers = [(CONTENT_TYPE, kind.to_owned()), (CONTENT_RANGE, range)];
@@ -345,6 +347,7 @@ async fn artifact_file(
     })
 }
 
+/// A job's log, for a minute after the API gave out the address.
 async fn log_file(
     State(simulator): State<Simulator>,
     Path(job): Path<u64>,

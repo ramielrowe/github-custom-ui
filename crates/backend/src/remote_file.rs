@@ -1,6 +1,9 @@
 //! Reads parts of a file that GitHub keeps outside its API.
 
-use crate::github::{GitHub, GitHubError};
+use crate::{
+    error::{ApiError, ErrorCode},
+    github::{GitHub, GitHubError},
+};
 use rawzip::ReaderAt;
 use reqwest::{
     Response, StatusCode,
@@ -35,7 +38,7 @@ struct Progress {
     parts: VecDeque<Part>,
     next_part: u64,
     fetched: u64,
-    failure: Option<GitHubError>,
+    failure: Option<ApiError>,
 }
 
 /// It can be read only where blocking is allowed, because zip libraries do not wait for a network.
@@ -77,12 +80,12 @@ impl RemoteFile {
         Ok(Some(Self { github, address, content_type, size, deadline, progress }))
     }
 
-    /// Why reading failed, if that was not because of the file's content.
-    pub fn failure(&self) -> Option<GitHubError> {
+    /// Why the latest part could not be fetched, if reading failed because of that.
+    pub fn failure(&self) -> Option<ApiError> {
         self.progress.borrow_mut().failure.take()
     }
 
-    fn fetch(&self, offset: u64) -> Result<Part, GitHubError> {
+    fn fetch(&self, offset: u64) -> Result<Part, ApiError> {
         let (length, fetched) = {
             let progress = self.progress.borrow();
             (progress.next_part, progress.fetched)
@@ -91,13 +94,15 @@ impl RemoteFile {
         let start = offset.min(self.size.saturating_sub(length));
         let length = length.min(self.size - start);
         if fetched + length > MOST {
-            return Err(GitHubError::Unexpected("too much of a file is needed".into()));
+            let message = "Too much of the artifact would have to be read for this";
+            return Err(ApiError::new(ErrorCode::TooLarge, message));
         }
-        let bytes = Handle::current().block_on(async {
+        let bytes: Result<_, GitHubError> = Handle::current().block_on(async {
             let response = get(&self.github, &self.address, start, length, self.deadline).await?;
             whole_size(&response, start)?;
             read(response, length).await
-        })?;
+        });
+        let bytes = bytes.map_err(ApiError::from)?;
         Ok(Part { start, bytes })
     }
 }
@@ -261,7 +266,7 @@ mod tests {
                 file.read_at(&mut [0; 9], [0, 2_500_000, 4_900_000][round % 3]).is_err()
             });
             assert!(failed && file.progress.borrow().fetched <= MOST);
-            assert!(matches!(file.failure(), Some(GitHubError::Unexpected(_))));
+            assert_eq!(file.failure().unwrap().code, ErrorCode::TooLarge);
         };
         tokio::task::spawn_blocking(check).await.unwrap();
     }
@@ -278,7 +283,7 @@ mod tests {
         let file = open(address("breaks")).await.unwrap().unwrap();
         let check = move || {
             assert!(file.read_at(&mut [0; 9], 500_000).is_err());
-            assert!(matches!(file.failure(), Some(GitHubError::Unavailable(_))));
+            assert_eq!(file.failure().unwrap().code, ErrorCode::GithubUnavailable);
         };
         tokio::task::spawn_blocking(check).await.unwrap();
     }

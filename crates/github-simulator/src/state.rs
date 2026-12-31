@@ -193,6 +193,8 @@ pub struct Artifact {
     pub content: Bytes,
     /// Otherwise it is one file, which was uploaded with `archive: false`.
     pub zipped: bool,
+    /// Every part of it but the first fails to download.
+    pub breaks: bool,
     /// How many bytes of it have been sent.
     pub sent: usize,
     pub created_at: DateTime<Utc>,

@@ -166,7 +166,7 @@ export interface paths {
         };
         /**
          * Read one text file from an artifact, of at most 10 MB. The content behind an artifact's ID never
-         *     changes.
+         *     changes. The answer is the text itself, so callers of openapi-fetch need `parseAs: "text"`.
          */
         get: operations["read_artifact_file"];
         put?: never;
