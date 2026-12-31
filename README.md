@@ -367,3 +367,7 @@ After an API change, run `npm run generate` and commit the updated OpenAPI docum
 
 CI runs on every push to `main`. To save Actions minutes, it runs on a pull request only when you add the
 `run-ci` label. After pushing more commits, remove the label and add it again.
+
+## License
+
+GitHub Custom UI is available under the [Apache License 2.0](LICENSE).
