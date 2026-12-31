@@ -423,7 +423,16 @@ The tests in `packages/shell/test` show how to test a plugin with a pretend back
 Two images are published when the app changes. One is the finished app. The other one, with `-builder` in
 its name, builds the frontend. With both, you need no fork, and you don't compile the backend.
 
-Put a `custom-ui.json` and this `Dockerfile` in your repo:
+Put a `custom-ui.json` in your repo. Both keys are required, and `connect` is empty if the plugin calls no other service:
+
+```json
+{
+  "plugins": ["@github-custom-ui/standard-pages", "@acme/releases"],
+  "connect": []
+}
+```
+
+Also add this `Dockerfile`:
 
 ```dockerfile
 ARG VERSION=main
