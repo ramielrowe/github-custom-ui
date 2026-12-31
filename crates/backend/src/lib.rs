@@ -8,6 +8,7 @@ mod archive;
 mod audit;
 mod auth;
 pub mod config;
+pub mod database;
 pub mod error;
 mod extract;
 mod flights;
@@ -33,24 +34,21 @@ use axum::{
     routing::{get, post},
 };
 use config::Settings;
+use database::Database;
 use github::GitHub;
 use limits::Limits;
 use live::Live;
 use oidc::SigningKeys;
 use sessions::{AccessChecks, Refreshes};
-use sqlx::{PgPool, migrate::Migrator};
 use std::sync::Arc;
 use tower_http::trace::TraceLayer;
 use vault::Vault;
-
-/// Brings the database up to date. Several copies of the backend can run it at once.
-pub static MIGRATIONS: Migrator = sqlx::migrate!();
 
 pub const API_BASE_PATH: &str = "/api/v1";
 
 #[derive(Clone)]
 pub struct AppState {
-    pub database: PgPool,
+    pub database: Database,
     pub settings: Arc<Settings>,
     pub github: GitHub,
     vault: Vault,
@@ -65,9 +63,9 @@ pub struct AppState {
 }
 
 impl AppState {
-    pub fn new(database: PgPool, settings: Settings) -> Self {
+    pub fn new(database: impl Into<Database>, settings: Settings) -> Self {
         Self {
-            database,
+            database: database.into(),
             github: GitHub::new(settings.github.clone()),
             vault: Vault::new(&settings.encryption_key),
             settings: Arc::new(settings),

@@ -64,7 +64,7 @@ async fn text(person: &Person, path: &str) -> (HeaderMap, String) {
     (parts.headers, String::from_utf8(body.into()).unwrap())
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn people_see_the_repos_that_github_lets_them_see(database: PgPool) {
     let backend = backend(&database, vec![]).await;
     let (alice, bob, eve) = (
@@ -118,7 +118,7 @@ async fn people_see_the_repos_that_github_lets_them_see(database: PgPool) {
     }
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn repos_can_be_searched_across_pages(database: PgPool) {
     let backend = backend(&database, vec![]).await;
     for number in 0..120 {
@@ -133,7 +133,7 @@ async fn repos_can_be_searched_across_pages(database: PgPool) {
     assert_eq!(alice.all("/repos?search=nothing", "name").await, [""; 0]);
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn runs_jobs_logs_and_artifacts(database: PgPool) {
     let backend = backend(&database, vec![]).await;
     let github = &backend.github;
@@ -215,7 +215,7 @@ async fn runs_jobs_logs_and_artifacts(database: PgPool) {
     );
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn files_in_artifacts_can_be_read(database: PgPool) {
     let backend = backend(&database, vec![]).await;
     let github = &backend.github;
@@ -289,7 +289,7 @@ async fn files_in_artifacts_can_be_read(database: PgPool) {
     assert_eq!(alice.refused("GET", &file(page, "page.html"), None).await, "not_found");
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn only_the_needed_part_of_an_artifact_is_downloaded(database: PgPool) {
     let backend = backend(&database, vec![]).await;
     let github = &backend.github;
@@ -317,7 +317,7 @@ async fn only_the_needed_part_of_an_artifact_is_downloaded(database: PgPool) {
     assert_eq!(alice.refused("GET", &file, None).await, "not_found");
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn runs_can_be_filtered_and_paged(database: PgPool) {
     let backend = backend(&database, vec![]).await;
     let github = &backend.github;
@@ -348,7 +348,7 @@ async fn runs_can_be_filtered_and_paged(database: PgPool) {
     assert_eq!(alice.refused("GET", &format!("{runs}?cursor=x"), None).await, "invalid_request");
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn environments_and_deployments(database: PgPool) {
     let backend = backend(&database, vec![]).await;
     let github = &backend.github;
@@ -404,7 +404,7 @@ async fn environments_and_deployments(database: PgPool) {
     assert!(replaced["runId"].is_u64(), "{replaced}");
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn workflows_and_their_forms(database: PgPool) {
     let backend = backend(&database, vec![]).await;
     let github = &backend.github;
@@ -463,7 +463,7 @@ async fn records(database: &PgPool) -> Vec<Record> {
     sqlx::query_as(query).fetch_all(database).await.unwrap()
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn changes_are_made_as_the_person_and_recorded(database: PgPool) {
     let backend = backend(&database, vec![]).await;
     let github = &backend.github;
@@ -543,7 +543,7 @@ async fn changes_are_made_as_the_person_and_recorded(database: PgPool) {
     );
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn nothing_changes_without_a_record(database: PgPool) {
     let backend = backend(&database, vec![]).await;
     let alice = backend.sign_in("alice").await;
@@ -555,7 +555,7 @@ async fn nothing_changes_without_a_record(database: PgPool) {
     assert!(backend.github.active_runs().is_empty());
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn operators_can_switch_off_every_action(database: PgPool) {
     let actions = [
         ActionName::WorkflowDispatch,
@@ -586,7 +586,7 @@ async fn operators_can_switch_off_every_action(database: PgPool) {
     assert!(records(&database).await.is_empty());
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn other_github_data_comes_from_a_list_of_paths(database: PgPool) {
     let backend = backend(&database, vec![]).await;
     let alice = backend.sign_in("alice").await;
@@ -626,7 +626,7 @@ async fn other_github_data_comes_from_a_list_of_paths(database: PgPool) {
     }
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn asking_again_is_free_when_nothing_changed(database: PgPool) {
     let backend = backend(&database, vec![]).await;
     let (alice, bob) = (backend.sign_in("alice").await, backend.sign_in("bob").await);
@@ -652,7 +652,7 @@ async fn asking_again_is_free_when_nothing_changed(database: PgPool) {
     assert!(body["error"]["retryAt"].is_string());
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn bad_input_is_refused_in_the_api_error_format(database: PgPool) {
     let backend = backend(&database, vec![]).await;
     let alice = backend.sign_in("alice").await;
@@ -750,7 +750,7 @@ async fn with_moved_repo(backend: &Backend, new_owner: &'static str) -> AppState
     AppState::new(backend.state.database.clone(), settings(urls, vec![]))
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn a_repo_that_moved_is_found_only_within_the_organization(database: PgPool) {
     let backend = backend(&database, vec![]).await;
     let alice = backend.sign_in("alice").await;

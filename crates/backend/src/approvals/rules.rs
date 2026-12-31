@@ -27,9 +27,13 @@ pub struct Rule {
 /// Each one is a question to GitHub, for everyone who looks at a request.
 const MOST_TEAMS: usize = 10;
 
-/// GitHub ignores upper and lower case in environment names.
+/// GitHub ignores upper and lower case in environment names. This is what the database compares.
+pub fn environment_key(name: &str) -> String {
+    name.to_lowercase()
+}
+
 pub fn same_environment(one: &str, other: &str) -> bool {
-    one.to_lowercase() == other.to_lowercase()
+    environment_key(one) == environment_key(other)
 }
 
 impl Rules {

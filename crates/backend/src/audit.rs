@@ -2,6 +2,7 @@
 
 use crate::{
     api::{repo_api::RepoApi, session::ActionName},
+    database::audit::{self, Attempt},
     error::{ApiError, ApiResult, ErrorCode},
 };
 use serde::Serialize;
@@ -24,31 +25,24 @@ pub async fn change<T: Serialize + Send + 'static>(
     }
     let database = state.database.clone();
     let person = &repo.person.person;
-    let insert = sqlx::query_scalar(
-        "insert into audit_log (person_id, person_login, action, repo, details)
-         values ($1, $2, $3, $4, $5) returning id",
-    )
-    .bind(i64::try_from(person.id).map_err(ApiError::internal)?)
-    .bind(person.login.clone())
-    .bind(action.text())
-    .bind(repo.repo.full_name().to_lowercase())
-    .bind(details);
+    let attempt = Attempt {
+        person_id: i64::try_from(person.id).map_err(ApiError::internal)?,
+        person_login: person.login.clone(),
+        action: action.text(),
+        repo: repo.repo.full_name().to_lowercase(),
+        details,
+    };
 
     let task = tokio::spawn(async move {
-        let id: i64 = insert.fetch_one(&database).await?;
+        let id = audit::start(&database, &attempt).await?;
         let answer = work.await;
         let (outcome, result) = match &answer {
             Ok(result) => (json!("done"), Some(json!(result)).filter(|result| !result.is_null())),
             Err(error) => (json!(error.code), None),
         };
-        let update = sqlx::query(
-            "update audit_log set finished_at = now(), outcome = $2, result = $3 where id = $1",
-        )
-        .bind(id)
-        .bind(outcome.as_str())
-        .bind(result);
         // The change was made or refused by now, and the person has to hear which.
-        if let Err(cause) = update.execute(&database).await {
+        let saved = audit::finish(&database, id, outcome.as_str(), result.as_ref()).await;
+        if let Err(cause) = saved {
             tracing::error!(%cause, id, "the outcome of a change was not recorded");
         }
         answer

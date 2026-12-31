@@ -332,7 +332,7 @@ async fn register_on_github(page: &Page) -> (Value, String) {
     (serde_json::from_str(&manifest).unwrap(), back)
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn from_nothing_to_signed_in(database: PgPool) {
     let github = github().await;
     let state = AppState::new(database.clone(), settings(&github));
@@ -408,7 +408,7 @@ async fn from_nothing_to_signed_in(database: PgPool) {
     assert!(error.to_string().contains("ENCRYPTION_KEY"));
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn an_app_of_another_organization_is_refused(database: PgPool) {
     let github = github().await;
     let state = AppState::new(database.clone(), settings(&github));
@@ -427,7 +427,7 @@ async fn an_app_of_another_organization_is_refused(database: PgPool) {
     assert!(GitHubApp::load(&state).await.unwrap().is_none());
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn two_owners_at_once_end_up_with_one_app(database: PgPool) {
     let github = github().await;
     let state = AppState::new(database, settings(&github));
@@ -442,7 +442,7 @@ async fn two_owners_at_once_end_up_with_one_app(database: PgPool) {
     assert_eq!(GitHubApp::load(&state).await.unwrap().unwrap().id, kept);
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn a_deleted_app_is_reported_and_can_be_forgotten(database: PgPool) {
     let github = github().await;
     let _ = registered(&github, &database).await;
@@ -453,13 +453,13 @@ async fn a_deleted_app_is_reported_and_can_be_forgotten(database: PgPool) {
     assert_eq!(page.status, StatusCode::BAD_GATEWAY);
     assert!(page.text.contains("forget-app"));
 
-    assert_eq!(GitHubApp::forget(&database).await.unwrap().as_deref(), Some("custom-ui"));
-    assert_eq!(GitHubApp::forget(&database).await.unwrap(), None);
+    assert_eq!(GitHubApp::forget(&state.database).await.unwrap().as_deref(), Some("custom-ui"));
+    assert_eq!(GitHubApp::forget(&state.database).await.unwrap(), None);
     let page = Browser::new(&state).get(&state.setup_link()).await;
     assert!(page.text.contains("Register the app on GitHub"));
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn sign_in_finishes_only_in_the_browser_that_started_it(database: PgPool) {
     let github = github().await;
     let (state, _) = registered(&github, &database).await;
@@ -488,7 +488,7 @@ async fn sign_in_finishes_only_in_the_browser_that_started_it(database: PgPool) 
     assert!(!page.text.contains("<script"));
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn many_tabs_do_not_pile_up_cookies(database: PgPool) {
     let github = github().await;
     let (state, _) = registered(&github, &database).await;
@@ -504,7 +504,7 @@ async fn many_tabs_do_not_pile_up_cookies(database: PgPool) {
     assert_eq!(browser.get(&back).await.location(), "/");
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn a_refused_sign_in_leaves_nothing_behind(database: PgPool) {
     let github = github().await;
     let (state, _) = registered(&github, &database).await;
@@ -538,7 +538,7 @@ async fn a_refused_sign_in_leaves_nothing_behind(database: PgPool) {
     assert_ne!(everything_in(&database).await, before);
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn nobody_gets_in_without_a_clear_answer(database: PgPool) {
     let github = github().await;
     registered(&github, &database).await;
@@ -576,7 +576,7 @@ async fn nobody_gets_in_without_a_clear_answer(database: PgPool) {
     assert_eq!(everything_in(&database).await, before);
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn a_session_that_no_browser_got_is_ended(database: PgPool) {
     let github = github().await;
     registered(&github, &database).await;
@@ -607,7 +607,7 @@ async fn wait_until_signed_out(github: &Simulator) {
     tokio::time::timeout(Duration::from_secs(15), signed_out).await.unwrap();
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn another_organization_with_the_same_name_does_not_count(database: PgPool) {
     let github = github().await;
     let (state, _) = registered(&github, &database).await;
@@ -618,7 +618,7 @@ async fn another_organization_with_the_same_name_does_not_count(database: PgPool
     assert_eq!((session_count(&database).await, github.sign_in_count()), (0, 0));
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn a_session_that_cannot_be_saved_leaves_no_token(database: PgPool) {
     let github = github().await;
     let (state, _) = registered(&github, &database).await;
@@ -661,7 +661,7 @@ async fn age_checks(database: &PgPool, age: &str) {
     sqlx::query(sqlx::AssertSqlSafe(query)).execute(database).await.unwrap();
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn people_who_lose_access_are_signed_out(database: PgPool) {
     let github = github().await;
     let (state, _) = registered(&github, &database).await;
@@ -692,7 +692,7 @@ async fn people_who_lose_access_are_signed_out(database: PgPool) {
     }
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn a_check_without_an_answer_signs_nobody_out(database: PgPool) {
     let github = github().await;
     registered(&github, &database).await;
@@ -710,7 +710,7 @@ async fn a_check_without_an_answer_signs_nobody_out(database: PgPool) {
     }
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn a_no_counts_even_if_the_session_cannot_be_deleted(database: PgPool) {
     let github = github().await;
     let (state, _) = registered(&github, &database).await;
@@ -723,7 +723,7 @@ async fn a_no_counts_even_if_the_session_cannot_be_deleted(database: PgPool) {
     assert_eq!(browser.session().await["status"], "signed_out");
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn access_is_trusted_for_an_hour_without_github(database: PgPool) {
     let github = github().await;
     let (state, _) = registered(&github, &database).await;
@@ -747,7 +747,7 @@ async fn access_is_trusted_for_an_hour_without_github(database: PgPool) {
     assert_eq!(elsewhere.session().await["status"], "signed_in");
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn signing_out_also_ends_the_token_on_github(database: PgPool) {
     let github = github().await;
     let (state, _) = registered(&github, &database).await;
@@ -777,7 +777,7 @@ async fn signing_out_also_ends_the_token_on_github(database: PgPool) {
     assert_eq!(github.sign_in_count(), 0);
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn many_requests_refresh_a_token_once(database: PgPool) {
     let github = github().await;
     let (state, _) = registered(&github, &database).await;
@@ -804,7 +804,7 @@ async fn many_requests_refresh_a_token_once(database: PgPool) {
     }
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn a_slow_github_leaves_database_connections_for_others(database: PgPool) {
     let github = github().await;
     let (state, _) = registered(&github, &database).await;
@@ -841,7 +841,7 @@ async fn a_slow_github_leaves_database_connections_for_others(database: PgPool) 
     assert_eq!(gate.calls(), browsers.len());
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn access_checks_do_not_wait_for_a_slow_refresh(database: PgPool) {
     let github = github().await;
     let (state, _) = registered(&github, &database).await;
@@ -868,7 +868,7 @@ async fn access_checks_do_not_wait_for_a_slow_refresh(database: PgPool) {
     assert_eq!(health.status, StatusCode::OK);
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn a_token_that_github_refuses_early_is_refreshed(database: PgPool) {
     let github = github().await;
     let (state, app) = registered(&github, &database).await;
@@ -889,7 +889,7 @@ async fn a_token_that_github_refuses_early_is_refreshed(database: PgPool) {
     assert_eq!(browser.session().await["status"], "signed_out");
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn a_dropped_request_does_not_lose_the_new_token(database: PgPool) {
     let github = github().await;
     let (state, _) = registered(&github, &database).await;
@@ -913,7 +913,7 @@ async fn a_dropped_request_does_not_lose_the_new_token(database: PgPool) {
     assert_eq!(gate.calls(), 1);
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn a_token_that_still_works_is_used_while_a_refresh_is_slow(database: PgPool) {
     let github = github().await;
     let (state, _) = registered(&github, &database).await;
@@ -929,7 +929,7 @@ async fn a_token_that_still_works_is_used_while_a_refresh_is_slow(database: PgPo
     assert_eq!(answer.unwrap().unwrap(), "alice");
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn a_dead_copy_of_the_backend_does_not_sign_anyone_out(database: PgPool) {
     let github = github().await;
     let (state, _) = registered(&github, &database).await;
@@ -946,7 +946,7 @@ async fn a_dead_copy_of_the_backend_does_not_sign_anyone_out(database: PgPool) {
     assert_eq!(login(&person).await.unwrap(), "alice");
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn trouble_at_github_does_not_sign_anyone_out(database: PgPool) {
     let github = github().await;
     let (state, _) = registered(&github, &database).await;
@@ -979,7 +979,7 @@ async fn trouble_at_github_does_not_sign_anyone_out(database: PgPool) {
     assert_eq!(browser.session().await["status"], "signed_in");
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn a_renamed_organization_keeps_its_app(database: PgPool) {
     let github = github().await;
     let (state, _) = registered(&github, &database).await;
@@ -996,7 +996,7 @@ async fn a_renamed_organization_keeps_its_app(database: PgPool) {
     assert!(check().await.unwrap_err().to_string().contains("GITHUB_ORG is acme"));
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn moved_things_are_found_but_only_on_github(database: PgPool) {
     let github = github().await;
     let (state, _) = registered(&github, &database).await;
@@ -1027,7 +1027,7 @@ async fn moved_things_are_found_but_only_on_github(database: PgPool) {
     }
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn sessions_end_after_their_time(database: PgPool) {
     let github = github().await;
     let (state, _) = registered(&github, &database).await;
@@ -1042,7 +1042,7 @@ async fn sessions_end_after_their_time(database: PgPool) {
     assert_eq!(session_count(&database).await, 1);
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn a_page_that_shows_someone_else_is_refused(database: PgPool) {
     let github = github().await;
     let (state, _) = registered(&github, &database).await;
@@ -1131,7 +1131,7 @@ async fn expect_nothing_from_frontend(browser: &mut Browser) {
     expect_other_answers(browser).await;
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn only_signed_in_people_get_the_frontend(database: PgPool) {
     let github = github().await;
     registered(&github, &database).await;
@@ -1190,7 +1190,7 @@ async fn only_signed_in_people_get_the_frontend(database: PgPool) {
     expect_nothing_from_frontend(&mut browser).await;
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn nobody_gets_the_frontend_when_sessions_cannot_be_checked(database: PgPool) {
     let github = github().await;
     registered(&github, &database).await;
@@ -1208,7 +1208,7 @@ async fn nobody_gets_the_frontend_when_sessions_cannot_be_checked(database: PgPo
     }
 }
 
-#[sqlx::test(migrator = "backend::MIGRATIONS")]
+#[sqlx::test(migrator = "backend::database::MIGRATIONS")]
 async fn a_new_frontend_can_be_published_by_switching_a_link(database: PgPool) {
     let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("frontend-link");
     let _ = fs::remove_dir_all(&folder);

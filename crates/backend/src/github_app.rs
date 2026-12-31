@@ -2,6 +2,7 @@
 
 use crate::{
     AppState,
+    database::{self, Database, app::Row},
     error::ApiError,
     github::{Auth, GitHubError, TokenError, Tokens},
 };
@@ -11,7 +12,6 @@ use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use reqwest::Method;
 use serde::Deserialize;
 use serde_json::json;
-use sqlx::PgPool;
 
 /// Has no `Debug`, because that would print secrets.
 pub struct GitHubApp {
@@ -33,7 +33,7 @@ pub struct GitHubApp {
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {
     #[error(transparent)]
-    Database(#[from] sqlx::Error),
+    Database(#[from] database::Error),
     #[error("the saved GitHub App cannot be opened with this ENCRYPTION_KEY")]
     WrongKey,
 }
@@ -63,24 +63,9 @@ pub struct Owner {
     pub login: String,
 }
 
-#[derive(sqlx::FromRow)]
-struct Row {
-    id: i64,
-    slug: String,
-    client_id: String,
-    client_secret: Vec<u8>,
-    private_key: Vec<u8>,
-    webhook_secret: Option<Vec<u8>>,
-    organization: String,
-    organization_id: i64,
-    installed: bool,
-}
-
 impl GitHubApp {
     pub async fn load(state: &AppState) -> Result<Option<Self>, AppError> {
-        let row: Option<Row> =
-            sqlx::query_as("select * from github_app").fetch_optional(&state.database).await?;
-        let Some(row) = row else { return Ok(None) };
+        let Some(row) = database::app::load(&state.database).await? else { return Ok(None) };
         let open =
             |place: &str, sealed: &[u8]| state.vault.open(place, sealed).ok_or(AppError::WrongKey);
         Ok(Some(Self {
@@ -100,31 +85,28 @@ impl GitHubApp {
     }
 
     /// Gives false, and saves nothing, if there already is an app.
-    pub async fn save(state: &AppState, new: &Registration) -> Result<bool, sqlx::Error> {
+    pub async fn save(state: &AppState, new: &Registration) -> database::Result<bool> {
         let seal = |place: &str, secret: &str| state.vault.seal(place, secret);
-        let saved = sqlx::query(
-            "insert into github_app (id, slug, client_id, client_secret, private_key,
-                webhook_secret, organization, organization_id)
-             values ($1, $2, $3, $4, $5, $6, $7, $8)
-             on conflict do nothing",
-        )
-        .bind(new.id)
-        .bind(&new.slug)
-        .bind(&new.client_id)
-        .bind(seal("app client secret", &new.client_secret))
-        .bind(seal("app private key", &new.pem))
-        .bind(new.webhook_secret.as_ref().map(|secret| seal("app webhook secret", secret)))
-        .bind(&new.owner.login)
-        .bind(new.owner.id)
-        .execute(&state.database)
-        .await?;
-        Ok(saved.rows_affected() == 1)
+        let row = Row {
+            id: new.id,
+            slug: new.slug.clone(),
+            client_id: new.client_id.clone(),
+            client_secret: seal("app client secret", &new.client_secret),
+            private_key: seal("app private key", &new.pem),
+            webhook_secret: new
+                .webhook_secret
+                .as_ref()
+                .map(|secret| seal("app webhook secret", secret)),
+            organization: new.owner.login.clone(),
+            organization_id: new.owner.id,
+            installed: false,
+        };
+        database::app::save(&state.database, &row).await
     }
 
     /// Forgets the app and signs everyone out. Gives the app's slug if there was one.
-    pub async fn forget(database: &PgPool) -> Result<Option<String>, sqlx::Error> {
-        // The database deletes the sessions along with their app.
-        sqlx::query_scalar("delete from github_app returning slug").fetch_optional(database).await
+    pub async fn forget(database: &Database) -> database::Result<Option<String>> {
+        database::app::delete(database).await
     }
 
     /// A token that proves to GitHub that we are the app. It lasts nine minutes.
@@ -155,10 +137,7 @@ impl GitHubApp {
              `backend forget-app`",
             app.owner.login
         );
-        sqlx::query("update github_app set organization = $1")
-            .bind(&app.owner.login)
-            .execute(&state.database)
-            .await?;
+        database::app::rename_organization(&state.database, &app.owner.login).await?;
         Ok(())
     }
 
@@ -173,10 +152,7 @@ impl GitHubApp {
             state.github.get(Auth::Bearer(&token), "/app/installations").await?;
         self.installed = installations.iter().any(|each| each.account.id == self.organization_id);
         if self.installed {
-            sqlx::query("update github_app set installed = true where id = $1")
-                .bind(self.id)
-                .execute(&state.database)
-                .await?;
+            database::app::set_installed(&state.database, self.id).await?;
         }
         Ok(self.installed)
     }

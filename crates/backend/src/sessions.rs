@@ -12,6 +12,7 @@ use crate::{
         common::{Link, Person},
     },
     auth::cookies,
+    database::sessions::{self as store, LockError, Row},
     error::{ApiError, ApiResult, ErrorCode},
     flights::Flights,
     github::{Auth, GitHubError, TokenError, Tokens, next_page},
@@ -25,7 +26,6 @@ use reqwest::{Method, Response, StatusCode, header::ETAG};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use sqlx::{Postgres, Transaction};
 use std::{sync::Arc, time::Duration};
 use tokio::sync::Semaphore;
 
@@ -86,14 +86,6 @@ struct Content {
     person: Account,
     access_token: String,
     refresh_token: Option<String>,
-}
-
-#[derive(sqlx::FromRow)]
-struct Row {
-    content: Vec<u8>,
-    access_expires_at: Option<DateTime<Utc>>,
-    checked_at: DateTime<Utc>,
-    next_check_at: DateTime<Utc>,
 }
 
 struct Saved {
@@ -364,17 +356,7 @@ async fn check_access(state: AppState, id: SessionId) -> ApiResult<bool> {
             (None, retry_at.max(now + RETRY_CHECK_AFTER))
         }
     };
-    // A refresh can hold the lock for as long as GitHub takes. Waiting for it would use up the
-    // database connections, so then a later request checks again.
-    let saved = sqlx::query(
-        "update sessions set checked_at = coalesce($2, checked_at), next_check_at = $3
-         where id_hash = (select id_hash from sessions where id_hash = $1 for update skip locked)",
-    )
-    .bind(&id.0)
-    .bind(checked_at)
-    .bind(next_check_at)
-    .execute(&state.database)
-    .await;
+    let saved = store::set_checked(&state.database, &id.0, checked_at, next_check_at).await;
     if let Err(error) = saved {
         tracing::warn!(%error, "could not save when someone's access was checked");
     }
@@ -413,14 +395,7 @@ async fn load(state: &AppState, id: &SessionId) -> ApiResult<Option<Saved>> {
 }
 
 async fn load_row(state: &AppState, id: &SessionId) -> ApiResult<Option<Row>> {
-    let row = sqlx::query_as(
-        "select * from sessions
-         where id_hash = $1 and expires_at > now()",
-    )
-    .bind(&id.0)
-    .fetch_optional(&state.database)
-    .await?;
-    Ok(row)
+    Ok(store::find(&state.database, &id.0).await?)
 }
 
 /// The refreshes that this copy of the backend is doing now, by session and old token. Requests that
@@ -463,46 +438,25 @@ impl Refreshes {
 /// The checks whether someone still has access that are under way. They give false if not.
 pub type AccessChecks = Flights<SessionId, bool>;
 
-/// Starts a transaction that locks a session. A copy of the backend that loses its power or network
-/// in the middle must not lock others out for long.
-async fn begin(state: &AppState) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
-    let mut transaction = state.database.begin().await?;
-    // The first is longer than GitHub gets to answer, and the second is how long others wait.
-    sqlx::query(
-        "select set_config('idle_in_transaction_session_timeout', '20s', true),
-                set_config('lock_timeout', '15s', true)",
-    )
-    .execute(&mut *transaction)
-    .await?;
-    Ok(transaction)
-}
-
-/// Another copy of the backend is refreshing the token and does not get done. That is most likely
-/// because of GitHub, and it passes.
-fn lock_error(error: sqlx::Error) -> ApiError {
-    const LOCK_NOT_AVAILABLE: &str = "55P03";
-    let code = error.as_database_error().and_then(|error| error.code());
-    if code.as_deref() == Some(LOCK_NOT_AVAILABLE) {
-        return ApiError::new(ErrorCode::GithubUnavailable, "GitHub is slow. Try again");
+impl From<LockError> for ApiError {
+    fn from(error: LockError) -> Self {
+        match error {
+            // Another copy of the backend is refreshing the token and does not get done. That is most
+            // likely because of GitHub, and it passes.
+            LockError::Busy => Self::new(ErrorCode::GithubUnavailable, "GitHub is slow. Try again"),
+            LockError::Database(error) => error.into(),
+        }
     }
-    error.into()
 }
 
 async fn refresh(state: &AppState, id: &SessionId, old: &str) -> ApiResult<String> {
     // The app is loaded first, so that this never waits for a second connection with the lock held.
     let app = GitHubApp::load(state).await?.ok_or_else(ApiError::not_signed_in)?;
 
-    // The lock on the row makes other copies of the backend wait.
-    let mut transaction = begin(state).await?;
-    let row: Option<Row> = sqlx::query_as(
-        "select * from sessions
-         where id_hash = $1 and expires_at > now() for update",
-    )
-    .bind(&id.0)
-    .fetch_optional(&mut *transaction)
-    .await
-    .map_err(lock_error)?;
-    let saved = Saved::open(state, id, &row.ok_or_else(ApiError::not_signed_in)?)?;
+    // The lock makes other copies of the backend wait.
+    let locked = store::lock(&state.database, &id.0).await?;
+    let (lock, row) = locked.ok_or_else(ApiError::not_signed_in)?;
+    let saved = Saved::open(state, id, &row)?;
     if saved.content.access_token != old {
         return Ok(saved.content.access_token);
     }
@@ -515,23 +469,11 @@ async fn refresh(state: &AppState, id: &SessionId, old: &str) -> ApiResult<Strin
     match result {
         Ok(tokens) => {
             let new = Saved::new(saved.content.person, tokens);
-            sqlx::query(
-                "update sessions set content = $2, access_expires_at = $3 where id_hash = $1",
-            )
-            .bind(&id.0)
-            .bind(new.seal(state, id))
-            .bind(new.access_expires_at)
-            .execute(&mut *transaction)
-            .await?;
-            transaction.commit().await?;
+            lock.save(&new.seal(state, id), new.access_expires_at).await?;
             Ok(new.content.access_token)
         }
         Err(TokenError::Refused(code)) if code == BAD_REFRESH_TOKEN => {
-            sqlx::query("delete from sessions where id_hash = $1")
-                .bind(&id.0)
-                .execute(&mut *transaction)
-                .await?;
-            transaction.commit().await?;
+            lock.delete().await?;
             Err(ApiError::not_signed_in())
         }
         // The operator can fix this, so the session stays.
@@ -550,20 +492,16 @@ pub async fn create(
     let cookie = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>());
     let id = SessionId::of(&cookie);
     let new = Saved::new(person, tokens);
-    sqlx::query("delete from sessions where expires_at < now()").execute(&state.database).await?;
-    sqlx::query(
-        "insert into sessions (id_hash, app_id, content, access_expires_at, expires_at,
-            next_check_at)
-         values ($1, $2, $3, $4, $5, $6)",
-    )
-    .bind(&id.0)
-    .bind(app.id)
-    .bind(new.seal(state, &id))
-    .bind(new.access_expires_at)
-    .bind(Utc::now() + LIFETIME)
-    .bind(Utc::now() + CHECK_ACCESS_EVERY)
-    .execute(&state.database)
-    .await?;
+    store::delete_expired(&state.database).await?;
+    let row = store::New {
+        app_id: app.id,
+        content: new.seal(state, &id),
+        access_expires_at: new.access_expires_at,
+        expires_at: Utc::now() + LIFETIME,
+        next_check_at: Utc::now() + CHECK_ACCESS_EVERY,
+        id: id.0,
+    };
+    store::create(&state.database, &row).await?;
     Ok(cookie)
 }
 
@@ -588,12 +526,5 @@ async fn end_session(state: &AppState, id: &SessionId) -> ApiResult<()> {
 }
 
 async fn delete(state: &AppState, id: &SessionId) -> ApiResult<Option<Row>> {
-    let mut transaction = begin(state).await?;
-    let row = sqlx::query_as("delete from sessions where id_hash = $1 returning *")
-        .bind(&id.0)
-        .fetch_optional(&mut *transaction)
-        .await
-        .map_err(lock_error)?;
-    transaction.commit().await?;
-    Ok(row)
+    Ok(store::delete(&state.database, &id.0).await?)
 }

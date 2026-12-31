@@ -7,8 +7,9 @@
 pub mod check;
 pub mod policy;
 pub mod rules;
-pub mod store;
 pub mod viewer;
+
+pub use crate::database::approvals as store;
 
 use crate::{
     AppState,

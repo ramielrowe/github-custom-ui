@@ -130,7 +130,7 @@ It keeps apps and sign-ins in `STATE_FILE`, because the backend's database remem
 - The token's `sub` is not checked on purpose. Repos can choose its form, and other claims say the same.
 - The rules in `.github/approvals.yml` count only on the default branch, and are read again for each approval.
   A file with a mistake must stop everything, and never look like there were no rules.
-- Every step between two states is one SQL statement in `store.rs` that names the state before. The approval is
+- Every step between two states is one SQL statement in `database/approvals.rs` that names the state before. The approval is
   taken before GitHub starts the run. If GitHub did not say whether it started, the approval is over.
 - The end of a run is read from GitHub when someone looks at the approval, because webhooks get lost.
 - Trouble while gathering warnings becomes a warning. It must not break the page.
@@ -145,5 +145,12 @@ It keeps apps and sign-ins in `STATE_FILE`, because the backend's database remem
 
 ## Database
 
-Migrations in `crates/backend/migrations` run when the backend starts. Never change one that is on `main`.
-Tests that need the tables use `#[sqlx::test(migrator = "backend::MIGRATIONS")]`.
+All SQL is in `crates/backend/src/database`. Other modules call its functions and don't use `sqlx`.
+
+- Write a query once, with `execute!` or `on!`. Pass times in from the backend, and don't use `now()`. A
+  query with `returning` uses `fetch_all`.
+- Don't call GitHub with a transaction open. The one exception is `sessions::lock`, which exists for that.
+- Compare names of environments by `environment_key`, and never with the database's `lower`.
+- Migrations are in `crates/backend/migrations/postgres`, and run when the backend starts. Never change one
+  that is on `main`.
+- Tests that need the tables use `#[sqlx::test(migrator = "backend::database::MIGRATIONS")]`.
