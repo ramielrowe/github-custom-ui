@@ -1,7 +1,12 @@
 use anyhow::Context;
 use backend::{
-    AppState, api, app, config::Config, database::Database, github_app::GitHubApp, webhooks::replay,
+    AppState, api, app,
+    config::Config,
+    database::{Address, Database, sqlite},
+    github_app::GitHubApp,
+    webhooks::replay,
 };
+use std::path::Path;
 use tokio::{net::TcpListener, signal};
 use tracing::info;
 
@@ -16,6 +21,14 @@ async fn main() -> anyhow::Result<()> {
 
     tracing_subscriber::fmt::init();
     let config = Config::from_env(|name| std::env::var(name).ok())?;
+    // `backend backup <file>` copies a SQLite database, also while the app runs.
+    if command.as_deref() == Some("backup") {
+        let Address::Sqlite(path) = config.database else {
+            anyhow::bail!("`backup` is only for SQLite. Use the tools of PostgreSQL instead");
+        };
+        let file = std::env::args_os().nth(2).context("name the new file: `backup <file>`")?;
+        return sqlite::back_up(&path, Path::new(&file)).await;
+    }
     let database = Database::open(config.database).await?;
 
     match command.as_deref() {
@@ -31,7 +44,7 @@ async fn main() -> anyhow::Result<()> {
             }
             return Ok(());
         }
-        Some(_) => anyhow::bail!("the commands are `openapi` and `forget-app`"),
+        Some(_) => anyhow::bail!("the commands are `openapi`, `backup` and `forget-app`"),
     }
 
     if config.settings.frontend.is_none() {

@@ -4,12 +4,12 @@
 use super::Result;
 use anyhow::Context;
 use sqlx::{
-    SqlitePool,
+    ConnectOptions, Connection, SqlitePool,
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
 };
 use std::{
     collections::HashMap,
-    fs::{File, OpenOptions, TryLockError, canonicalize},
+    fs::{File, OpenOptions, TryLockError, canonicalize, remove_file},
     os::unix::fs::OpenOptionsExt,
     path::Path,
     sync::{Arc, Mutex, PoisonError},
@@ -85,6 +85,29 @@ impl Sqlite {
         };
         timeout(LOCK_TIMEOUT, lock.lock_owned()).await.ok()
     }
+}
+
+/// Copies the database to a new file, also while a copy of the backend runs. So it takes no lock.
+pub async fn back_up(path: &Path, to: &Path) -> anyhow::Result<()> {
+    let options = SqliteConnectOptions::new().filename(path).busy_timeout(Duration::from_secs(5));
+    let mut database = options.connect().await.context("the database file cannot be opened")?;
+    // SQLite writes into an empty file too, and this one is readable for nobody else.
+    let file = OpenOptions::new().create_new(true).write(true).mode(0o600).open(to);
+    let file = file.context("the backup file already exists or cannot be created")?;
+    let copy = async {
+        let to = canonicalize(to)?;
+        let to = to.to_str().context("the name of the backup file is not UTF-8")?;
+        sqlx::query("vacuum into $1").bind(to).execute(&mut database).await?;
+        file.sync_all()?;
+        anyhow::Ok(())
+    };
+    if let Err(error) = copy.await {
+        // Half a backup could be taken for a good one.
+        let _ = remove_file(to);
+        return Err(error.context("the backup failed"));
+    }
+    database.close().await?;
+    Ok(())
 }
 
 async fn wait_for(lock: &File, patience: Duration) -> anyhow::Result<()> {

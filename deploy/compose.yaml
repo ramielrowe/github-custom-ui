@@ -1,0 +1,34 @@
+# Runs the app as one container that keeps its data in a SQLite file. The README says how.
+# Unlike the `compose.yaml` in the root of the repo, this is for production.
+
+name: github-custom-ui
+
+services:
+  app:
+    image: github-custom-ui
+    build:
+      context: ..
+      args:
+        CUSTOM_UI_CONFIG: ${CUSTOM_UI_CONFIG:-custom-ui.json}
+    # Only this machine can reach it. A reverse proxy in front of it adds HTTPS.
+    ports: ["127.0.0.1:4000:4000"]
+    environment:
+      DATABASE_URL: sqlite:///data/custom-ui.db
+      PUBLIC_URL: ${PUBLIC_URL:?Set it in deploy/.env, as the README says}
+      GITHUB_ORG: ${GITHUB_ORG:?Set it in deploy/.env, as the README says}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?Set it in deploy/.env, as the README says}
+      GITHUB_TEAM: ${GITHUB_TEAM:-}
+      WEBHOOK_URL: ${WEBHOOK_URL:-}
+      DISABLED_ACTIONS: ${DISABLED_ACTIONS:-}
+    volumes: ["data:/data"]
+    init: true
+    restart: unless-stopped
+    # Lets requests to GitHub finish, such as a token refresh whose answer has to be saved.
+    stop_grace_period: 30s
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  data:

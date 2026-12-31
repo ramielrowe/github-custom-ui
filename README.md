@@ -83,6 +83,66 @@ A tunnel can also drop later. If open pages stop updating, restart the stack.
 
 If your app was registered before this project had the tunnel, [register it again](#register-the-app-again).
 
+## Deploy
+
+The `Dockerfile` builds one image with the backend, the frontend and your plugins. No image is published yet, so
+you build it from a clone or a fork of this repo.
+
+[`deploy/compose.yaml`](deploy/compose.yaml) runs the app as a single container. It keeps its data in a SQLite
+file on a volume, so it needs no database server. Put these settings in `deploy/.env`:
+
+```sh
+PUBLIC_URL=https://ci.example.com
+GITHUB_ORG=your-organization
+ENCRYPTION_KEY=your-key
+```
+
+Generate the key with `openssl rand -base64 32`, and keep a copy in a safe place. Then build and start the
+container:
+
+```sh
+cd deploy
+docker compose up --build --detach
+docker compose logs app
+```
+
+The log contains the setup link, which registers the GitHub App. Set up HTTPS and make sure that GitHub can reach
+the webhook URL before you open it.
+
+To update, pull the changes and run the `up` command again.
+
+### Reverse proxy
+
+The container listens for plain HTTP on `127.0.0.1:4000`. Put a reverse proxy in front of it that terminates TLS
+for `PUBLIC_URL`. Use HTTP/2, because every visible tab keeps one connection open for live updates. The proxy
+should not buffer or time out these responses. They carry a keep-alive every 15 seconds.
+
+GitHub and your runners only need `/webhooks/github` and `/deploy-check`. If the app is on a private network,
+expose these two paths on another hostname, and set `WEBHOOK_URL` to it.
+
+To try the image on your own machine without a proxy, set `PUBLIC_URL=http://localhost:4000`. GitHub cannot send
+webhooks then, so there are no live updates.
+
+### Add your plugins
+
+Keep your plugins in your fork, for example in `packages/acme-releases`. Run `npm install` once to add the new
+package to `package-lock.json`, and list it in `custom-ui.json`. The next build includes it.
+
+To leave `custom-ui.json` as it is, use a file of your own. Set `CUSTOM_UI_CONFIG` in `deploy/.env` to its path,
+relative to the root of the repo.
+
+### Other platforms
+
+The image also runs on Kubernetes and other container platforms, with the settings from
+[Configuration](#configuration). Keep these points in mind:
+
+- It listens on port 4000, and `/health` is the health check.
+- It runs as user and group 65532. With SQLite, this user needs write access to the folder of the database. For a
+  bind mount, change the owner of the folder on the host. On Kubernetes, set `fsGroup`.
+- The root filesystem can be read-only.
+- Allow 30 seconds for a graceful stop.
+- With PostgreSQL, set `DATABASE_URL` and leave out the volume.
+
 ## Configuration
 
 The backend is configured through environment variables. The Compose files set the required ones for
@@ -128,9 +188,26 @@ SQLite is the simpler choice, because it needs no database server. It has a few 
   work.
 - Do not write to the database with other tools while the backend runs.
 
-To back up SQLite while the backend runs, use `sqlite3 custom-ui.db "VACUUM INTO 'backup.db'"`. A plain copy of
-the file can miss recent changes. To restore a backup, stop the backend, delete `custom-ui.db-wal` and
-`custom-ui.db-shm`, and replace `custom-ui.db` with the backup.
+The `backup` command copies a SQLite database to a new file while the backend runs. A plain copy of the file can
+miss recent changes. With the setup in `deploy`, run:
+
+```sh
+docker compose exec app backend backup /data/backup.db
+docker compose cp app:/data/backup.db .
+```
+
+The command never replaces a file, so use a new name each time.
+
+To restore a backup, stop the backend, delete `custom-ui.db-wal` and `custom-ui.db-shm`, and replace
+`custom-ui.db` with the backup. The file has to belong to the user that runs the backend. The image has no shell,
+so with the setup in `deploy`, use another container for this:
+
+```sh
+docker compose stop
+docker run --rm --volume github-custom-ui_data:/data --volume "$PWD:/backup:ro" debian:trixie-slim sh -c \
+  'cd /data && rm -f custom-ui.db-wal custom-ui.db-shm && install -o 65532 -g 65532 -m 600 /backup/backup.db custom-ui.db'
+docker compose start
+```
 
 The path in the URL needs three slashes to be absolute, and URL options are not supported. With PostgreSQL, you
 can run several copies and update them without downtime.
@@ -173,7 +250,12 @@ You need this if you lose the encryption key, or if the app was registered witho
    docker compose -f compose.yaml -f compose.github.yaml run --rm backend cargo run -p backend forget-app
    ```
 
-   With SQLite, stop the backend before you run the command.
+   With SQLite, stop the backend before you run the command. With the setup in `deploy`, use:
+
+   ```sh
+   docker compose stop
+   docker compose run --rm app forget-app
+   ```
 
 4. Start the backend, or restart it if it is still running. In the Compose stack, check the log for a tunnel
    warning first. Then open the new setup link.
@@ -197,6 +279,7 @@ working sample.
 
 The frontend is TypeScript and React. The backend is Rust.
 
+- `deploy`: the Compose file for a deployment with one container
 - `packages/shell`: the frontend application that loads the plugins
 - `packages/standard-pages`: the built-in pages, which are a plugin too
 - `packages/sdk`: the plugin SDK
