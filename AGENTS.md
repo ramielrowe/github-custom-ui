@@ -179,7 +179,7 @@ All SQL is in `crates/backend/src/database`. Other modules call its functions an
 ## Production image
 
 - `Dockerfile` makes it, and `deploy/compose.yaml` is the example with one container and SQLite. The other
-  files in `deploy` are overrides for PostgreSQL.
+  files in `deploy` are overrides, for PostgreSQL and for building the image instead of downloading it.
 - CI publishes two images to `ghcr.io` after the checks pass on `main`, each as `main` and `sha-<commit>`. A
   commit gets none if newer ones arrive while it waits. Don't run an old workflow run again, because that would
   move `main` back. Pull requests build no images. So build both in the

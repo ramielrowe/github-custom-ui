@@ -1,5 +1,5 @@
 # Runs the app as one container that keeps its data in a SQLite file. The README says how.
-# The files beside it switch to PostgreSQL.
+# The files beside it switch to PostgreSQL, or build the image instead of downloading it.
 # Unlike the `compose.yaml` in the root of the repo, this is for production.
 
 # Not the name of the folder, which the development stack uses.
@@ -7,11 +7,9 @@ name: custom-ui
 
 services:
   app:
-    image: github-custom-ui
-    build:
-      context: ..
-      args:
-        CUSTOM_UI_CONFIG: ${CUSTOM_UI_CONFIG:-custom-ui.json}
+    image: ${IMAGE:-ghcr.io/ramielrowe/github-custom-ui:main}
+    # The only one that is published.
+    platform: linux/amd64
     # Only this machine can reach it. A reverse proxy in front of it adds HTTPS.
     ports: ["127.0.0.1:4000:4000"]
     environment:
