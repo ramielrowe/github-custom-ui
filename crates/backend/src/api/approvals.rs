@@ -3,15 +3,32 @@
 //!
 //! Pages should follow the permissions and flags here, and not decide by `style`.
 
-use super::common::{FullName, Link, Page, Permission, Person, RepoRef, Sha};
+use super::{
+    common::{FullName, Link, Name, Page, Permission, Person, RepoRef, Sha},
+    repo_api::{RepoApi, encode},
+    repos::{Repo, read_repo, visible_repos},
+    session::ActionName,
+    workflows,
+};
 use crate::{
-    error::{ApiError, ApiResult},
+    AppState,
+    approvals::{
+        announce, load_rules,
+        policy::access_problem,
+        store::{self, Row},
+        viewer::{Viewer, not_waiting},
+    },
+    audit,
+    error::{ApiError, ApiResult, ErrorCode},
     extract::{self, Path, Query},
     sessions::SignedIn,
 };
 use axum::Json;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
+use futures_util::future::try_join_all;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::HashMap;
 use utoipa::{IntoParams, ToSchema};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ToSchema)]
@@ -52,7 +69,7 @@ pub enum ApprovalState {
     Done,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ToSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalOutcome {
     Success,
@@ -85,8 +102,10 @@ pub struct Approval {
     pub style: ApprovalStyle,
     pub sha: Sha,
     pub state: ApprovalState,
-    /// Null until `state` is `done`.
+    /// Null until `state` is `done`, and also after that if someone deleted the run on GitHub.
     pub outcome: Option<ApprovalOutcome>,
+    /// What went wrong with the approval itself, written for people.
+    pub warning: Option<String>,
     pub comment: Option<String>,
     pub requested_by: Option<Person>,
     pub requested_at: DateTime<Utc>,
@@ -158,27 +177,236 @@ pub struct DecideApprovalBody {
     pub comment: Option<String>,
 }
 
-#[derive(Debug, Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct CancelApprovalBody {
-    pub comment: Option<String>,
+/// How many approvals one part of a list has.
+const PAGE_SIZE: usize = 30;
+
+/// How often one request reads that many, to find the ones that this person can approve. The cursor goes
+/// on from there.
+const SEARCHED_PAGES: usize = 5;
+
+/// How many repos one request can name.
+const MOST_REPOS: usize = 100;
+
+const LONGEST_NAME: usize = 255;
+const LONGEST_COMMENT: usize = 2000;
+
+/// GitHub can need a moment until a new run can be read, so a missing one is not deleted at once.
+const RUN_DELAY: TimeDelta = TimeDelta::hours(1);
+
+fn invalid(message: impl Into<String>) -> ApiError {
+    ApiError::new(ErrorCode::InvalidRequest, message)
 }
 
-/// List approvals across repos, newest first.
+/// Gives none for an empty comment.
+fn read_comment(comment: Option<String>) -> ApiResult<Option<String>> {
+    let comment = comment.map(|text| text.trim().to_owned()).filter(|text| !text.is_empty());
+    match &comment {
+        Some(text) if text.chars().count() > LONGEST_COMMENT => {
+            Err(invalid(format!("The comment has more than {LONGEST_COMMENT} characters")))
+        }
+        // The database cannot keep it.
+        Some(text) if text.contains('\0') => Err(invalid("The comment is not plain text")),
+        _ => Ok(comment),
+    }
+}
+
+/// Asks GitHub which deployments have ended since we last looked. Webhooks can get lost, so nothing else
+/// would tell. Trouble leaves an approval as it is.
+async fn catch_up(person: &SignedIn, repos: &HashMap<u64, Repo>) -> ApiResult<()> {
+    #[derive(Deserialize)]
+    struct Attempt {
+        status: Option<String>,
+        conclusion: Option<String>,
+    }
+    let database = &person.state.database;
+    store::end_lost(database).await?;
+    let ids: Vec<_> = repos.keys().copied().map(store::id).collect();
+    let active = store::active(database, &ids).await?;
+    let checks = active.iter().map(|row| async move {
+        let repo = u64::try_from(row.repo_id).ok().and_then(|id| repos.get(&id));
+        let (Some(repo), Some(run_id)) = (repo, row.run_id) else { return Ok(()) };
+        let api = RepoApi::new(person.clone(), repo.owner.clone(), repo.name.clone())?;
+        // Only the first attempt could use the approval.
+        let outcome = match api.get(&format!("/actions/runs/{run_id}/attempts/1")).await {
+            Ok(Attempt { status, conclusion }) if status.as_deref() == Some("completed") => {
+                match conclusion.as_deref() {
+                    Some("success") => Some("success"),
+                    Some("cancelled") => Some("cancelled"),
+                    _ => Some("failure"),
+                }
+            }
+            Err(error) if error.code == ErrorCode::NotFound => {
+                if row.decided_at.is_none_or(|at| Utc::now() - at < RUN_DELAY) {
+                    return Ok(());
+                }
+                None
+            }
+            _ => return Ok(()),
+        };
+        store::ended(database, row.id, outcome).await?;
+        ApiResult::Ok(())
+    });
+    try_join_all(checks).await.map(drop)
+}
+
+/// List approvals across repos, newest first. A part can have no items and still not be the last one,
+/// when `canApprove` is given.
 #[utoipa::path(get, path = "/approvals", params(ApprovalQuery), responses((status = 200, body = Page<Approval>)))]
 pub async fn list_approvals(
-    _person: SignedIn,
-    _query: Query<ApprovalQuery>,
+    person: SignedIn,
+    Query(input): Query<ApprovalQuery>,
 ) -> ApiResult<Json<Page<Approval>>> {
-    Err(ApiError::not_implemented())
+    let mut before = match &input.cursor {
+        Some(cursor) => Some(cursor.parse().map_err(|_| invalid("The cursor is not valid"))?),
+        None => None,
+    };
+    if input.repo.len() > MOST_REPOS {
+        return Err(invalid(format!("Ask for at most {MOST_REPOS} repos")));
+    }
+    let nothing = Page { items: Vec::new(), next_cursor: None };
+    let mut states = input.state;
+    if input.can_approve {
+        if !states.is_empty() && !states.contains(&ApprovalState::Requested) {
+            return Ok(Json(nothing));
+        }
+        states = vec![ApprovalState::Requested];
+    }
+    let states: Vec<String> =
+        states.iter().filter_map(|state| json!(state).as_str().map(str::to_owned)).collect();
+
+    let repos = if input.repo.is_empty() {
+        visible_repos(&person).await?
+    } else {
+        let read = input.repo.iter().map(|name| find_repo(&person, name));
+        let found = try_join_all(read).await?;
+        found.into_iter().flatten().map(|repo| (repo.id, repo)).collect()
+    };
+    catch_up(&person, &repos).await?;
+    let ids: Vec<_> = repos.keys().copied().map(store::id).collect();
+
+    let database = person.state.database.clone();
+    let mut viewer = Viewer::new(person);
+    let mut items = Vec::new();
+    for _ in 0..SEARCHED_PAGES {
+        let environment = input.environment.as_deref();
+        // One more than needed says whether there are more.
+        let most = PAGE_SIZE as i64 + 1;
+        let mut rows = store::list(&database, &ids, environment, &states, before, most).await?;
+        let is_last = rows.len() <= PAGE_SIZE;
+        rows.truncate(PAGE_SIZE);
+        for row in rows {
+            let id = row.id;
+            let Some(repo) = u64::try_from(row.repo_id).ok().and_then(|id| repos.get(&id)) else {
+                continue;
+            };
+            let approval = viewer.describe(repo, row).await?;
+            before = Some(id);
+            if !input.can_approve || approval.can_approve.allowed {
+                items.push(approval);
+            }
+        }
+        if is_last {
+            return Ok(Json(Page { items, next_cursor: None }));
+        }
+        // Without a filter, this is always after the first round.
+        if items.len() >= PAGE_SIZE {
+            break;
+        }
+    }
+    Ok(Json(Page { items, next_cursor: before.map(|id: i64| id.to_string()) }))
+}
+
+/// Gives none for a repo that this person cannot see.
+async fn find_repo(person: &SignedIn, name: &FullName) -> ApiResult<Option<Repo>> {
+    let (owner, name) = name.split_once('/').ok_or_else(|| invalid("This is not a repo"))?;
+    let part = |text: &str| Name::try_from(text.to_owned()).map_err(invalid);
+    let repo = match RepoApi::new(person.clone(), part(owner)?, part(name)?) {
+        Ok(api) => read_repo(&api).await,
+        Err(error) => Err(error),
+    };
+    match repo {
+        Err(error) if error.code == ErrorCode::NotFound => Ok(None),
+        repo => repo.map(Some),
+    }
+}
+
+/// An approval that the person can see, with its repo as it is now.
+struct Found {
+    api: RepoApi,
+    repo: Repo,
+    row: Row,
+}
+
+async fn find(person: &SignedIn, path: &ApprovalPath) -> ApiResult<Found> {
+    // Also for one that the person cannot see, so that nobody learns that it exists.
+    let missing = || ApiError::new(ErrorCode::NotFound, "There is no such approval");
+    let id = path.approval_id.parse().map_err(|_| missing())?;
+    let row = store::find(&person.state.database, id).await?.ok_or_else(missing)?;
+    let name = format!("{}/{}", row.repo_owner, row.repo_name);
+    let name = FullName::try_from(name).map_err(ApiError::internal)?;
+    let repo = find_repo(person, &name).await?;
+    // Another repo can have the name by now.
+    let repo = repo.filter(|repo| store::id(repo.id) == row.repo_id).ok_or_else(missing)?;
+    let api = RepoApi::new(person.clone(), repo.owner.clone(), repo.name.clone())?;
+    Ok(Found { api, repo, row })
+}
+
+/// Reads an approval again after a change.
+async fn show(api: &RepoApi, repo: &Repo, id: i64) -> ApiResult<Json<Approval>> {
+    let row = store::find(&api.person.state.database, id).await?;
+    let row = row.ok_or_else(|| ApiError::internal("an approval is gone"))?;
+    Ok(Json(Viewer::new(api.person.clone()).describe(repo, row).await?))
 }
 
 #[utoipa::path(get, path = "/approvals/{approvalId}", params(ApprovalPath), responses((status = 200, body = Approval)))]
 pub async fn get_approval(
-    _person: SignedIn,
-    _path: Path<ApprovalPath>,
+    person: SignedIn,
+    Path(path): Path<ApprovalPath>,
 ) -> ApiResult<Json<Approval>> {
-    Err(ApiError::not_implemented())
+    let Found { api, repo, row } = find(&person, &path).await?;
+    let repos = HashMap::from([(repo.id, repo)]);
+    catch_up(&person, &repos).await?;
+    show(&api, &repos[&repo_id(&row)?], row.id).await
+}
+
+fn repo_id(row: &Row) -> ApiResult<u64> {
+    row.repo_id.try_into().map_err(ApiError::internal)
+}
+
+fn forbidden(message: impl Into<String>) -> ApiError {
+    ApiError::new(ErrorCode::Forbidden, message)
+}
+
+/// The commit to deploy, which has to be on the default branch. Everything there was reviewed, if the
+/// branch is protected.
+async fn choose_commit(api: &RepoApi, branch: &str, sha: Option<Sha>) -> ApiResult<Sha> {
+    #[derive(Deserialize)]
+    struct Commit {
+        sha: Sha,
+    }
+    #[derive(Deserialize)]
+    struct Branch {
+        commit: Commit,
+    }
+    #[derive(Deserialize)]
+    struct Comparison {
+        status: String,
+    }
+    let Some(sha) = sha else {
+        let newest: Branch = api.get(&format!("/branches/{}", encode(branch))).await?;
+        return Ok(newest.commit.sha);
+    };
+    // The second page leaves out the changed files, which can be many.
+    let path = format!("/compare/{}...{}?per_page=1&page=2", &*sha, encode(branch));
+    let is_there = match api.get::<Comparison>(&path).await {
+        Ok(comparison) => matches!(&*comparison.status, "ahead" | "identical"),
+        Err(error) if error.code == ErrorCode::NotFound => false,
+        Err(error) => return Err(error),
+    };
+    if !is_there {
+        return Err(invalid(format!("This commit is not on the branch {branch}")));
+    }
+    Ok(sha)
 }
 
 /// Ask for a deployment.
@@ -190,11 +418,75 @@ pub async fn get_approval(
     responses((status = 200, body = Approval))
 )]
 pub async fn request_approval(
-    _person: SignedIn,
-    _path: Path<RepoRef>,
-    _body: extract::Json<RequestApprovalBody>,
+    person: SignedIn,
+    Path(path): Path<RepoRef>,
+    extract::Json(body): extract::Json<RequestApprovalBody>,
 ) -> ApiResult<Json<Approval>> {
-    Err(ApiError::not_implemented())
+    #[derive(Deserialize)]
+    struct GitHubEnvironment {
+        name: String,
+    }
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Requested {
+        approval_id: i64,
+    }
+    let RequestApprovalBody { environment, sha, comment } = body;
+    if environment.is_empty() || environment.len() > LONGEST_NAME {
+        return Err(invalid("Name an environment"));
+    }
+    let comment = read_comment(comment)?;
+    let api = RepoApi::new(person, path.owner, path.name)?;
+    let details = json!({ "environment": &environment, "sha": &sha });
+
+    let work_api = api.clone();
+    let work = async move {
+        let api = work_api;
+        let repo = read_repo(&api).await?;
+        if let Some(problem) = access_problem(&api, &repo, ActionName::ApprovalRequest) {
+            return Err(forbidden(problem));
+        }
+        let rules = load_rules(&api, &repo.default_branch).await?;
+        let rules =
+            rules.transpose().map_err(|mistake| ApiError::new(ErrorCode::Conflict, mistake))?;
+        if rules.and_then(|rules| rules.find(&environment).cloned()).is_none() {
+            return Err(invalid("Deployments to this environment need no approval here"));
+        }
+        let address = format!("/environments/{}", encode(&environment));
+        let environment: GitHubEnvironment = api.get(&address).await.map_err(|error| {
+            let is_missing = error.code == ErrorCode::NotFound;
+            if is_missing { invalid("The repo has no such environment") } else { error }
+        })?;
+        let sha = choose_commit(&api, &repo.default_branch, sha).await?;
+        let state = &api.person.state;
+        let new = store::NewRequest {
+            repo_id: repo.id,
+            repo: RepoRef { owner: repo.owner, name: repo.name },
+            environment: environment.name,
+            sha,
+            comment,
+        };
+        let id = store::request(&state.database, &new, &api.person.person).await?;
+        let message = "Someone has asked for this deployment already, and it is still waiting";
+        let approval_id = id.ok_or_else(|| ApiError::new(ErrorCode::Conflict, message))?;
+        announce_id(state, approval_id).await;
+        Ok(Requested { approval_id })
+    };
+    let done = audit::change(&api, ActionName::ApprovalRequest, details, work).await?;
+    show(&api, &read_repo(&api).await?, done.approval_id).await
+}
+
+async fn announce_id(state: &AppState, id: i64) {
+    match store::find(&state.database, id).await {
+        Ok(Some(row)) => announce(state, &row).await,
+        Ok(None) => {}
+        Err(error) => tracing::warn!(%error, "could not announce a change of an approval"),
+    }
+}
+
+/// What the audit log says about a change of an approval. Comments are not in it.
+fn details(row: &Row) -> Value {
+    json!({ "approvalId": row.id, "environment": row.environment, "sha": row.sha })
 }
 
 /// Approve a request, which starts the deployment.
@@ -206,11 +498,77 @@ pub async fn request_approval(
     responses((status = 200, body = Approval))
 )]
 pub async fn approve(
-    _person: SignedIn,
-    _path: Path<ApprovalPath>,
-    _body: extract::Json<DecideApprovalBody>,
+    person: SignedIn,
+    Path(path): Path<ApprovalPath>,
+    extract::Json(body): extract::Json<DecideApprovalBody>,
 ) -> ApiResult<Json<Approval>> {
-    Err(ApiError::not_implemented())
+    let comment = read_comment(body.comment)?;
+    let Found { api, repo, row } = find(&person, &path).await?;
+    let id = row.id;
+    let work = start_approved(api.clone(), repo.clone(), row.clone(), body.sha, comment);
+    audit::change(&api, ActionName::ApprovalApprove, details(&row), work).await?;
+    show(&api, &repo, id).await
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Started {
+    run_id: u64,
+}
+
+async fn start_approved(
+    api: RepoApi,
+    repo: Repo,
+    row: Row,
+    sha: Sha,
+    comment: Option<String>,
+) -> ApiResult<Started> {
+    let state = &api.person.state;
+    let database = &state.database;
+    let mut viewer = Viewer::new(api.person.clone());
+    if let Some(problem) = viewer.problems(&api, &repo, &row).await?.approve {
+        return Err(problem);
+    }
+    if *sha != *row.sha {
+        return Err(ApiError::new(ErrorCode::Conflict, "This request is for another commit"));
+    }
+    let rule = viewer.rule(&api, &repo, &row.environment).await??;
+    let branch = &repo.default_branch;
+    // From here on, nobody else can approve it too.
+    let by = &api.person.person;
+    if !store::approve(database, row.id, by, comment.as_deref(), &rule, branch).await? {
+        return Err(not_waiting());
+    }
+    let started = workflows::start(&api, &rule.workflow, &json!({ "ref": branch })).await;
+    let result = match started {
+        Ok(run_id) => match store::started(database, row.id, run_id).await {
+            Ok(true) => Ok(Started { run_id }),
+            Ok(false) => Err(ApiError::internal("GitHub took too long to start a deployment")),
+            Err(error) => Err(error.into()),
+        },
+        Err(error) => {
+            let is_refusal = matches!(
+                error.code,
+                ErrorCode::Forbidden
+                    | ErrorCode::NotFound
+                    | ErrorCode::InvalidRequest
+                    | ErrorCode::Conflict
+                    | ErrorCode::RateLimited
+                    | ErrorCode::NotSignedIn
+            );
+            // It cannot wait again if someone has asked for the same thing since.
+            if is_refusal && store::take_back(database, row.id).await.is_ok() {
+                Err(error)
+            } else {
+                store::not_started(database, row.id).await?;
+                let message = "GitHub did not say whether the deployment started, so it was \
+                               stopped. Ask for a new one";
+                Err(ApiError::new(ErrorCode::GithubUnavailable, message))
+            }
+        }
+    };
+    announce(state, &row).await;
+    result
 }
 
 #[utoipa::path(
@@ -221,25 +579,58 @@ pub async fn approve(
     responses((status = 200, body = Approval))
 )]
 pub async fn reject(
-    _person: SignedIn,
-    _path: Path<ApprovalPath>,
-    _body: extract::Json<DecideApprovalBody>,
+    person: SignedIn,
+    Path(path): Path<ApprovalPath>,
+    extract::Json(body): extract::Json<DecideApprovalBody>,
 ) -> ApiResult<Json<Approval>> {
-    Err(ApiError::not_implemented())
+    let comment = read_comment(body.comment)?;
+    let found = find(&person, &path).await?;
+    let (api, repo, row) = (found.api.clone(), found.repo.clone(), found.row.clone());
+    let work = async move {
+        let state = &api.person.state;
+        let mut viewer = Viewer::new(api.person.clone());
+        if let Some(problem) = viewer.problems(&api, &repo, &row).await?.reject {
+            return Err(problem);
+        }
+        if *body.sha != *row.sha {
+            return Err(ApiError::new(ErrorCode::Conflict, "This request is for another commit"));
+        }
+        let by = &api.person.person;
+        if !store::reject(&state.database, row.id, by, comment.as_deref()).await? {
+            return Err(not_waiting());
+        }
+        announce(state, &row).await;
+        Ok(())
+    };
+    let details = details(&found.row);
+    audit::change(&found.api, ActionName::ApprovalReject, details, work).await?;
+    show(&found.api, &found.repo, found.row.id).await
 }
 
-/// Withdraw a request.
+/// Withdraw a request. Only the person who asked can do it.
 #[utoipa::path(
     post,
     path = "/approvals/{approvalId}/cancel",
     params(ApprovalPath),
-    request_body = CancelApprovalBody,
     responses((status = 200, body = Approval))
 )]
 pub async fn cancel_approval(
-    _person: SignedIn,
-    _path: Path<ApprovalPath>,
-    _body: extract::Json<CancelApprovalBody>,
+    person: SignedIn,
+    Path(path): Path<ApprovalPath>,
 ) -> ApiResult<Json<Approval>> {
-    Err(ApiError::not_implemented())
+    let found = find(&person, &path).await?;
+    let row = found.row.clone();
+    let work = async move {
+        if let Some(problem) = Viewer::new(person.clone()).cancel_problem(&row) {
+            return Err(problem);
+        }
+        if !store::cancel(&person.state.database, row.id).await? {
+            return Err(not_waiting());
+        }
+        announce(&person.state, &row).await;
+        Ok(())
+    };
+    let details = details(&found.row);
+    audit::change(&found.api, ActionName::ApprovalCancel, details, work).await?;
+    show(&found.api, &found.repo, found.row.id).await
 }

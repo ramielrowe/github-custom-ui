@@ -13,6 +13,7 @@ use axum::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 pub fn router() -> Router<Simulator> {
     Router::new()
@@ -23,7 +24,11 @@ pub fn router() -> Router<Simulator> {
         .route("/orgs/{org}/teams/{team}/memberships/{login}", get(team_membership))
         .route("/repos/{owner}/{repo}", get(repo))
         .route("/repos/{owner}/{repo}/branches", get(branches))
+        .route("/repos/{owner}/{repo}/branches/{branch}", get(branch))
+        .route("/repos/{owner}/{repo}/rules/branches/{branch}", get(branch_rules))
         .route("/repos/{owner}/{repo}/commits/{reference}", get(commit))
+        .route("/repos/{owner}/{repo}/compare/{range}", get(compare))
+        .route("/repos/{owner}/{repo}/git/blobs/{sha}", get(blob))
         .route("/repos/{owner}/{repo}/contents/{*path}", get(contents))
 }
 
@@ -151,6 +156,92 @@ async fn branches(
     })
 }
 
+async fn branch(
+    State(simulator): State<Simulator>,
+    caller: Caller,
+    Path((owner, name, branch)): Path<(String, String, String)>,
+) -> Answer {
+    simulator.with(|state| {
+        let repo = caller.read(state, (&owner, &name), "contents")?;
+        let sha = repo.branches.get(&branch).ok_or_else(Failure::not_found)?;
+        Ok(Json(json!({
+            "name": branch,
+            "commit": state.commit_json(repo, &repo.commits[sha]),
+            "protected": branch == repo.default_branch && repo.required_reviews.is_some(),
+        })))
+    })
+}
+
+/// The rules for a branch that come from rulesets.
+async fn branch_rules(
+    State(simulator): State<Simulator>,
+    caller: Caller,
+    Path((owner, name, branch)): Path<(String, String, String)>,
+) -> Answer {
+    simulator.with(|state| {
+        let repo = caller.read(state, (&owner, &name), "metadata")?;
+        let reviews = repo.required_reviews.filter(|_| branch == repo.default_branch);
+        let rules = reviews.map(|count| {
+            json!({
+                "type": "pull_request",
+                "parameters": { "required_approving_review_count": count },
+            })
+        });
+        Ok(Json(rules.into_iter().collect()))
+    })
+}
+
+/// Says whether one commit comes before another. Branches that went apart are not told from those
+/// that are behind.
+async fn compare(
+    State(simulator): State<Simulator>,
+    caller: Caller,
+    Path((owner, name, range)): Path<(String, String, String)>,
+) -> Answer {
+    simulator.with(|state| {
+        let repo = caller.read(state, (&owner, &name), "contents")?;
+        let (base, head) = range.split_once("...").ok_or_else(Failure::not_found)?;
+        let find = |reference: &str| repo.commit(reference).ok_or_else(Failure::not_found);
+        let (base, head) = (find(base)?, find(head)?);
+        let mut history = std::iter::successors(Some(head), |commit| {
+            commit.parent.as_ref().map(|sha| &repo.commits[sha])
+        });
+        let status = match history.position(|commit| commit.sha == base.sha) {
+            Some(0) => "identical",
+            Some(_) => "ahead",
+            None => "diverged",
+        };
+        Ok(Json(json!({ "status": status, "commits": [] })))
+    })
+}
+
+/// Stands for the ID that Git gives to a file's content.
+fn blob_sha(text: &str) -> String {
+    hex::encode(Sha256::digest(text))[..40].to_owned()
+}
+
+/// GitHub breaks the text into lines, which strict base64 decoders refuse.
+fn encoded(text: &str) -> String {
+    let encoded = STANDARD.encode(text);
+    let lines = encoded.as_bytes().chunks(60);
+    lines.map(|line| String::from_utf8_lossy(line) + "\n").collect()
+}
+
+async fn blob(
+    State(simulator): State<Simulator>,
+    caller: Caller,
+    Path((owner, name, sha)): Path<(String, String, String)>,
+) -> Answer {
+    simulator.with(|state| {
+        let repo = caller.read(state, (&owner, &name), "contents")?;
+        let mut files = repo.commits.values().flat_map(|commit| commit.files.values());
+        let text = files.find(|text| blob_sha(text) == sha).ok_or_else(Failure::not_found)?;
+        Ok(Json(json!({
+            "sha": sha, "size": text.len(), "encoding": "base64", "content": encoded(text),
+        })))
+    })
+}
+
 async fn commit(
     State(simulator): State<Simulator>,
     caller: Caller,
@@ -170,7 +261,7 @@ struct ContentsQuery {
     r#ref: Option<String>,
 }
 
-/// Reads a file.
+/// Reads a file, or lists a folder.
 async fn contents(
     State(simulator): State<Simulator>,
     caller: Caller,
@@ -180,22 +271,30 @@ async fn contents(
     simulator.with(|state| {
         let repo = caller.read(state, (&owner, &name), "contents")?;
         let commit = repo.commit(query.r#ref.as_deref().unwrap_or(&repo.default_branch));
-        let folder = format!("{path}/");
-        if commit.is_some_and(|commit| commit.files.keys().any(|file| file.starts_with(&folder))) {
-            return Err(Failure::unsupported("reading a folder"));
+        let files = &commit.ok_or_else(Failure::not_found)?.files;
+        let describe = |path: &str, text: &str| {
+            json!({
+                "type": "file",
+                "size": text.len(),
+                "name": path.rsplit('/').next(),
+                "path": path,
+                "sha": blob_sha(text),
+            })
+        };
+        if let Some(text) = files.get(&path) {
+            let mut file = describe(&path, text);
+            file["encoding"] = json!("base64");
+            file["content"] = json!(encoded(text));
+            return Ok(Json(file));
         }
-        let text =
-            commit.and_then(|commit| commit.files.get(&path)).ok_or_else(Failure::not_found)?;
-        // GitHub breaks the text into lines, which strict base64 decoders refuse.
-        let encoded = STANDARD.encode(text);
-        let lines = encoded.as_bytes().chunks(60).map(|line| String::from_utf8_lossy(line) + "\n");
-        Ok(Json(json!({
-            "type": "file",
-            "encoding": "base64",
-            "size": text.len(),
-            "name": path.rsplit('/').next(),
-            "path": path,
-            "content": lines.collect::<String>(),
-        })))
+        let folder = format!("{path}/");
+        let inside: Vec<_> = files.iter().filter(|(file, _)| file.starts_with(&folder)).collect();
+        if inside.iter().any(|(file, _)| file[folder.len()..].contains('/')) {
+            return Err(Failure::unsupported("a folder in a folder"));
+        }
+        if inside.is_empty() {
+            return Err(Failure::not_found());
+        }
+        Ok(Json(inside.into_iter().map(|(path, text)| describe(path, text)).collect()))
     })
 }

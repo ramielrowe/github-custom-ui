@@ -36,7 +36,13 @@ function affected(change: ChangeSignal): QueryKey[] {
     case "deployment":
       return [keys.deployments(change.repo), keys.environments(change.repo)];
     case "approval":
-      return [keys.approvals, keys.approval(change.approvalId)];
+      return [
+        keys.approvals,
+        keys.approval(change.approvalId),
+        // They show the commit that was approved, once the deploy job has asked for it.
+        keys.deployments(change.repo),
+        keys.environments(change.repo),
+      ];
     case "access":
     case "refresh":
       return [[]];

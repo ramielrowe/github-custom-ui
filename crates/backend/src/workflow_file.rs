@@ -136,9 +136,124 @@ impl Input {
     }
 }
 
+/// What a workflow file says about deployments.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Deployments {
+    pub starts_by_hand: bool,
+    pub jobs: Vec<DeployJob>,
+}
+
+/// A job that uses an environment.
+#[derive(Debug, PartialEq, Eq)]
+pub struct DeployJob {
+    pub id: String,
+    /// None when it is known only once the job runs, such as from an input.
+    pub environment: Option<String>,
+    /// It has the step that asks whether the deployment was approved.
+    pub checks_approval: bool,
+    /// A step after that uses the approved commit.
+    pub uses_commit: bool,
+}
+
+/// The folder that holds the step, wherever a team keeps its copy.
+const CHECK: &str = "check-approval";
+
+pub fn deployments(text: &str) -> Result<Deployments, Problem> {
+    #[derive(Deserialize)]
+    struct File {
+        #[serde(default)]
+        jobs: IndexMap<String, Value>,
+    }
+    let starts_by_hand = match inputs(text) {
+        Ok(_) => true,
+        Err(Problem::NoTrigger) => false,
+        Err(problem) => return Err(problem),
+    };
+    let options = serde_saphyr::options! { strict_booleans: true };
+    let file: File =
+        serde_saphyr::from_str_with_options(text, options).map_err(|_| Problem::Invalid)?;
+    let jobs = file.jobs.into_iter().filter_map(|(id, job)| DeployJob::read(id, &job)).collect();
+    Ok(Deployments { starts_by_hand, jobs })
+}
+
+impl DeployJob {
+    fn read(id: String, job: &Value) -> Option<Self> {
+        let environment = match &job["environment"] {
+            Value::Object(settings) => settings.get("name").cloned().unwrap_or_default(),
+            name => name.clone(),
+        };
+        let environment = as_text(environment)?;
+        let steps = job["steps"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let is_check = |step: &Value| {
+            let action = step["uses"].as_str().unwrap_or_default();
+            let action = action.split('@').next().unwrap_or_default().trim_end_matches('/');
+            // A step that can be skipped, or may fail, stops nothing.
+            let always = step["if"].is_null()
+                && matches!(step["continue-on-error"], Value::Null | Value::Bool(false));
+            action.rsplit('/').next() == Some(CHECK) && always
+        };
+        let check = steps.iter().position(is_check);
+        let after = check.map_or(&[][..], |index| &steps[index + 1..]);
+        Some(Self {
+            id,
+            environment: Some(environment).filter(|name| !name.contains("${{")),
+            checks_approval: check.is_some(),
+            uses_commit: json!(after).to_string().contains(".outputs.sha"),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deploy_jobs_are_found_with_their_check() {
+        let file = "
+on: { workflow_dispatch: }
+jobs:
+  test:
+    steps: [{ run: make test }]
+  good:
+    environment: { name: production, url: 'https://example.com' }
+    steps:
+      - { id: approval, uses: acme/actions/check-approval@v1, with: { url: x } }
+      - { uses: actions/checkout@v7, with: { ref: '${{ steps.approval.outputs.sha }}' } }
+  copied:
+    environment: production
+    steps: [{ uses: ./.github/actions/check-approval/ }, { run: ./deploy.sh }]
+  none:
+    environment: production
+    steps: [{ uses: acme/not-check-approval@v1 }, { run: check-approval }]
+  skipped:
+    environment: '${{ inputs.target }}'
+    steps: [{ uses: acme/check-approval@v1, if: false }]
+  ignored:
+    environment: production
+    steps: [{ uses: acme/check-approval@v1, continue-on-error: true }]
+";
+        let found = deployments(file).unwrap();
+        assert!(found.starts_by_hand);
+        let production = Some("production");
+        let jobs: Vec<_> = found
+            .jobs
+            .iter()
+            .map(|job| (&*job.id, job.environment.as_deref(), job.checks_approval, job.uses_commit))
+            .collect();
+        assert_eq!(
+            jobs,
+            [
+                ("good", production, true, true),
+                ("copied", production, true, false),
+                ("none", production, false, false),
+                ("skipped", None, false, false),
+                ("ignored", production, false, false),
+            ]
+        );
+        let other = deployments("on: push\njobs: { a: { runs-on: x } }").unwrap();
+        assert_eq!(other, Deployments { starts_by_hand: false, jobs: vec![] });
+        assert!(deployments("on: [").is_err());
+    }
 
     #[test]
     fn inputs_keep_their_order_and_kind() {

@@ -1,4 +1,5 @@
 import { definePage, definePlugin, replaceable } from "@github-custom-ui/sdk";
+import { ApprovalDetails, Approvals } from "./approvals.tsx";
 import { Deployments } from "./deployments.tsx";
 import { Environments } from "./environments.tsx";
 import { Home } from "./home.tsx";
@@ -13,6 +14,17 @@ export default definePlugin({
   id: "standard",
   pages: [
     definePage({ path: "/", title: "Repos", navigation: true, component: replaceable("page.home", Home) }),
+    definePage({
+      path: "/approvals",
+      title: "Approvals",
+      navigation: true,
+      component: replaceable("page.approvals", Approvals),
+    }),
+    definePage({
+      path: "/approvals/$approvalId",
+      title: "Approval",
+      component: replaceable("page.approval", ApprovalDetails),
+    }),
     definePage({
       path: "/repos/$owner/$name/runs",
       title: "Runs",

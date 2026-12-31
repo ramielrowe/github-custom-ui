@@ -1,0 +1,51 @@
+# Stops a deploy job unless its run was approved in GitHub Custom UI. See docs/approvals.md.
+#
+# It has to be a step of the deploy job itself. If it were in another job, someone could run the deploy
+# job again without it.
+name: Check approval
+description: Goes on only if this run was approved in GitHub Custom UI
+
+inputs:
+  url:
+    description: The public address of your GitHub Custom UI
+    required: true
+
+outputs:
+  sha:
+    description: The approved commit. Deploy this one, because the run itself can be on a newer one
+    value: ${{ steps.check.outputs.sha }}
+
+runs:
+  using: composite
+  steps:
+    - name: Ask for the approval
+      id: check
+      shell: bash
+      env:
+        APPROVAL_URL: ${{ inputs.url }}
+      run: |
+        set -euo pipefail
+        stop() { echo "::error::$1"; exit 1; }
+        url=${APPROVAL_URL%/}
+        [[ $url =~ ^https?://[^/]+$ ]] || stop "The input url has to be an address like https://ci.example.com"
+        [[ -n ${ACTIONS_ID_TOKEN_REQUEST_URL:-} ]] || stop "The job needs the permission id-token: write"
+        token=$(curl -sSf --retry 3 --max-time 20 --get --data-urlencode "audience=$url" \
+          -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+          "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -er .value) || stop "GitHub gave the job no token"
+        echo "::add-mask::$token"
+        # The job can be faster than the record of its approval, and the backend can be restarting.
+        for wait in 2 3 5 10 15 20 0; do
+          answer=$(curl -sS --max-time 20 -w '\n%{http_code}' -X POST \
+            -H "Authorization: Bearer $token" "$url/deploy-check") || answer=$'\n000'
+          status=${answer##*$'\n'}
+          answer=${answer%$'\n'*}
+          case $status in 409 | 5?? | 000) sleep "${APPROVAL_WAIT:-$wait}" ;; *) break ;; esac
+        done
+        if [[ $status != 200 ]]; then
+          reason=$(jq -er .error.message <<<"$answer" 2>/dev/null | tr -d '\r\n') || reason="There was no usable answer"
+          stop "Not approved ($status): $reason"
+        fi
+        sha=$(jq -er .sha <<<"$answer" 2>/dev/null) || sha=
+        [[ $sha =~ ^[0-9a-f]{40}$ ]] || stop "The answer names no commit"
+        echo "This run was approved for commit $sha"
+        echo "sha=$sha" >> "$GITHUB_OUTPUT"

@@ -32,6 +32,8 @@ export interface Replaceables {
   "page.workflow": PageProps<"/repos/$owner/$name/workflows/$workflowId">;
   "page.environments": PageProps<"/repos/$owner/$name/environments">;
   "page.deployments": PageProps<"/repos/$owner/$name/deployments">;
+  "page.approvals": PageProps<"/approvals">;
+  "page.approval": PageProps<"/approvals/$approvalId">;
   /** The state of a run, a job or a step. */
   "run-status": { state: RunState; conclusion: Conclusion | null };
   "deployment-status": { state: DeploymentState };

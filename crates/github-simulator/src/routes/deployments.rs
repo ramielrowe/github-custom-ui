@@ -7,11 +7,16 @@ use axum::{
     routing::get,
 };
 use serde::Deserialize;
+use serde_json::json;
 
 pub fn router() -> Router<Simulator> {
     Router::new()
         .route("/repos/{owner}/{repo}/environments", get(list_environments))
         .route("/repos/{owner}/{repo}/environments/{environment}", get(get_environment))
+        .route(
+            "/repos/{owner}/{repo}/environments/{environment}/deployment-branch-policies",
+            get(list_branch_policies),
+        )
         .route("/repos/{owner}/{repo}/deployments", get(list_deployments))
         .route("/repos/{owner}/{repo}/deployments/{id}", get(get_deployment))
         .route("/repos/{owner}/{repo}/deployments/{id}/statuses", get(list_statuses))
@@ -43,6 +48,23 @@ async fn get_environment(
         let repo = caller.read(state, (&owner, &name), "actions")?;
         let environment = repo.environment(&environment).ok_or_else(Failure::not_found)?;
         Ok(Json(state.environment_json(repo, environment)))
+    })
+}
+
+async fn list_branch_policies(
+    State(simulator): State<Simulator>,
+    caller: Caller,
+    Path((owner, name, environment)): Path<(String, String, String)>,
+    OriginalUri(uri): OriginalUri,
+    Query(page): Query<PageQuery>,
+) -> Answer<Response> {
+    only(&uri, &[])?;
+    simulator.with(|state| {
+        let repo = caller.read(state, (&owner, &name), "actions")?;
+        let environment = repo.environment(&environment).ok_or_else(Failure::not_found)?;
+        let branches = environment.branches.iter().flatten();
+        let items = branches.map(|name| json!({ "id": 1, "name": name, "type": "branch" }));
+        Ok(counted(&page, &state.urls.api, &uri, "branch_policies", items.collect()))
     })
 }
 

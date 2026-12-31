@@ -2,7 +2,7 @@
 
 use anyhow::Context;
 use chrono::{TimeDelta, Utc};
-use github_simulator::{RepoInput, Role, Simulator, Urls};
+use github_simulator::{RepoInput, Role, Simulator, Status, Step, Urls};
 use std::{env, fs, time::Duration};
 use tokio::net::TcpListener;
 
@@ -41,11 +41,32 @@ jobs:
     steps:
       - name: Deploy to staging
         run: ./deploy.sh staging
+";
+
+const RELEASE: &str = "name: Release
+on: workflow_dispatch
+jobs:
   production:
     environment: production
+    permissions:
+      contents: read
+      id-token: write
     steps:
+      - uses: ./.github/actions/check-approval
+        id: approval
+        with:
+          url: http://localhost:5173
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.approval.outputs.sha }}
       - name: Deploy to production
         run: ./deploy.sh production
+";
+
+const RULES: &str = "environments:
+  production:
+    workflow: release.yml
+    approvers: [release-approvers]
 ";
 
 #[tokio::main]
@@ -66,12 +87,26 @@ async fn main() -> anyhow::Result<()> {
     let mut last_saved = String::new();
     tracing::info!("simulated GitHub at {base}");
 
-    // Runs that people start should get somewhere.
+    // Runs that people start should get somewhere. The jobs can ask this backend for their approval.
+    let backend = env::var("BACKEND_URL").ok().filter(|url| !url.is_empty());
+    let client = reqwest::Client::builder().timeout(Duration::from_secs(5)).build()?;
     let mut ticks = tokio::time::interval(Duration::from_secs(2));
     loop {
         ticks.tick().await;
         for run in github.active_runs() {
-            github.advance(run);
+            match (find_check(&github, run), &backend) {
+                (Some(job), Some(backend)) => {
+                    let token = github.oidc_token(job, backend);
+                    let request = client.post(format!("{backend}/deploy-check")).bearer_auth(token);
+                    match request.send().await.map(|answer| answer.status().as_u16()) {
+                        Ok(200) => _ = github.advance(run),
+                        // The real step tries again too.
+                        Err(_) | Ok(409 | 500..) => {}
+                        Ok(_) => github.fail(run),
+                    }
+                }
+                _ => _ = github.advance(run),
+            }
         }
         let apps = github.save_apps();
         if let Some(path) = saved_apps.as_ref().filter(|_| apps != last_saved) {
@@ -83,12 +118,27 @@ async fn main() -> anyhow::Result<()> {
     }
 }
 
+/// The job of a run that is at the step which checks the approval.
+fn find_check(github: &Simulator, run: u64) -> Option<u64> {
+    let is_active = |step: &&Step| step.status == Status::InProgress;
+    let run = github.run(run);
+    let mut jobs = run.latest().jobs.iter();
+    let is_checking = |step: &Step| step.name.contains("check-approval");
+    jobs.find(|job| job.steps.iter().find(is_active).is_some_and(is_checking)).map(|job| job.id)
+}
+
 fn add_example(github: &Simulator) {
     for login in ["alice", "bob", "carol"] {
         github.add_user(login);
     }
     github.set_team("release-approvers", &["alice", "bob"]);
-    let files = [(".github/workflows/ci.yml", CI), (".github/workflows/deploy.yml", DEPLOY)];
+    let [deploy, release] = [".github/workflows/deploy.yml", ".github/workflows/release.yml"];
+    let files = [
+        (".github/workflows/ci.yml", CI),
+        (deploy, DEPLOY),
+        (release, RELEASE),
+        (".github/approvals.yml", RULES),
+    ];
     let access = [("alice", Role::Admin), ("bob", Role::Write), ("carol", Role::Read)];
     for repo in ["api", "web"] {
         // Some history, so that the pages have something to show.
@@ -96,9 +146,11 @@ fn add_example(github: &Simulator) {
         github.add_repo(repo, RepoInput { private: true, access: &access, files: &files });
         github.add_environment(repo, "staging", None);
         github.add_environment(repo, "production", Some(&["main"]));
+        github.protect(repo, 1);
         github.push(repo, "main", "alice", "Add a start page", &[("index.html", "Hello\n")]);
         play(github);
-        github.dispatch(repo, files[1].0, "main", "alice");
+        github.dispatch(repo, deploy, "main", "alice");
+        github.dispatch(repo, release, "main", "alice");
         play(github);
 
         github.advance_time(TimeDelta::days(1));
@@ -107,10 +159,11 @@ fn add_example(github: &Simulator) {
             github.add_artifact(run, "test-report", 48_200);
         }
         play(github);
-        // GitHub allows only `main` in production, so the second job fails.
         github.push(repo, "faster-start", "bob", "Start faster", &[("start.sh", "exec app\n")]);
         fail_later(github);
-        github.dispatch(repo, files[1].0, "faster-start", "bob");
+        github.dispatch(repo, deploy, "faster-start", "bob");
+        // GitHub allows only `main` in production, so this one fails.
+        github.dispatch(repo, release, "faster-start", "bob");
         play(github);
         github.advance_time(Utc::now() - github.now());
     }

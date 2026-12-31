@@ -8,6 +8,7 @@ The project is still young. Today you can:
 - find a run, and see its jobs, steps and logs
 - start a workflow, run it again, or cancel it
 - see what is deployed where, and what was there before
+- ask for a deployment, and let someone else approve it
 - write your own pages
 
 A log appears when its job has ended. Until then, a link takes you to the job on GitHub.
@@ -25,6 +26,9 @@ and follow the steps. You register an app, install it, and then sign in.
 
 You don't need a GitHub account for this. The project comes with a small stand-in for GitHub, and it runs
 on your own computer. It lets you sign in as Alice, Bob or Carol, without a password.
+
+You can try approvals there too. Ask for a deployment to production as Alice. You find this on the page with
+the environments of a repo. Then sign in as Bob, and approve it.
 
 You can leave everything running while you work. When you change the web page, you see the result at once.
 When you change the server, it restarts by itself. That can take a moment.
@@ -56,9 +60,9 @@ Open the setup link from the log, and follow the steps. GitHub creates an app th
 organization. Only you decide which repos it can see.
 
 GitHub also has to reach your computer, to tell it when something changes. So this opens a tunnel through a
-free service from Cloudflare. You need no account for it. The tunnel leads only to the place where the
-server takes these messages. The server checks that each one really comes from GitHub. The page itself stays
-on your own computer.
+free service from Cloudflare. You need no account for it. The tunnel leads only to two places on the server.
+One takes these messages, and the other tells a deployment whether it was approved. The server checks that
+each request really comes from GitHub. The page itself stays on your own computer.
 
 The tunnel gets a new address each time you start everything. That is fine, because the server tells GitHub
 about it. You don't have to do the setup again.
@@ -99,7 +103,8 @@ only need this list when you host it yourself.
   the web page on its own.
 - `DISABLED_ACTIONS` is optional. It switches off things that people can do here. For example,
   `run.cancel,workflow.disable` means that nobody can cancel a run or disable a workflow. The other names
-  are `run.rerun`, `workflow.dispatch` and `workflow.enable`.
+  are `run.rerun`, `workflow.dispatch`, `workflow.enable`, `approval.request`, `approval.approve`,
+  `approval.reject` and `approval.cancel`.
 - `PORT` is the port that the server listens on. It is 4000 if you leave it out.
 
 Only members of your organization can sign in. If you set `GITHUB_TEAM`, only members of that team can.
@@ -117,7 +122,8 @@ your server. If it can't, everything else still works. You then see changes when
 
 The server keeps a record of every change that people make with it. You find it in the database, in the
 table `audit_log`. It says who did what, when, and how it ended. It does not keep the values that people
-type into the form for a workflow, only the names of the fields.
+type into the form for a workflow, only the names of the fields. Comments on approvals are not in this
+table. They are in the table `approvals`.
 
 If you lose the key, you have to do the setup again. Delete the app on GitHub, set a new key, and run the
 server once with the word `forget-app`. In the setup for the real GitHub, the command is:
@@ -130,12 +136,23 @@ After that, start the server as usual, and open the setup link from the log. If 
 again, run the same command with `down` at the end, instead of `run` and what follows. This also closes the
 tunnel.
 
+## Approve deployments
+
+You can ask for a second pair of eyes before something goes to production. One person asks for a deployment.
+Another person approves it, and only then does it start. This also works for private repos on GitHub's Team
+plan.
+
+You decide who can approve. You write it in a small file in your repo, and add one step to your deploy
+workflow. The guide [Approve deployments](docs/approvals.md) takes you through it. It also says what to do in
+an emergency.
+
 ## Find your way around
 
 - `packages/shell` is the web page.
 - `packages/standard-pages` holds the pages that come with it.
 - `packages/sdk` is the toolkit for building your own pages.
 - `examples/release-board` is a sample of what a team could build.
+- `actions/check-approval` is the step for your deploy workflow.
 - `crates/backend` is the server behind the page.
 - `crates/github-simulator` is the stand-in for GitHub.
 

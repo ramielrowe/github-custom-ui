@@ -10,6 +10,7 @@ use crate::{
 };
 use axum::Json;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use utoipa::{IntoParams, ToSchema};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, ToSchema)]
@@ -22,7 +23,7 @@ pub enum Access {
     Admin,
 }
 
-#[derive(Debug, Serialize, ToSchema)]
+#[derive(Clone, Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Repo {
     pub owner: Name,
@@ -161,6 +162,26 @@ pub async fn list_repos(
         }
     }
     Ok(Json(Page { items, next_cursor }))
+}
+
+/// Every repo that this person can see through the app, by ID. One list for all repos costs less of the
+/// person's hourly limit than a question about each repo.
+pub async fn visible_repos(person: &SignedIn) -> ApiResult<HashMap<u64, Repo>> {
+    #[derive(Deserialize)]
+    struct Repos {
+        repositories: Vec<GitHubRepo>,
+    }
+    let mut repos = HashMap::new();
+    let Some(installation) = installation(person).await? else { return Ok(repos) };
+    let mut next = Some("per_page=100".to_owned());
+    while let Some(query) = next {
+        let path = format!("/user/installations/{installation}/repositories?{query}");
+        let (list, more): (Repos, _) = person.get_page(&path).await?;
+        let list = list.repositories.into_iter().filter_map(GitHubRepo::convert);
+        repos.extend(list.map(|repo| (repo.id, repo)));
+        next = more;
+    }
+    Ok(repos)
 }
 
 /// Reads the repo that a handler is about.

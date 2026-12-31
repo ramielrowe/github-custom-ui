@@ -6,6 +6,7 @@ import {
   Slot,
   useEnvironments,
 } from "@github-custom-ui/sdk";
+import { ApprovalSection } from "./approvals.tsx";
 import { DeploymentLinks } from "./deployments.tsx";
 import { Ago, By, Commit, Items } from "./parts.tsx";
 import { RepoPage } from "./repo.tsx";
@@ -54,6 +55,7 @@ function EnvironmentCard({ environment }: { environment: Environment }) {
         </Link>
         <a href={environment.url}>View on GitHub</a>
       </p>
+      <ApprovalSection environment={environment} />
       <Slot name="environment.main" props={{ environment }} />
     </section>
   );

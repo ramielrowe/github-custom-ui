@@ -88,6 +88,7 @@ impl Simulator {
                 branches: Default::default(),
                 workflows: Default::default(),
                 environments: Default::default(),
+                required_reviews: None,
                 deployments: Vec::new(),
                 artifacts: Vec::new(),
             };
@@ -106,6 +107,11 @@ impl Simulator {
                 None => access.remove(&login),
             };
         });
+    }
+
+    /// Lets the default branch change only through pull requests with this many reviews.
+    pub fn protect(&self, repo: &str, reviews: u64) {
+        self.with(|state| state.repo_mut(repo).required_reviews = Some(reviews));
     }
 
     /// Adds an environment, or replaces it. It takes deployments from the given branches, or from any.

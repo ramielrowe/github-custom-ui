@@ -134,6 +134,9 @@ pub struct Repo {
     /// By path.
     pub workflows: BTreeMap<String, Workflow>,
     pub environments: BTreeMap<String, Environment>,
+    /// How many reviews a change to the default branch needs, or none if anyone with write access can
+    /// change it.
+    pub required_reviews: Option<u64>,
     /// Oldest first.
     pub deployments: Vec<Deployment>,
     pub artifacts: Vec<Artifact>,

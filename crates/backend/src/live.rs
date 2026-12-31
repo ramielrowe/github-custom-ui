@@ -4,7 +4,7 @@
 //! them. Each copy then tells the people whose pages are connected to it, if they can see the repo.
 
 use crate::{
-    api::signals::ChangeSignal,
+    api::{repos::visible_repos, signals::ChangeSignal},
     error::{ApiResult, ErrorCode},
     sessions::SignedIn,
 };
@@ -223,8 +223,11 @@ impl Follower {
             VisibleRepos::Unknown { ask_at } => ask_at,
         };
         if Instant::now() >= ask_at {
-            self.repos = match load_visible_repos(&self.person).await {
-                Ok(ids) => VisibleRepos::Known { ids, loaded_at: Instant::now() },
+            self.repos = match visible_repos(&self.person).await {
+                Ok(repos) => VisibleRepos::Known {
+                    ids: repos.into_keys().collect(),
+                    loaded_at: Instant::now(),
+                },
                 Err(error) if error.code == ErrorCode::NotSignedIn => return Err(error),
                 Err(error) => {
                     let wait = error.retry_at.and_then(|at| (at - Utc::now()).to_std().ok());
@@ -238,33 +241,4 @@ impl Follower {
             VisibleRepos::Unknown { .. } => None,
         })
     }
-}
-
-/// One list for all repos costs less of the person's hourly limit than a question about each repo.
-async fn load_visible_repos(person: &SignedIn) -> ApiResult<HashSet<u64>> {
-    #[derive(Deserialize)]
-    struct WithId {
-        id: u64,
-    }
-    #[derive(Deserialize)]
-    struct Installations {
-        installations: Vec<WithId>,
-    }
-    #[derive(Deserialize)]
-    struct Repos {
-        repositories: Vec<WithId>,
-    }
-    let mut ids = HashSet::new();
-    // The app is private, so there is only the organization's own installation.
-    let Installations { installations } = person.get("/user/installations").await?;
-    for WithId { id } in installations {
-        let mut next = Some("per_page=100".to_owned());
-        while let Some(query) = next {
-            let path = format!("/user/installations/{id}/repositories?{query}");
-            let (Repos { repositories }, more) = person.get_page(&path).await?;
-            ids.extend(repositories.into_iter().map(|repo| repo.id));
-            next = more;
-        }
-    }
-    Ok(ids)
 }

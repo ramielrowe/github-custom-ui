@@ -166,6 +166,35 @@
     margin-bottom: 0;
   }
 
+  .std-approval {
+    margin-top: 1rem;
+    padding-top: 1rem;
+    border-top: 1px solid var(--border);
+  }
+
+  .std-approval > * {
+    margin: 0 0 0.75rem;
+  }
+
+  .std-approval summary {
+    cursor: pointer;
+  }
+
+  .std-warnings {
+    padding: 0;
+    list-style: none;
+    color: var(--attention);
+    overflow-wrap: anywhere;
+  }
+
+  .std-comment {
+    margin: 0.75rem 0;
+    padding-inline-start: 0.75rem;
+    border-inline-start: 3px solid var(--border);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
   .std-start {
     display: grid;
     gap: 1rem;
