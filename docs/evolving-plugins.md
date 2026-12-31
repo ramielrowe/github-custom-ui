@@ -28,8 +28,8 @@ The short version:
 | Which services and environments exist | A file in the repo, which the workflows and the plugin import | As long as the repo                                |
 | Trends, statistics and audits         | [Your own service](plugins.md#use-data-from-your-own-service) | Your choice                                        |
 
-**Runs expire too.** Since October 2026, GitHub deletes workflow runs after [the same period as artifacts and
-logs](https://docs.github.com/en/organizations/managing-organization-settings/configuring-the-retention-period-for-github-actions-artifacts-and-logs-in-your-organization).
+**Runs expire too.** Since October 2026, GitHub deletes workflow runs after
+[the same period as artifacts and logs](https://docs.github.com/en/organizations/managing-organization-settings/configuring-the-retention-period-for-github-actions-artifacts-and-logs-in-your-organization).
 That is 90 days by default, and at most 90 days in a public repo or 400 in a private one. A service that nobody deploys
 for three months is still live, but the run that deployed it is gone. So put everything that your page needs into the
 payload: the version, the commit and its message, the person and the reason. Treat the link to the run as an extra.
@@ -65,8 +65,8 @@ It is tempting to change a workflow and its plugin in one pull request, and to t
   the old one.
 - **The plugin changes when someone updates the app.** That can be days later. A tab that is already open keeps the old
   code until someone reloads it.
-- **Old runs keep their old scripts.** Someone can [run a job again for 30
-  days](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs), and it uses the
+- **Old runs keep their old scripts.** Someone can
+  [run a job again for 30 days](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs), and it uses the
   commit of the first attempt. It then writes the old format, and also reads what newer runs wrote.
 - **Branches have their own version** of each workflow that runs on `push` or `pull_request`, or that someone starts
   there.
@@ -87,8 +87,8 @@ These are the connections between a workflow and a plugin. GitHub checks only th
 | `run-name`, if the plugin reads it | Runs disappear from lists                                                  |
 | File name of the workflow          | GitHub treats it as a new workflow, and the old runs stay with the old one |
 
-Most of these fail silently. Put the names into one shared file, and compare it with the YAML in [a
-test](https://github.com/ramielrowe-test-org/custom-ui-test/blob/main/shared/workflows.test.ts). The parts that people
+Most of these fail silently. Put the names into one shared file, and compare it with the YAML in
+[a test](https://github.com/ramielrowe-test-org/custom-ui-test/blob/main/shared/workflows.test.ts). The parts that people
 read, such as titles of steps, are the ones that get reworded without a second thought.
 
 ## Change a format
@@ -256,8 +256,8 @@ first time. Put the repo's name into paths and keys from the start.
 and not components from each other's plugins. Only one plugin can replace a part such as `layout`, so agree on who owns
 it.
 
-**More people.** Everyone uses their own [hourly limit of
-GitHub](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api), normally 5,000 requests. It is
+**More people.** Everyone uses their own
+[hourly limit of GitHub](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api), normally 5,000 requests. It is
 15,000 if an organization on GitHub Enterprise Cloud owns the app. Answers that did not change are free, but the first
 visit is not. A page of 20 deployments costs more than 20 requests, and each file from an artifact costs a few. So an
 overview with a report for each of 50 runs is slow and expensive. Show the state of the runs, and load a report when
