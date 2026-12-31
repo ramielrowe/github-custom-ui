@@ -9,6 +9,8 @@ services:
     command: bash /with-tunnel.sh cargo run --locked -p backend
     configs:
       - { source: with-tunnel, target: /with-tunnel.sh }
+    # Another database than for the simulated GitHub, so that switching back and forth works.
+    volumes: ["real-github-data:/data"]
     environment:
       GITHUB_ORG: ${GITHUB_ORG:?Set it in the file .env, as the README says}
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:?Set it in the file .env, as the README says}
@@ -34,10 +36,6 @@ services:
     image: caddy:2.11.9-alpine
     configs:
       - { source: only-webhooks, target: /etc/caddy/Caddyfile }
-
-  # Another database than for the simulated GitHub, so that switching back and forth works.
-  database:
-    volumes: ["real-github-database:/var/lib/postgresql"]
 
 configs:
   only-webhooks:
@@ -78,4 +76,4 @@ configs:
       exec "$$@"
 
 volumes:
-  real-github-database:
+  real-github-data:

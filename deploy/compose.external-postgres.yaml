@@ -1,0 +1,7 @@
+# Makes `compose.yaml` use a PostgreSQL server of your own instead of SQLite. The README says how.
+
+services:
+  app:
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?Set it in deploy/.env, as the README says}
+    volumes: !reset []

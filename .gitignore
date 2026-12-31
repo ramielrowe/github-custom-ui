@@ -9,3 +9,4 @@ target/
 *.db-journal
 *.db.lock
 *.db.partial
+*.dump

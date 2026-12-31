@@ -1,4 +1,5 @@
 # Runs the app as one container that keeps its data in a SQLite file. The README says how.
+# The files beside it switch to PostgreSQL.
 # Unlike the `compose.yaml` in the root of the repo, this is for production.
 
 # Not the name of the folder, which the development stack uses.
