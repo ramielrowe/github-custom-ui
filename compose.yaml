@@ -17,6 +17,7 @@ x-rust: &rust
     - ./openapi.json:/app/openapi.json:ro
     - cargo:/cargo
     - target:/app/target
+    - data:/data
   develop:
     watch:
       - { action: restart, path: ./crates }
@@ -50,7 +51,7 @@ services:
     <<: *rust
     command: cargo run --locked -p backend
     environment:
-      DATABASE_URL: postgres://postgres:dev@database/postgres
+      DATABASE_URL: sqlite:///data/custom-ui.db
       PUBLIC_URL: http://localhost:5173
       WEBHOOK_URL: http://backend:4000/webhooks/github
       GITHUB_ORG: acme
@@ -60,8 +61,6 @@ services:
       RUST_LOG: info
       <<: *cargo
     ports: ["127.0.0.1:4000:4000"]
-    depends_on:
-      database: { condition: service_healthy }
 
   # A simulated GitHub with example repos. Its pages are at http://localhost:4010.
   github:
@@ -71,18 +70,21 @@ services:
       INTERNAL_URL: http://github:4010
       # Deploy jobs ask here whether they were approved.
       BACKEND_URL: http://backend:4000
-      # The backend's database remembers its app, so the simulated GitHub has to as well.
-      STATE_FILE: /app/target/simulated-github.json
+      # The backend's database remembers its app, so the simulated GitHub has to as well. Both are on one
+      # volume, so that they are deleted together.
+      STATE_FILE: /data/simulated-github.json
       RUST_LOG: info
       <<: *cargo
     ports: ["127.0.0.1:4010:4010"]
 
-  database:
+  # Only for the tests, which run on PostgreSQL and SQLite. The app here uses SQLite.
+  test-database:
     image: postgres:18
+    profiles: [tests]
     environment:
       POSTGRES_PASSWORD: dev
     ports: ["127.0.0.1:5432:5432"]
-    volumes: ["database:/var/lib/postgresql"]
+    tmpfs: [/var/lib/postgresql]
     healthcheck:
       test: pg_isready -U postgres
       interval: 2s
@@ -92,4 +94,4 @@ volumes:
   cargo:
   target:
   node_modules:
-  database:
+  data:

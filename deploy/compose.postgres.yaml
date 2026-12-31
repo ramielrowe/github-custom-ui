@@ -1,0 +1,30 @@
+# Adds a PostgreSQL server to `compose.yaml`, and uses it instead of SQLite. The README says how.
+
+services:
+  app:
+    environment:
+      DATABASE_URL: postgres://custom_ui@database/custom_ui
+      # Not in the URL, where some characters have a special meaning.
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set it in deploy/.env, as the README says}
+    volumes: !reset []
+    depends_on:
+      database: { condition: service_healthy }
+
+  database:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: custom_ui
+      # The server reads it only when it creates the volume.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set it in deploy/.env, as the README says}
+    volumes: ["postgres:/var/lib/postgresql"]
+    # Over TCP, because the server that only sets up a new volume does not listen there.
+    healthcheck:
+      test: pg_isready --host 127.0.0.1 --username custom_ui
+      interval: 2s
+      retries: 30
+    restart: unless-stopped
+    stop_grace_period: 1m
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  postgres:

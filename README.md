@@ -117,6 +117,33 @@ docker compose build --pull
 docker compose up --detach
 ```
 
+### Use PostgreSQL
+
+SQLite suits most installations. Use PostgreSQL if you want to run several copies of the backend, or if you already
+have a server. [Database](#database) compares the two. Choose before you register the app, because you cannot move
+an installation later.
+
+Two more files in `deploy` change the setup from SQLite to PostgreSQL:
+
+- **[`compose.postgres.yaml`](deploy/compose.postgres.yaml)** adds a PostgreSQL container with its own volume. Add
+  these lines to `deploy/.env`, and generate the password with `openssl rand -hex 32`:
+
+  ```sh
+  COMPOSE_FILE=compose.yaml:compose.postgres.yaml
+  POSTGRES_PASSWORD=your-password
+  ```
+
+- **[`compose.external-postgres.yaml`](deploy/compose.external-postgres.yaml)** uses a server that you already have.
+  Add these lines instead:
+
+  ```sh
+  COMPOSE_FILE=compose.yaml:compose.external-postgres.yaml
+  DATABASE_URL=postgres://user:password@db.example.com/custom_ui
+  ```
+
+Compose reads `COMPOSE_FILE` by itself, so the commands to start and update the app stay the same.
+[Backups](#database) work differently.
+
 ### Reverse proxy
 
 The container listens for plain HTTP on `127.0.0.1:4000`. Put a reverse proxy in front of it that terminates TLS
@@ -199,6 +226,7 @@ SQLite is the simpler choice, because it needs no database server. It has a few 
   whole folder, because SQLite keeps more files beside the database. Network filesystems such as NFS do not
   work.
 - Do not write to the database with other tools while the backend runs.
+- In a SQLite URL, the path needs three slashes to be absolute, and options are not supported.
 
 The `backup` command copies a SQLite database to a new file while the backend runs. A plain copy of the file can
 miss recent changes. With the setup in `deploy`, run:
@@ -224,8 +252,21 @@ docker run --rm --volume custom-ui_data:/data --volume "$PWD:/backup:ro" debian:
 docker compose start
 ```
 
-The path in the URL needs three slashes to be absolute, and URL options are not supported. With PostgreSQL, you
-can run several copies and update them without downtime.
+With `compose.postgres.yaml`, use the tools of PostgreSQL for a backup:
+
+```sh
+docker compose exec -T database pg_dump --username custom_ui --format custom > backup.dump
+```
+
+To restore it, start the app once on a new host, and then run the commands below. They replace the whole database.
+
+```sh
+docker compose stop app
+docker compose exec -T database pg_restore --username custom_ui --dbname postgres --clean --if-exists --create < backup.dump
+docker compose start app
+```
+
+With PostgreSQL, you can run several copies and update them without downtime.
 
 You cannot move an installation from one database to the other. If you switch, you have to
 [register the app again](#register-the-app-again), and the audit log and approvals stay in the old database.
@@ -258,17 +299,18 @@ You need this if you lose the encryption key, or if the app was registered witho
 1. Delete the app on GitHub.
 2. If you lost the key, set a new `ENCRYPTION_KEY`. If the webhook URL was missing, set `WEBHOOK_URL`. In the
    Compose stack, the tunnel sets it for you.
-3. Run the backend once with the `forget-app` command. This also signs everyone out. With the Compose stack,
-   the command is:
+3. Run the backend once with the `forget-app` command. This also signs everyone out. With SQLite, stop the backend
+   first. With the Compose stack, the commands are:
 
    ```sh
+   docker compose -f compose.yaml -f compose.github.yaml stop backend
    docker compose -f compose.yaml -f compose.github.yaml run --rm backend cargo run -p backend forget-app
    ```
 
-   With SQLite, stop the backend before you run the command. With the setup in `deploy`, use:
+   With the setup in `deploy`, use:
 
    ```sh
-   docker compose stop
+   docker compose stop app
    docker compose run --rm app forget-app
    ```
 
@@ -276,7 +318,7 @@ You need this if you lose the encryption key, or if the app was registered witho
    `docker compose up --detach`, because `start` and `restart` ignore changes in `.env`. In the Compose stack,
    check the log for a tunnel warning first. Then open the new setup link.
 
-In the Compose stack, the command in step 3 also starts the tunnel and the database. If you don't want to start the
+In the Compose stack, the last command in step 3 also starts the tunnel and its proxy. If you don't want to start the
 stack again, stop them with:
 
 ```sh
@@ -295,7 +337,7 @@ working sample.
 
 The frontend is TypeScript and React. The backend is Rust.
 
-- `deploy`: the Compose file for a deployment with one container
+- `deploy`: the Compose files for a deployment, with SQLite or PostgreSQL
 - `packages/shell`: the frontend application that loads the plugins
 - `packages/standard-pages`: the built-in pages, which are a plugin too
 - `packages/sdk`: the plugin SDK
@@ -307,11 +349,11 @@ The frontend is TypeScript and React. The backend is Rust.
 ## Development
 
 Install the Node.js and Rust versions from `.node-version` and `rust-toolchain.toml`. Then install the
-packages, start the database and run all checks:
+packages, start PostgreSQL for the tests and run all checks:
 
 ```sh
 npm ci
-docker compose up --detach database
+docker compose up --detach test-database
 npm run check
 ```
 
