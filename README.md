@@ -404,7 +404,8 @@ details:
 
 ![A test report with 20 passed and 2 failed tests. One failed test is open, and shows the expected value, the actual value and the requests](docs/images/shop-test-results.png)
 
-[Write a plugin](docs/plugins.md) covers the SDK. There are two working samples:
+[Write a plugin](docs/plugins.md) covers the SDK. [Let a plugin evolve](docs/evolving-plugins.md) is about the design: where to
+keep data, and how to change workflows and plugins without breaking each other. There are two working samples:
 [`examples/release-board`](examples/release-board) adds pages, and [`examples/own-look`](examples/own-look) changes
 the look of everything. The guide has [a screenshot of that look](docs/plugins.md#give-the-whole-app-your-own-look).
 The [example shop](https://github.com/ramielrowe-test-org/custom-ui-test) is a complete plugin in a repo of its own,
